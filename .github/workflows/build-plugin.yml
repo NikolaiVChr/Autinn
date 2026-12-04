@@ -31,13 +31,17 @@ jobs:
           submodules: recursive
 
       # Maintained by the MSYS2 project. Gives a MINGW64 toolchain and the 'msys2 {0}' shell.
+      # MINGW64 is deprecated by MSYS2 (they want UCRT64), but Rack for Windows is built with the
+      # MINGW64 (msvcrt) runtime, so the plugin stays on it to use the same C runtime as Rack.
+      # MSYS2 has dropped mingw-w64-x86_64-jq, so jq comes from the msys repo (/usr/bin/jq) instead.
       - name: Install MSYS2 (Windows)
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
         with:
           msystem: MINGW64
           update: false
-          install: git make tar unzip zip mingw-w64-x86_64-gcc libtool mingw-w64-x86_64-jq zstd
+          install: git make tar unzip zip mingw-w64-x86_64-gcc libtool jq zstd
+          suppress-deprecation-warnings: msystem-mingw64
 
       # Try to get SDK from GitHub's internal cache
       - name: Cache Rack SDK
