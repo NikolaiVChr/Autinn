@@ -1,4 +1,5 @@
 /build
+/assets
 /dist
 /dep
 /plugin.dylib

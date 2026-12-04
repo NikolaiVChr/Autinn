@@ -7,9 +7,15 @@ on: [workflow_dispatch]
 jobs:
   build-arm:
     name: Build for MetaModule
-    runs-on: ubuntu-latest
+    # Pinned: 24.04 ships Inkscape 1.2.2, the version the SDK's SvgToPng.py is tested with.
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
+    env:
+      # The SDK ships its plugin libc only for GCC 12 and 15. Ubuntu's own gcc-arm-none-eabi
+      # is 13.2, for which the SDK has no libc archive, so we use Arm's 12.3 release instead.
+      ARM_TOOLCHAIN: arm-gnu-toolchain-12.3.rel1-x86_64-arm-none-eabi
+      ARM_TOOLCHAIN_URL: https://developer.arm.com/-/media/Files/downloads/gnu/12.3.rel1/binrel
     steps:
       - uses: actions/checkout@v6
         with:
@@ -24,26 +30,52 @@ jobs:
           path: metamodule-plugin-sdk
           submodules: recursive
 
-      # Install compilation tools and Inkscape
-      - name: Install ARM toolchain and Inkscape
+      # ~150 MB download, so keep it in GitHub's cache.
+      - name: Cache ARM toolchain
+        id: cache-arm
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/${{ env.ARM_TOOLCHAIN }}
+          key: ${{ env.ARM_TOOLCHAIN }}
+
+      - name: Download ARM toolchain
+        if: steps.cache-arm.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL -O "$ARM_TOOLCHAIN_URL/$ARM_TOOLCHAIN.tar.xz"
+          curl -fsSL -O "$ARM_TOOLCHAIN_URL/$ARM_TOOLCHAIN.tar.xz.sha256asc"
+          sha256sum --check "$ARM_TOOLCHAIN.tar.xz.sha256asc"
+          tar -xJf "$ARM_TOOLCHAIN.tar.xz"
+          rm "$ARM_TOOLCHAIN.tar.xz" "$ARM_TOOLCHAIN.tar.xz.sha256asc"
+
+      - name: Show compiler version
+        run: '"$RUNNER_TEMP/$ARM_TOOLCHAIN/bin/arm-none-eabi-g++" --version'
+
+      # cmake is preinstalled on the runner. Inkscape is used by SvgToPng.py.
+      - name: Install Ninja and Inkscape
         run: |
           sudo apt-get update
-          # install Inkscape
-          sudo apt-get install -y cmake ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi inkscape
+          sudo apt-get install -y ninja-build inkscape
+          inkscape --version
 
-      # Convert SVGs to PNGs
+      # Convert SVGs to PNGs. The script does one directory at a time (not recursive).
+      # res/X.svg -> assets/X.png; the SDK's Rack adaptor maps the res/...svg paths in the code to these.
       - name: Convert Assets (SVG -> PNG)
         run: |
-          # 4ms script
-          python3 metamodule-plugin-sdk/scripts/SvgToPng.py --input plugin/res/ComponentLibrary --output plugin/res/ComponentLibrary
-          python3 metamodule-plugin-sdk/scripts/SvgToPng.py --input plugin/res --output plugin/res
+          mkdir -p plugin/assets/ComponentLibrary
+          # Faceplates need a non-transparent background.
+          python3 metamodule-plugin-sdk/scripts/SvgToPng.py --white --input plugin/res --output plugin/assets
+          python3 metamodule-plugin-sdk/scripts/SvgToPng.py --input plugin/res/ComponentLibrary --output plugin/assets/ComponentLibrary
+          find plugin/assets -name '*.png' | sort
 
       # Build using CMake
       - name: Configure and Build
         run: |
           cd plugin
-          # pass the SDK path, which triggers the metamodule condition in CMakelists
-          cmake -B build -G Ninja -DMETAMODULE_SDK_DIR=$GITHUB_WORKSPACE/metamodule-plugin-sdk
+          # METAMODULE_SDK_DIR triggers the MetaModule branch in CMakeLists.txt
+          cmake -B build -G Ninja \
+            -DMETAMODULE_SDK_DIR="$GITHUB_WORKSPACE/metamodule-plugin-sdk" \
+            -DTOOLCHAIN_BASE_DIR="$RUNNER_TEMP/$ARM_TOOLCHAIN/bin"
           cmake --build build
 
       # Upload result

@@ -308,6 +308,8 @@ struct Trace : Module {
     }
 };
 
+#ifndef METAMODULE
+// MetaModule has no desktop window or clipboard.
 struct PasteSvgMenuItem : MenuItem {
     Trace* module{};
     void onAction(const event::Action& e) override {
@@ -327,6 +329,7 @@ struct PasteSvgMenuItem : MenuItem {
         }
     }
 };
+#endif
 
 struct ClearSvgMenuItem : MenuItem {
     Trace* module{};
@@ -339,7 +342,7 @@ struct ClearSvgMenuItem : MenuItem {
 struct TraceWidget : ModuleWidget {
     explicit TraceWidget(Trace* module) {
         setModule(module);
-        
+
         setPanel(createPanel(asset::plugin(pluginInstance, "res/TraceModule.svg")));
 
         const float col1 = 3.f * RACK_GRID_WIDTH;
@@ -375,9 +378,11 @@ struct TraceWidget : ModuleWidget {
         assert(module);
 
         menu->addChild(new MenuSeparator());
+#ifndef METAMODULE
         auto* pasteItem = createMenuItem<PasteSvgMenuItem>("Paste SVG from clipboard");
         pasteItem->module = module;
         menu->addChild(pasteItem);
+#endif
 
         auto* clearItem = createMenuItem<ClearSvgMenuItem>("Clear SVG");
         clearItem->module = module;
