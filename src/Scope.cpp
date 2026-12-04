@@ -213,6 +213,7 @@ struct Scope : Module {
 	bool trigEdge = TRIG_EDGE_RISE;
 	bool showBaselines = false;
 	bool showCenterline = false;
+	bool showScanline = true;
 	bool showGrid = true;
 	int showStats = STATS_ONE;
 	std::atomic<int> trigSource = {0}; // 0-3: Channel, 4: Ext
@@ -364,6 +365,7 @@ struct Scope : Module {
 		showCenterline = false;
 		showGrid = true;
 		showStats = STATS_ONE;
+		showScanline = true;
 		autoTimePeriods = 3;
 
 		prevTrigSignal = 0.0f;
@@ -380,6 +382,7 @@ struct Scope : Module {
 		json_object_set_new(rootJ, "showGrid", json_boolean(showGrid));
 		json_object_set_new(rootJ, "showCenterline", json_boolean(showCenterline));
 		json_object_set_new(rootJ, "showBaselines", json_boolean(showBaselines));
+		json_object_set_new(rootJ, "showScanline", json_boolean(showScanline));
 		json_object_set_new(rootJ, "autoTimePeriods", json_integer(autoTimePeriods));
 
 		json_t* acdcJ = json_array();
@@ -461,6 +464,9 @@ struct Scope : Module {
 
 		json_t* bJ = json_object_get(rootJ, "showBaselines");
 		if (bJ) showBaselines = json_is_true(bJ);
+
+		json_t* slJ = json_object_get(rootJ, "showScanline");
+		if (slJ) showScanline = json_is_true(slJ);// absent in old patches: keep default (on)
 
 		json_t* pJ = json_object_get(rootJ, "autoTimePeriods");
 		if (pJ) autoTimePeriods = int(json_integer_value(pJ));
@@ -1465,7 +1471,7 @@ struct ScopeDisplay : OpaqueWidget {
 			}
 		}
 
-		if (scanline_x > -1.0f) {
+		if (module->showScanline && scanline_x > -1.0f) {
 			// scanline
 			nvgBeginPath(args.vg);
 			nvgStrokeColor(args.vg, colorScanLine); // Faint white
@@ -2493,6 +2499,25 @@ struct ShowGridItem : MenuItem {
 	}
 };
 
+struct ShowScanlineItem : MenuItem {
+	Scope* _module;
+
+	ShowScanlineItem(Scope* module, const char* label)
+	: _module(module)
+	{
+		this->text = label;
+	}
+
+	void onAction(const event::Action &e) override {
+		_module->showScanline = !_module->showScanline;
+	}
+
+	void step() override {
+		rightText = _module->showScanline == true ? "✔" : "";
+		MenuItem::step();
+	}
+};
+
 struct PeriodsMenuItem : MenuItem {
 	Scope* _module;
 	int _os;
@@ -2697,6 +2722,7 @@ struct ScopeWidget : ModuleWidget {
 		menu->addChild(new ShowGridItem(a, "Show grid"));
 		menu->addChild(new ShowBaseItem(a, "Show baselines"));
 		menu->addChild(new ShowCenterItem(a, "Show centerline"));
+		menu->addChild(new ShowScanlineItem(a, "Show scanline"));
 
 		menu->addChild(new MenuLabel());
 
