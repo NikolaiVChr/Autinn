@@ -1,8 +1,16 @@
 name: Build MetaModule Plugin
 
-# Run manually. Pick a v* tag in the "Use workflow from" dropdown to also attach the
-# .mmplugin to that tag's existing GitHub release; pick a branch to only build it.
-on: [workflow_dispatch]
+# Run manually. "Use workflow from" chooses the code that is built.
+# To attach the .mmplugin to an existing GitHub release, either type its tag in
+# "release_tag", or pick the v* tag itself in "Use workflow from".
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Attach the .mmplugin to this existing release, e.g. v2.6.33 (empty = only build)'
+        required: false
+        default: ''
+        type: string
 
 jobs:
   build-arm:
@@ -88,8 +96,8 @@ jobs:
 
   publish-mm:
     name: Add to Release
-    # Only when the workflow was dispatched on a v* tag.
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Only when a release tag was typed in, or the workflow was dispatched on a v* tag.
+    if: inputs.release_tag != '' || startsWith(github.ref, 'refs/tags/v')
     needs: build-arm
     runs-on: ubuntu-latest
     permissions:
@@ -106,7 +114,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           shopt -s nullglob
           files=(_artifacts/*.mmplugin)
@@ -114,4 +122,9 @@ jobs:
             echo "No .mmplugin files found in _artifacts"
             exit 1
           fi
+          if ! gh release view "$TAG" > /dev/null; then
+            echo "There is no GitHub release for tag '$TAG'. Create it first (push the tag)."
+            exit 1
+          fi
+          echo "Attaching ${files[*]} to release $TAG"
           gh release upload "$TAG" "${files[@]}" --clobber
