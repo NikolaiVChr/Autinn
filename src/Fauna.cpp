@@ -75,6 +75,13 @@ struct Fauna : Module {
 	const int current_oversample = 2;
 	bool autoLevel = false;// This adjusts the output gain to compensate for drive.
 
+	// Context menu: where the number of voices comes from.
+	enum VoiceModes {
+		VOICES_FROM_AUDIO,// one voice per channel of the audio inputs (VCV's standard for filters)
+		VOICES_FROM_AUDIO_OR_CV,// the largest channel count of the audio and CV inputs
+	};
+	int voiceMode = VOICES_FROM_AUDIO;
+
 	// Per voice
 	float g[MAX_VOICES] = {}; // tuning parameter
 	float F_c_prev[MAX_VOICES] = {};
@@ -138,6 +145,7 @@ struct Fauna : Module {
 	json_t *dataToJson() override {
 		json_t *root = json_object();
 		json_object_set_new(root, "autoLevel", json_boolean(autoLevel));
+		json_object_set_new(root, "voiceMode", json_integer(voiceMode));
 		return root;
 	}
 
@@ -146,10 +154,15 @@ struct Fauna : Module {
 		if (ext2)
 			autoLevel = json_boolean_value(ext2);
 
+		json_t *modeJ = json_object_get(rootJ, "voiceMode");// absent in older patches: keep the default
+		if (modeJ)
+			voiceMode = clamp((int) json_integer_value(modeJ), (int) VOICES_FROM_AUDIO, (int) VOICES_FROM_AUDIO_OR_CV);
+
 	}
 
 	void onReset(const ResetEvent& e) override {
 		autoLevel = false;
+		voiceMode = VOICES_FROM_AUDIO;
 		Module::onReset(e);
 	}
 };
@@ -268,8 +281,13 @@ void Fauna::process(const ProcessArgs &args) {
 	// TODO: Polyphony with SIMD [done]
 
 	const bool connected[2] = {outputs[FAUNA_OUTPUT].isConnected(), outputs[FAUNA_OUTPUT2].isConnected()};
-	// One voice per channel of the audio inputs, at least one.
-	const int channels = std::max({1, inputs[FAUNA_INPUT].getChannels(), inputs[FAUNA_INPUT2].getChannels()});
+	// One voice per channel of the audio inputs, at least one. Optionally the CV inputs can add
+	// voices: a mono audio input is then shared by all voices, and voices beyond the channels of
+	// a polyphonic audio input get 0V.
+	int channels = std::max({1, inputs[FAUNA_INPUT].getChannels(), inputs[FAUNA_INPUT2].getChannels()});
+	if (voiceMode == VOICES_FROM_AUDIO_OR_CV) {
+		channels = std::max({channels, inputs[CUTOFF_INPUT].getChannels(), inputs[RESONANCE_INPUT].getChannels(), inputs[DRIVE_INPUT].getChannels()});
+	}
 
 	// Stereo with at most 2 voices runs in the paired layout. When that changes, the running
 	// voices move to the other layout and continue unchanged.
@@ -487,7 +505,7 @@ struct FaunaWidget : ModuleWidget {
 		addOutput(createOutput<OutPortAutinn>(Vec(9 * RACK_GRID_WIDTH*0.85-HALF_PORT, 300), module, Fauna::FAUNA_OUTPUT2));
 		//addOutput(createOutput<OutPortAutinn>(Vec(9 * RACK_GRID_WIDTH*0.5-HALF_PORT, 300), module, Fauna::OUTPUT_W));
 	}
-	
+
 	void appendContextMenu(Menu* menu) override {
 		Fauna* a = dynamic_cast<Fauna*>(module);
 		assert(a);
@@ -499,6 +517,7 @@ struct FaunaWidget : ModuleWidget {
 
 		menu->addChild(new MenuLabel());
 		menu->addChild(createBoolPtrMenuItem("Auto level", "", &a->autoLevel));
+		menu->addChild(createIndexPtrSubmenuItem("Polyphony", {"Voices from audio inputs", "Voices from audio or CV inputs, whichever has more"}, &a->voiceMode));
 	}
 };
 
