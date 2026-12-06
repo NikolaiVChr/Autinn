@@ -201,6 +201,19 @@ struct Bass : Module {
 	};
 	static constexpr int ACCENT_TIMING_LATEST = NUM_ACCENT_TIMINGS - 1;
 	int accentTiming = ACCENT_TIMING_LATEST;
+	// How the cutoff frequency is turned into the filter's g (see cutoffCurve()). Saved in the patch,
+	// so patches keep the sound they were made with.
+	enum CutoffTunings {
+		CUTOFF_TUNING_V1,// original: the curve fitted for Flora. Its constant term adds a fixed g on every
+		                 // (oversampled) sample, so the cutoff is raised by a fixed number of Hz that grows with
+		                 // the oversampled rate: about 13 Hz at 48 kHz x2, 25 Hz at x4, 51 Hz at 96 kHz x4.
+		                 // Low cutoffs therefore sound brighter at x4 and at higher engine sample rates.
+		CUTOFF_TUNING_V2,// fitted for this filter, through 0: the same cutoff sounds the same at every sample rate
+		                 // and oversampling (below a few kHz), and the resonance peak at moderate resonance is in tune.
+		NUM_CUTOFF_TUNINGS
+	};
+	static constexpr int CUTOFF_TUNING_LATEST = NUM_CUTOFF_TUNINGS - 1;
+	int cutoffTuning = CUTOFF_TUNING_LATEST;
 
 	float accentAttackBase = 0.0f;
 	// What the filter envelope was when the current note started (left from the previous note).
@@ -268,6 +281,7 @@ struct Bass : Module {
 	float vca_env(bool gateRising, float resonance,float knob_accent, float dt);
 	float vca_env_acc(bool gateRising, float resonance,float knob_accent, float dt);
 	float filter_env(bool gateRising, bool lateAccent, float knob_env_decay, float accent, float r, float knob_accent, float dt);
+	double cutoffCurve(double w_c) const;
 	float acid_filter(float in, float r, float F_c, int oversample_protected, float dt);
 	static float attackCurve(float x, unsigned target);
 	static float accentAttackCurve(float x);
@@ -283,6 +297,7 @@ struct Bass : Module {
 		json_object_set_new(root, "oversample", json_integer(current_oversample));
 		json_object_set_new(root, "envmod_oct", json_boolean(useOctaveEnvMod));
 		json_object_set_new(root, "accentTiming", json_integer(accentTiming));
+		json_object_set_new(root, "cutoffTuning", json_integer(cutoffTuning));
 		//json_object_set_new(root, "Gcomp", json_real((double) priority));
 		return root;
 	}
@@ -311,6 +326,9 @@ struct Bass : Module {
 		// behaviour. A version from a newer plugin than this one falls back to the latest known.
 		json_t *accentTimingJ = json_object_get(rootJ, "accentTiming");
 		accentTiming = accentTimingJ ? clamp((int) json_integer_value(accentTimingJ), 0, ACCENT_TIMING_LATEST) : (int) ACCENT_TIMING_V1;
+		// Same for cutoff tuning versions.
+		json_t *cutoffTuningJ = json_object_get(rootJ, "cutoffTuning");
+		cutoffTuning = cutoffTuningJ ? clamp((int) json_integer_value(cutoffTuningJ), 0, CUTOFF_TUNING_LATEST) : (int) CUTOFF_TUNING_V1;
 		//json_t *ext2 = json_object_get(rootJ, "Gcomp");
 		//if (ext2)
 		//	priority = (float) json_number_value(ext2);
@@ -321,6 +339,7 @@ struct Bass : Module {
 		gateInputType = true;
 		current_oversample = OVERSAMPLE_DEFAULT;
 		accentTiming = ACCENT_TIMING_LATEST;
+		cutoffTuning = CUTOFF_TUNING_LATEST;
 		setEnvMod(true);
 		schmittGate.reset();
 		schmittButton.reset();
@@ -916,6 +935,22 @@ float Bass::filter_env(bool gate, bool lateAccent, float knob_env_decay, float a
 	return level;
 }
 
+// The filter's g divided by V_t, for a cutoff of w_c radians per (oversampled) sample. See CutoffTunings.
+double Bass::cutoffCurve(double w_c) const {
+	// w_c can be very tiny, so we use double.
+	// Horner's Method (nested multiplication optimization): y = A + x(B + x(C + xD))
+	if (cutoffTuning == CUTOFF_TUNING_V1) {
+		return 0.0008116984 + w_c * (0.9724111 + w_c * (-0.5077766 + w_c * 0.1534058));
+	}
+	// v2: For each w_c, the g was searched that puts the small-signal resonance peak, at 85 % resonance,
+	// exactly on w_c. Then fitted with relative (pitch) error, through 0 so no Hz are added. Largest error
+	// up to w_c = 1 (about 15 kHz at 48 kHz x2) is under 2 cents.
+	// The curve is highest at w_c = 1.58, and above w_c of about 1.2 the filter can't reach the cutoff anyway,
+	// so w_c is capped where the curve still rises. That only happens at engine rates below 44.1 kHz.
+	w_c = std::min(w_c, 1.5);
+	return w_c * (1.005516 + w_c * (-0.615515296 + w_c * (0.31946974 + w_c * -0.0923767094)));
+}
+
 float Bass::acid_filter(float in, float r, float F_c, int oversample_protected, float dt) {// from diagram of resonance of TB-303
 	in += 1e-16f;
 	float voltage_drive = VCV_TO_MOOG*INPUT_TO_CAPACITOR;// 0.18 to convert from VCV audio rate voltages. 0.035 to convert from input to voltage over first capacitor.
@@ -923,10 +958,7 @@ float Bass::acid_filter(float in, float r, float F_c, int oversample_protected, 
 	F_s   = APP->engine->getSampleRate()*float(oversample_protected);
 
 	auto w_c = double(2.0*M_PI*F_c/F_s);// cutoff in radians per sample.
-	// w_c can be very tiny, so we use double:
-	// Horner's Method (nested multiplication optimization):
-	// y = A + x(B + x(C + xD))
-	g = float(V_t * (0.0008116984 + w_c * (0.9724111 + w_c * (-0.5077766 + w_c * 0.1534058))));
+	g = float(V_t * cutoffCurve(w_c));
 
 	if (tunedResonance) {
 		// Horner's Method:
@@ -937,8 +969,7 @@ float Bass::acid_filter(float in, float r, float F_c, int oversample_protected, 
 
 	float g2;
 	if (firstPoleOneOctHigher) {
-		double w_c2 = 2.0*w_c;
-		g2 = float(V_t * (0.0008116984 + 0.9724111*w_c2 - 0.5077766*w_c2*w_c2 + 0.1534058*w_c2*w_c2*w_c2));
+		g2 = float(V_t * cutoffCurve(2.0*w_c));
 	} else {
 		g2 = g;
 	}
@@ -1087,6 +1118,7 @@ struct BassWidget : ModuleWidget {
 			[=]() { return size_t(a->useOctaveEnvMod ? 1 : 0); },
 			[=](size_t version) { a->setEnvMod(version == 1); }));
 		menu->addChild(createIndexPtrSubmenuItem("Late accent", {"v1: legacy (older patches)", "v2: within the attack"}, &a->accentTiming));
+		menu->addChild(createIndexPtrSubmenuItem("Cutoff tuning", {"v1: legacy (older patches)", "v2: same at every sample rate"}, &a->cutoffTuning));
 		// Testing options, not in the menu:
 		//menu->addChild(createBoolPtrMenuItem("Tuned Resonance", "", &a->tunedResonance));
 		//menu->addChild(new MenuLabel());
