@@ -1766,7 +1766,6 @@ struct ScopeDisplay : OpaqueWidget {
 		iteratorStep = cachedIteratorStep;
 
 		bool first = true;
-		float lastY = 0.0f;
 
 		if (zoomedOut) {
 			nvgLineCap(args.vg, LINECAP_WAVE_ZOOM_OUT);
@@ -1867,28 +1866,25 @@ struct ScopeDisplay : OpaqueWidget {
 					yBottom = clamp(yBottom, -10000.0f, box.size.y+10000.0f);
 
 					auto px = float(curr_px)*px_step+WAVE_PX_OFFSET;
+					// Each pixel is a vertical bar from min to max, and one line zig-zags through all bars.
+					// Which end a bar starts at is decided by the pixel position alone: even pixels top to
+					// bottom, odd pixels bottom to top. So consecutive bars are joined bottom-to-bottom, then
+					// top-to-top, and so on.
+					// Why not start each bar at the end closest to where the line is: then every bar depends
+					// on all bars before it, back to where the line started. The old data right of the scanline
+					// starts at a pixel that moves every frame, so its bars could flip from frame to frame, and
+					// the trace there shimmered. With bars only half a pixel apart, the joins look the same.
+					const bool topFirst = (curr_px & 1) == 0;
+					const float yStart = topFirst ? yTop : yBottom;
+					const float yEnd = topFirst ? yBottom : yTop;
 					if (first || gap || (wasNewData && !isNewData)) {
-						nvgMoveTo(args.vg, px, yTop);
-						nvgLineTo(args.vg, px, yBottom);
-						lastY = yBottom;
+						nvgMoveTo(args.vg, px, yStart);
 						first = false;
 						gap = false;
 					} else {
-						float distToTop = std::abs(lastY - yTop);
-						float distToBottom = std::abs(lastY - yBottom);
-
-						if (distToTop < distToBottom) {
-							// closer to the top
-							nvgLineTo(args.vg, px, yTop);
-							nvgLineTo(args.vg, px, yBottom);
-							lastY = yBottom;
-						} else {
-							// closer to the bottom.
-							nvgLineTo(args.vg, px, yBottom);
-							nvgLineTo(args.vg, px, yTop);
-							lastY = yTop;
-						}
+						nvgLineTo(args.vg, px, yStart);
 					}
+					nvgLineTo(args.vg, px, yEnd);
 				} else {
 					// no usable sample in this pixel: the next drawn one starts a new line
 					gap = true;
