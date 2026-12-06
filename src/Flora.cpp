@@ -9,6 +9,8 @@
     Autinn VCV Rack Plugin
     Copyright (C) 2021  Nikolai V. Chr.
 
+    Polyphonic + SIMD integration based on PR #28 by Vospi
+
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
     the Free Software Foundation, either version 3 of the License, or
@@ -69,74 +71,60 @@ struct Flora : Module {
 	const float V_t = 2.0f * 0.026f;// more standard 2xthermalvoltage.
 	const float inv_Vt = 1.0f / V_t;
 
-	float r = 0.0f;
-	float Gres = 1.0f;
-	float input_cutoff = 0.0f;
+	// Polyphony: voice c is processed in SIMD lane c % 4 of batch c / 4 (except in the paired layout below).
+	static constexpr int MAX_VOICES = PORT_MAX_CHANNELS;
+	static constexpr int BATCHES = MAX_VOICES / 4;
+	// Sides: index 0 is left, 1 is right.
+	const int inputIds[2] = {FLORA_INPUT, FLORA_INPUT2};
+	const int outputIds[2] = {FLORA_OUTPUT, FLORA_OUTPUT2};
+
 	float F_s = 0.0f;
-	float g = 0.0f; // tuning parameter
 	int current_oversample = 2;
 	float gComp = 0.0f;
 	bool autoLevel = false;// This adjusts the output gain to compensate for drive.
-	float F_c_prev = 0.0f;
-	float F_s_prev = 0.0f;
 
-	
-	//LEFT
-	
-	double y_a = 0.0;
-	double y_b = 0.0;
-	double y_c = 0.0;
-	double y_d = 0.0;
-	float W_a = 0.0f;
-	float W_b = 0.0f;
-	float W_c = 0.0f;
+	// Context menu: where the number of voices comes from.
+	enum VoiceModes {
+		VOICES_FROM_AUDIO,// one voice per channel of the audio inputs (VCV's standard for filters)
+		VOICES_FROM_AUDIO_OR_CV,// the largest channel count of the audio and CV inputs
+	};
+	int voiceMode = VOICES_FROM_AUDIO;
 
-	double y_a_prev = 0.0;
-	double y_b_prev = 0.0;
-	double y_c_prev = 0.0;
-	double y_d_prev = 0.0;
-	double y_d_prev_prev = 0.0;
+	// Per voice
+	float g[MAX_VOICES] = {}; // tuning parameter
+	float Gres[MAX_VOICES] = {};
+	float F_c_prev[MAX_VOICES] = {};
+	float F_s_prev[MAX_VOICES] = {};
+	struct Upsamplers {
+		dsp::Upsampler<oversample2, 16> upsampler2;
+		dsp::Upsampler<oversample4, 16> upsampler4;
+		dsp::Upsampler<oversample8, 16> upsampler8;
+	};
+	Upsamplers upsamplers[2][MAX_VOICES];// [side][voice]
 
-	float W_a_prev = 0.0f;
-	float W_b_prev = 0.0f;
-	float W_c_prev = 0.0f;
-	
-	dsp::Upsampler<oversample2, 16> upsampler2;
-	dsp::Decimator<oversample2, 16> decimator2;
-	dsp::Upsampler<oversample4, 16> upsampler4;
-	dsp::Decimator<oversample4, 16> decimator4;
-	dsp::Upsampler<oversample8, 16> upsampler8;
-	dsp::Decimator<oversample8, 16> decimator8;
+	// Per side and batch of 4 voices: filter state and decimators
+	struct Ladder {
+		simd::float_4 y_a_prev = 0.0f, y_b_prev = 0.0f, y_c_prev = 0.0f, y_d_prev = 0.0f, y_d_prev_prev = 0.0f;
+		simd::float_4 W_a_prev = 0.0f, W_b_prev = 0.0f, W_c_prev = 0.0f;
+	};
+	struct Decimators {
+		dsp::Decimator<oversample2, 16, simd::float_4> decimator2;
+		dsp::Decimator<oversample4, 16, simd::float_4> decimator4;
+		dsp::Decimator<oversample8, 16, simd::float_4> decimator8;
+	};
+	Ladder ladder[2][BATCHES];
+	Decimators decimators[2][BATCHES];
 
+	// Stereo with 1 or 2 voices: both sides share one batch, lanes (voice 0 L, 0 R, 1 L, 1 R),
+	// so it takes one SIMD pass instead of two.
+	Ladder pairLadder;
+	Decimators pairDecimators;
+	bool paired = false;
 
-	// RIGHT
-	
-	double y_a_right = 0.0;
-	double y_b_right = 0.0;
-	double y_c_right = 0.0;
-	double y_d_right = 0.0;
-	float W_a_right = 0.0f;
-	float W_b_right = 0.0f;
-	float W_c_right = 0.0f;
-
-	double y_a_prev_right = 0.0;
-	double y_b_prev_right = 0.0;
-	double y_c_prev_right = 0.0;
-	double y_d_prev_right = 0.0;
-	double y_d_prev_prev_right = 0.0;
-
-	float W_a_prev_right = 0.0f;
-	float W_b_prev_right = 0.0f;
-	float W_c_prev_right = 0.0f;
-	
-	dsp::Upsampler<oversample2, 16> upsampler2_right;
-	dsp::Decimator<oversample2, 16> decimator2_right;
-	dsp::Upsampler<oversample4, 16> upsampler4_right;
-	dsp::Decimator<oversample4, 16> decimator4_right;
-	dsp::Upsampler<oversample8, 16> upsampler8_right;
-	dsp::Decimator<oversample8, 16> decimator8_right;
-
-	
+	// Number of voices that ran on the previous sample, per side. The others hold old state.
+	int activeVoices[2] = {0, 0};
+	// Oversampling used on the previous sample. Each amount has its own resamplers.
+	int prevOversample = 0;
 
 	Flora() {
 		config(NUM_PARAMS, NUM_INPUTS, NUM_OUTPUTS, NUM_LIGHTS);
@@ -160,14 +148,25 @@ struct Flora : Module {
 	}
 
 	void process(const ProcessArgs &args) override;
-	void process_left(const ProcessArgs &args, int oversample_protected, float drive, float inv_drive);
-	void process_right(const ProcessArgs &args, int oversample_protected, float drive, float inv_drive);
+	simd::float_4 processBatch(Ladder &state, Decimators &decimators, const simd::float_4* inInter, int oversample_protected, simd::float_4 g, simd::float_4 Gres, simd::float_4 r);
+	void writeOutput(int side, int c, float out, Ladder &state, int lane, float inv_drive);
+
+	// Where one side of one voice lives: its batch's filter state and decimators, and its lane.
+	struct Slot {
+		Ladder *state;
+		Decimators *decimators;
+		int lane;
+	};
+	Slot slot(int side, int c, bool inPairedLayout);
+	void resetVoice(int side, int c);
+	void switchLayout(bool toPaired, int channels, const bool *connected, int oversample);
 	static float toExp(float x);
 
 	json_t *dataToJson() override {
 		json_t *root = json_object();
 		//json_object_set_new(root, "Gcomp", json_righteal((double) gComp));
 		json_object_set_new(root, "autoLevel", json_boolean(autoLevel));
+		json_object_set_new(root, "voiceMode", json_integer(voiceMode));
 		return root;
 	}
 
@@ -178,11 +177,16 @@ struct Flora : Module {
 		json_t *ext2 = json_object_get(rootJ, "autoLevel");
 		if (ext2)
 			autoLevel = json_boolean_value(ext2);
+
+		json_t *modeJ = json_object_get(rootJ, "voiceMode");// absent in older patches: keep the default
+		if (modeJ)
+			voiceMode = clamp((int) json_integer_value(modeJ), (int) VOICES_FROM_AUDIO, (int) VOICES_FROM_AUDIO_OR_CV);
 	}
 
 	void onReset(const ResetEvent& e) override {
 		gComp = 0.0f;
 		autoLevel = false;
+		voiceMode = VOICES_FROM_AUDIO;
 		current_oversample = 2;
 		Module::onReset(e);
 	}
@@ -203,6 +207,127 @@ int Flora::getOversampleAmount(const float sampleRate) {
 	if (sampleRate < 100000.0f) return 4;
 	if (sampleRate < 200000.0f) return 2;
 	return 1;
+}
+
+// Clears one SIMD lane of a decimator's history.
+template <class D>
+static void clearLane(D &decimator, int lane) {
+	for (simd::float_4 &x : decimator.inBuffer) {
+		x[lane] = 0.0f;
+	}
+}
+
+// Reads one lane of a decimator's history, newest sample first.
+// The decimator writes at inIndex, so its newest sample is at inIndex - 1.
+template <int OS, class D>
+static void readLane(const D &decimator, int lane, float *history) {
+	const int length = OS * 16;
+	for (int i = 0; i < length; i++) {
+		history[i] = decimator.inBuffer[(decimator.inIndex - 1 - i + length) % length][lane];
+	}
+}
+
+// Writes one lane of history (newest first) into a decimator that was just reset (inIndex 0),
+// so the newest sample goes at the end of the buffer.
+template <int OS, class D>
+static void writeLane(D &decimator, int lane, const float *history) {
+	const int length = OS * 16;
+	for (int i = 0; i < length; i++) {
+		decimator.inBuffer[length - 1 - i][lane] = history[i];
+	}
+}
+
+Flora::Slot Flora::slot(int side, int c, bool inPairedLayout) {
+	if (inPairedLayout) {
+		return {&pairLadder, &pairDecimators, 2 * c + side};
+	}
+	return {&ladder[side][c / 4], &decimators[side][c / 4], c % 4};
+}
+
+void Flora::resetVoice(int side, int c) {
+	// Start voice c on this side from silence: filter state and resampler history.
+	const Slot v = slot(side, c, paired);
+	v.state->y_a_prev[v.lane] = 0.0f;
+	v.state->y_b_prev[v.lane] = 0.0f;
+	v.state->y_c_prev[v.lane] = 0.0f;
+	v.state->y_d_prev[v.lane] = 0.0f;
+	v.state->y_d_prev_prev[v.lane] = 0.0f;
+	v.state->W_a_prev[v.lane] = 0.0f;
+	v.state->W_b_prev[v.lane] = 0.0f;
+	v.state->W_c_prev[v.lane] = 0.0f;
+	clearLane(v.decimators->decimator2, v.lane);
+	clearLane(v.decimators->decimator4, v.lane);
+	clearLane(v.decimators->decimator8, v.lane);
+	upsamplers[side][c].upsampler2.reset();
+	upsamplers[side][c].upsampler4.reset();
+	upsamplers[side][c].upsampler8.reset();
+}
+
+void Flora::switchLayout(bool toPaired, int channels, const bool *connected, int oversample) {
+	// Moves the voices that keep running to the other layout: filter state and the history of the
+	// decimator in use, so they continue exactly as if nothing happened. At most 2 voices per side
+	// move, since one of the two layouts is the paired one.
+	int keep[2];
+	float state[2][2][8];// [side][voice][state variable]
+	float history[2][2][oversample8 * 16];// [side][voice][newest first]
+	for (int side = 0; side < 2; side++) {
+		keep[side] = connected[side] ? std::min({activeVoices[side], channels, 2}) : 0;
+		for (int c = 0; c < keep[side]; c++) {
+			const Slot from = slot(side, c, paired);
+			const Ladder &l = *from.state;
+			const simd::float_4 *vars[8] = {&l.y_a_prev, &l.y_b_prev, &l.y_c_prev, &l.y_d_prev, &l.y_d_prev_prev, &l.W_a_prev, &l.W_b_prev, &l.W_c_prev};
+			for (int k = 0; k < 8; k++) {
+				state[side][c][k] = (*vars[k])[from.lane];
+			}
+			if (oversample == oversample2) readLane<oversample2>(from.decimators->decimator2, from.lane, history[side][c]);
+			if (oversample == oversample4) readLane<oversample4>(from.decimators->decimator4, from.lane, history[side][c]);
+			if (oversample == oversample8) readLane<oversample8>(from.decimators->decimator8, from.lane, history[side][c]);
+		}
+	}
+
+	// Clear the batches the voices move into. Lanes not written below belong to voices that
+	// are not running and are reset before they run.
+	if (toPaired) {
+		pairLadder = Ladder();
+		pairDecimators.decimator2.reset();
+		pairDecimators.decimator4.reset();
+		pairDecimators.decimator8.reset();
+	}
+	else {
+		for (int side = 0; side < 2; side++) {
+			ladder[side][0] = Ladder();
+			decimators[side][0].decimator2.reset();
+			decimators[side][0].decimator4.reset();
+			decimators[side][0].decimator8.reset();
+		}
+	}
+	paired = toPaired;
+
+	for (int side = 0; side < 2; side++) {
+		for (int c = 0; c < keep[side]; c++) {
+			const Slot to = slot(side, c, paired);
+			Ladder &l = *to.state;
+			simd::float_4 *vars[8] = {&l.y_a_prev, &l.y_b_prev, &l.y_c_prev, &l.y_d_prev, &l.y_d_prev_prev, &l.W_a_prev, &l.W_b_prev, &l.W_c_prev};
+			for (int k = 0; k < 8; k++) {
+				(*vars[k])[to.lane] = state[side][c][k];
+			}
+			if (oversample == oversample2) writeLane<oversample2>(to.decimators->decimator2, to.lane, history[side][c]);
+			if (oversample == oversample4) writeLane<oversample4>(to.decimators->decimator4, to.lane, history[side][c]);
+			if (oversample == oversample8) writeLane<oversample8>(to.decimators->decimator8, to.lane, history[side][c]);
+		}
+	}
+}
+
+void Flora::writeOutput(int side, int c, float out, Ladder &state, int lane, float inv_drive) {
+	if(!std::isfinite(out) || out > 100.0f || out < -100.0f) {
+		out = 0.0f;
+
+		// Reset all State Variables of this voice to 0 to stop the NaN
+		state.y_a_prev[lane] = 0.0f; state.y_b_prev[lane] = 0.0f; state.y_c_prev[lane] = 0.0f;
+		state.y_d_prev[lane] = 0.0f; state.y_d_prev_prev[lane] = 0.0f;
+		state.W_a_prev[lane] = 0.0f; state.W_b_prev[lane] = 0.0f; state.W_c_prev[lane] = 0.0f;
+	}
+	outputs[outputIds[side]].setVoltage(out/inv_drive, c);
 }
 
 void Flora::process(const ProcessArgs &args) {
@@ -227,75 +352,181 @@ void Flora::process(const ProcessArgs &args) {
 	// TODO: Higher pole decimation filters. [done]
 	// TODO: Switch decimation and upsampling filters to Rack API. [done]
 	// TODO: Add auto level option in context menu to counter low drive settings. [done]
+	// TODO: Polyphony with SIMD [done]
 
+	const bool connected[2] = {outputs[FLORA_OUTPUT].isConnected(), outputs[FLORA_OUTPUT2].isConnected()};
+	// One voice per channel of the audio inputs, at least one. Optionally the CV inputs can add
+	// voices: a mono audio input is then shared by all voices, and voices beyond the channels of
+	// a polyphonic audio input get 0V.
+	int channels = std::max({1, inputs[FLORA_INPUT].getChannels(), inputs[FLORA_INPUT2].getChannels()});
+	if (voiceMode == VOICES_FROM_AUDIO_OR_CV) {
+		channels = std::max({channels, inputs[CUTOFF_INPUT].getChannels(), inputs[RESONANCE_INPUT].getChannels(), inputs[DRIVE_INPUT].getChannels()});
+	}
 
-	if (!outputs[FLORA_OUTPUT].isConnected()) {
-		outputs[FLORA_OUTPUT].setVoltage(0.0f);
+	const int oversample_protected = getOversampleAmount(args.sampleRate);
+	if (oversample_protected != prevOversample) {
+		// Each oversampling amount has its own resamplers, holding old history: restart all voices.
+		activeVoices[0] = 0;
+		activeVoices[1] = 0;
+		prevOversample = oversample_protected;
 	}
-	if (!outputs[FLORA_OUTPUT2].isConnected()) {
-		outputs[FLORA_OUTPUT2].setVoltage(0.0f);
+
+	// Stereo with at most 2 voices runs in the paired layout. When that changes, the running
+	// voices move to the other layout and continue unchanged.
+	const bool usePaired = connected[0] and connected[1] and channels <= 2;
+	if (usePaired != paired) {
+		switchLayout(usePaired, channels, connected, oversample_protected);
 	}
-	if (!outputs[FLORA_OUTPUT].isConnected() and !outputs[FLORA_OUTPUT2].isConnected()) {
+
+	for (int side = 0; side < 2; side++) {
+		const int voices = connected[side] ? channels : 0;
+		// A voice that did not run on the previous sample (new voice, or its output was just
+		// connected) starts from silence instead of from the state it was left in.
+		for (int c = activeVoices[side]; c < voices; c++) {
+			resetVoice(side, c);
+		}
+		activeVoices[side] = voices;
+		outputs[outputIds[side]].setChannels(voices);
+	}
+	if (!connected[0] and !connected[1]) {
 		return;
 	}
-	const int oversample_protected = getOversampleAmount(args.sampleRate);
-	float drive = clamp(params[DRIVE_PARAM].getValue()+inputs[DRIVE_INPUT].getVoltage()*params[DRIVE_INFL_PARAM].getValue(),0.0f,DRIVE_MAX);
-	
-	r     = clamp(params[RESONANCE_PARAM].getValue()+(inputs[RESONANCE_INPUT].getVoltage()*params[RESONANCE_INFL_PARAM].getValue()), 0.0f, RESONANCE_MAX);
-	input_cutoff =  std::exp2f(inputs[CUTOFF_INPUT].getVoltage()*params[CUTOFF_INFL_PARAM].getValue());
-	float F_c   = clamp(Flora::toExp(params[CUTOFF_PARAM].getValue())*input_cutoff, FREQ_MIN, FREQ_MAX);
 	F_s   = args.sampleRate*float(oversample_protected);
 
-	if (F_c != F_c_prev || F_s != F_s_prev) {
-		auto w_c = double(2.0*M_PI*F_c/F_s);// cutoff in radians per sample.
-		// new auto tuned g for cutoff  4th order: y = 0.00007055354 + 0.9960577*x - 0.6082669*x^2 + 0.286043*x^3 - 0.05393212*x^4
-		// w_c can be very tiny, so we use double:
-		g = float(V_t * (0.0008116984 + w_c * (0.9724111 + w_c * (-0.5077766 + w_c * 0.1534058))));
-		Gres = float(1.037174 + w_c * (3.606925 + w_c * (7.074555 + w_c * (-18.14674 + w_c * 9.364587))));
+	// Per voice values
+	float r[MAX_VOICES];
+	float inv_drive[MAX_VOICES];
+	float inInter[2][oversample8][MAX_VOICES];// [side][oversample step][voice]
+	const int batches = (channels + 3) / 4;
+	for (int c = channels; c < 4 * batches; c++) {
+		// Unused lanes of the last batch get 0 input and resonance, which keeps those filters idle.
+		r[c] = 0.0f;
+		for (int i = 0; i < oversample_protected; i++) {
+			inInter[0][i][c] = inInter[1][i][c] = 0.0f;
+		}
 	}
-	
-	float inv_drive = VCV_TO_MOOG*INPUT_TO_CAPACITOR*((autoLevel && drive != 0.0f)?clamp(drive,0.10f,DRIVE_MAX):1.0f);
-	
-	if (outputs[FLORA_OUTPUT].isConnected()) {
-		this->process_left(args, oversample_protected, drive, inv_drive);
+
+	for (int c = 0; c < channels; c++) {
+		float drive = clamp(params[DRIVE_PARAM].getValue()+inputs[DRIVE_INPUT].getPolyVoltage(c)*params[DRIVE_INFL_PARAM].getValue(),0.0f,DRIVE_MAX);
+
+		r[c]  = clamp(params[RESONANCE_PARAM].getValue()+(inputs[RESONANCE_INPUT].getPolyVoltage(c)*params[RESONANCE_INFL_PARAM].getValue()), 0.0f, RESONANCE_MAX);
+		float input_cutoff =  std::exp2f(inputs[CUTOFF_INPUT].getPolyVoltage(c)*params[CUTOFF_INFL_PARAM].getValue());
+		float F_c   = clamp(Flora::toExp(params[CUTOFF_PARAM].getValue())*input_cutoff, FREQ_MIN, FREQ_MAX);
+
+		if (F_c != F_c_prev[c] || F_s != F_s_prev[c]) {
+			auto w_c = double(2.0*M_PI*F_c/F_s);// cutoff in radians per sample.
+			// new auto tuned g for cutoff  4th order: y = 0.00007055354 + 0.9960577*x - 0.6082669*x^2 + 0.286043*x^3 - 0.05393212*x^4
+			// w_c can be very tiny, so we use double:
+			g[c] = float(V_t * (0.0008116984 + w_c * (0.9724111 + w_c * (-0.5077766 + w_c * 0.1534058))));
+			Gres[c] = float(1.037174 + w_c * (3.606925 + w_c * (7.074555 + w_c * (-18.14674 + w_c * 9.364587))));
+		}
+		F_c_prev[c] = F_c;
+		F_s_prev[c] = F_s;
+
+		inv_drive[c] = VCV_TO_MOOG*INPUT_TO_CAPACITOR*((autoLevel && drive != 0.0f)?clamp(drive,0.10f,DRIVE_MAX):1.0f);
+
+		for (int side = 0; side < 2; side++) {
+			if (connected[side]) {
+				float in = inputs[inputIds[side]].getPolyVoltage(c)*drive*VCV_TO_MOOG*INPUT_TO_CAPACITOR;
+				float up[oversample8];
+				if (oversample_protected == oversample2) {
+					upsamplers[side][c].upsampler2.process(in, up);
+				} else if (oversample_protected == oversample4) {
+					upsamplers[side][c].upsampler4.process(in, up);
+				} else if (oversample_protected == oversample8) {
+					upsamplers[side][c].upsampler8.process(in, up);
+				} else {
+					up[0] = in;// 200 kHz and above: no oversampling
+				}
+				for (int i = 0; i < oversample_protected; i++) {
+					inInter[side][i][c] = up[i];
+				}
+			}
+		}
 	}
-	
-	if (outputs[FLORA_OUTPUT2].isConnected()) {
-		this->process_right(args, oversample_protected, drive, inv_drive);
+
+	if (paired) {
+		// Both sides of up to 2 voices in one batch: voice c, side s is lane 2 * c + s.
+		float g4[4] = {}, Gres4[4] = {}, r4[4] = {}, in4[oversample8][4] = {};
+		for (int c = 0; c < channels; c++) {
+			for (int side = 0; side < 2; side++) {
+				const int lane = 2 * c + side;
+				g4[lane] = g[c];
+				Gres4[lane] = Gres[c];
+				r4[lane] = r[c];
+				for (int i = 0; i < oversample_protected; i++) {
+					in4[i][lane] = inInter[side][i][c];
+				}
+			}
+		}
+		simd::float_4 in[oversample8];
+		for (int i = 0; i < oversample_protected; i++) {
+			in[i] = simd::float_4::load(in4[i]);
+		}
+		const simd::float_4 out4 = processBatch(pairLadder, pairDecimators, in, oversample_protected, simd::float_4::load(g4), simd::float_4::load(Gres4), simd::float_4::load(r4));
+		for (int c = 0; c < channels; c++) {
+			for (int side = 0; side < 2; side++) {
+				writeOutput(side, c, out4[2 * c + side], pairLadder, 2 * c + side, inv_drive[c]);
+			}
+		}
+		return;
 	}
-	
-	F_c_prev = F_c;
-	F_s_prev = F_s;
+
+	for (int b = 0; b < batches; b++) {
+		const simd::float_4 g4 = simd::float_4::load(&g[4 * b]);
+		const simd::float_4 Gres4 = simd::float_4::load(&Gres[4 * b]);
+		const simd::float_4 r4 = simd::float_4::load(&r[4 * b]);
+
+		for (int side = 0; side < 2; side++) {
+			if (!connected[side]) {
+				continue;
+			}
+			simd::float_4 in4[oversample8];
+			for (int i = 0; i < oversample_protected; i++) {
+				in4[i] = simd::float_4::load(&inInter[side][i][4 * b]);
+			}
+			const simd::float_4 out4 = processBatch(ladder[side][b], decimators[side][b], in4, oversample_protected, g4, Gres4, r4);
+
+			for (int lane = 0; lane < 4; lane++) {
+				const int c = 4 * b + lane;
+				if (c >= channels) {
+					break;
+				}
+				writeOutput(side, c, out4[lane], ladder[side][b], lane, inv_drive[c]);
+			}
+		}
+	}
 }
 
-void Flora::process_left(const ProcessArgs &args, int oversample_protected, float drive, float inv_drive) {
-	float in = inputs[FLORA_INPUT].getVoltage()*drive*VCV_TO_MOOG*INPUT_TO_CAPACITOR;
-	float inInter [oversample8];
-	float outBuf  [oversample8];
-	if (oversample_protected == oversample2) {
-		upsampler2.process(in, inInter);
-	} else if (oversample_protected == oversample4) {
-		upsampler4.process(in, inInter);
-	} else {
-		upsampler8.process(in, inInter);
-	}
+simd::float_4 Flora::processBatch(Ladder &state, Decimators &decimators, const simd::float_4* inInter, int oversample_protected, simd::float_4 g, simd::float_4 Gres, simd::float_4 r) {
+	// The 4 filters of one batch, one per SIMD lane. Same arithmetic as the scalar filter per lane,
+	// but in float instead of double.
+	// The state is copied to local variables, so the compiler can keep it in registers.
+	simd::float_4 y_a_prev = state.y_a_prev;
+	simd::float_4 y_b_prev = state.y_b_prev;
+	simd::float_4 y_c_prev = state.y_c_prev;
+	simd::float_4 y_d_prev = state.y_d_prev;
+	simd::float_4 y_d_prev_prev = state.y_d_prev_prev;
+	simd::float_4 W_a_prev = state.W_a_prev;
+	simd::float_4 W_b_prev = state.W_b_prev;
+	simd::float_4 W_c_prev = state.W_c_prev;
+	simd::float_4 outBuf  [oversample8];
 
 	for (int i = 0; i < oversample_protected; i++) {
 		// x is the voltage over the capacitor in the first stage:
-		float x   = inInter[i] - float(2.0*r*Gres*(y_d_prev+y_d_prev_prev)) + 1e-9f;//unit and a half feedback delay to get phaseshift close to 180 deg at cutoff.
-		// -inInter[i]*Gcomp to make passband gain not decrease too much when turning up resonance. This was disabled due to lowered resonance power too much.
-		
+		simd::float_4 x   = inInter[i] - 2.0f*r*Gres*(y_d_prev+y_d_prev_prev) + 1e-9f;//unit and a half feedback delay to get phaseshift close to 180 deg at cutoff.
+
 		// 1st transistor stage:
-		y_a = y_a_prev+g*(tanh_fast_high( x*inv_Vt )-W_a_prev);
-		W_a = tanh_fast_high( float(y_a*inv_Vt) );
+		const simd::float_4 y_a = y_a_prev+g*(tanh_fast_high( x*inv_Vt )-W_a_prev);
+		const simd::float_4 W_a = tanh_fast_high( y_a*inv_Vt );
 		// 2nd transistor stage:
-		y_b = y_b_prev+g*(W_a-W_b_prev);
-		W_b = tanh_fast_high( float(y_b*inv_Vt) );
+		const simd::float_4 y_b = y_b_prev+g*(W_a-W_b_prev);
+		const simd::float_4 W_b = tanh_fast_high( y_b*inv_Vt );
 		// 3rd transistor stage:
-		y_c = y_c_prev+g*(W_b-W_c_prev);
-		W_c = tanh_fast_high( float(y_c*inv_Vt) );
+		const simd::float_4 y_c = y_c_prev+g*(W_b-W_c_prev);
+		const simd::float_4 W_c = tanh_fast_high( y_c*inv_Vt );
 		// 4th transistor stage:
-		y_d = y_d_prev+g*(W_c-tanh_fast_high( float(y_d_prev*inv_Vt) ));
+		const simd::float_4 y_d = y_d_prev+g*(W_c-tanh_fast_high( y_d_prev*inv_Vt ));
 
 		// record stuff for next step
 		y_d_prev_prev = y_d_prev;
@@ -307,116 +538,27 @@ void Flora::process_left(const ProcessArgs &args, int oversample_protected, floa
 		W_a_prev = W_a;
 		W_b_prev = W_b;
 		W_c_prev = W_c;
-		
-		outBuf[i] = (float)y_d;
+
+		outBuf[i] = y_d;
 	}
-	float out;
+	state.y_a_prev = y_a_prev;
+	state.y_b_prev = y_b_prev;
+	state.y_c_prev = y_c_prev;
+	state.y_d_prev = y_d_prev;
+	state.y_d_prev_prev = y_d_prev_prev;
+	state.W_a_prev = W_a_prev;
+	state.W_b_prev = W_b_prev;
+	state.W_c_prev = W_c_prev;
+
 	if (oversample_protected == oversample2) {
-		out = decimator2.process(outBuf);
+		return decimators.decimator2.process(outBuf);
 	} else if (oversample_protected == oversample4) {
-		out = decimator4.process(outBuf);
-	} else {
-		out = decimator8.process(outBuf);
+		return decimators.decimator4.process(outBuf);
+	} else if (oversample_protected == oversample8) {
+		return decimators.decimator8.process(outBuf);
 	}
-	if(!std::isfinite(out) || out > 100.0f || out < -100.0f) {
-		out = 0.0f;
-
-		// Reset all State Variables to 0 to stop the NaN
-		y_a_prev = 0.0; y_b_prev = 0.0; y_c_prev = 0.0;
-		y_d_prev = 0.0; y_d_prev_prev = 0.0;
-		W_a_prev = 0.0f; W_b_prev = 0.0f; W_c_prev = 0.0f;
-
-		// Reset current steps too (not strictly necessary but safe)
-		y_a = 0.0; y_b = 0.0; y_c = 0.0; y_d = 0.0;
-		W_a = 0.0f; W_b = 0.0f; W_c = 0.0f;
-	}
-	outputs[FLORA_OUTPUT].setVoltage(out/inv_drive);
+	return outBuf[0];// 200 kHz and above: no oversampling
 }
-
-void Flora::process_right(const ProcessArgs &args, int oversample_protected, float drive, float inv_drive) {
-	float in = inputs[FLORA_INPUT2].getVoltage()*drive*VCV_TO_MOOG*INPUT_TO_CAPACITOR;
-	float inInter [oversample8];
-	float outBuf  [oversample8];
-
-	if (oversample_protected == oversample2) {
-		upsampler2_right.process(in, inInter);
-	} else if (oversample_protected == oversample4) {
-		upsampler4_right.process(in, inInter);
-	} else {
-		upsampler8_right.process(in, inInter);
-	}
-
-	for (int i = 0; i < oversample_protected; i++) {
-		// x is the voltage over the capacitor in the first stage:
-		float x   = inInter[i] - float( 2.0f*r*Gres*(y_d_prev_right+y_d_prev_prev_right)) + 1e-9f;//unit and a half feedback delay to get phaseshift close to 180 deg at cutoff.
-		// -inInter[i]*Gcomp to make passband gain not decrease too much when turning up resonance. This was disabled due to lowered resonance power too much.
-		
-		// 1st transistor stage:
-		y_a_right = y_a_prev_right+g*(tanh_fast_high( x*inv_Vt )-W_a_prev_right);
-		W_a_right = tanh_fast_high( float(y_a_right*inv_Vt) );
-		// 2nd transistor stage:
-		y_b_right = y_b_prev_right+g*(W_a_right-W_b_prev_right);
-		W_b_right = tanh_fast_high( float(y_b_right*inv_Vt) );
-		// 3rd transistor stage:
-		y_c_right = y_c_prev_right+g*(W_b_right-W_c_prev_right);
-		W_c_right = tanh_fast_high( float(y_c_right*inv_Vt) );
-		// 4th transistor stage:
-		y_d_right = y_d_prev_right+g*(W_c_right-tanh_fast_high( float(y_d_prev_right*inv_Vt) ));
-
-		// record stuff for next step
-		y_d_prev_prev_right = y_d_prev_right;
-		y_a_prev_right = y_a_right;
-		y_b_prev_right = y_b_right;
-		y_c_prev_right = y_c_right;
-		y_d_prev_right = y_d_right;
-
-		W_a_prev_right = W_a_right;
-		W_b_prev_right = W_b_right;
-		W_c_prev_right = W_c_right;
-		
-		outBuf[i] = (float)y_d_right;
-	}
-	float out;
-	if (oversample_protected == oversample2) {
-		out = decimator2_right.process(outBuf);
-	} else if (oversample_protected == oversample4) {
-		out = decimator4_right.process(outBuf);
-	} else {
-		out = decimator8_right.process(outBuf);
-	}
-	if(!std::isfinite(out) || out > 100.0f || out < -100.0f) {
-		out = 0.0f;
-
-		// Reset all State Variables to 0 to stop the NaN
-		y_a_prev_right = 0.0; y_b_prev_right = 0.0; y_c_prev_right = 0.0;
-		y_d_prev_right = 0.0; y_d_prev_prev_right = 0.0;
-		W_a_prev_right = 0.0f; W_b_prev_right = 0.0f; W_c_prev_right = 0.0f;
-
-		// Reset current steps too (not strictly necessary but safe)
-		y_a_right = 0.0; y_b_right = 0.0; y_c_right = 0.0; y_d_right = 0.0;
-		W_a_right = 0.0f; W_b_right = 0.0f; W_c_right = 0.0f;
-	}
-	outputs[FLORA_OUTPUT2].setVoltage(out/inv_drive);
-}
-
-/*struct EmphasizeMenuItem : MenuItem {
-	Flora* _module;
-	float _priority;
-
-	EmphasizeMenuItem(Flora* module, const char* label, float priority)
-	: _module(module), _priority(priority)
-	{
-		this->text = label;
-	}
-
-	void onAction(EventAction &e) override {
-		_module->gComp = _priority;
-	}
-
-	void process(const ProcessArgs &args) override {
-		rightText = _module->gComp == _priority ? "✔" : "";
-	}
-};*/
 
 struct FloraWidget : ModuleWidget {
 	FloraWidget(Flora *module) {
@@ -468,7 +610,7 @@ struct FloraWidget : ModuleWidget {
 		addOutput(createOutput<OutPortAutinn>(Vec(9.f * RACK_GRID_WIDTH*0.85f-HALF_PORT, 300.f), module, Flora::FLORA_OUTPUT2));
 		//addOutput(createOutput<OutPortAutinn>(Vec(9 * RACK_GRID_WIDTH*0.5-HALF_PORT, 300), module, Flora::OUTPUT_W));
 	}
-	
+
 	void appendContextMenu(Menu* menu) override {
 		auto* a = dynamic_cast<Flora*>(module);
 		assert(a);
@@ -480,6 +622,7 @@ struct FloraWidget : ModuleWidget {
 
 		menu->addChild(new MenuLabel());
 		menu->addChild(createBoolPtrMenuItem("Auto level", "", &a->autoLevel));
+		menu->addChild(createIndexPtrSubmenuItem("Polyphony", {"Voices from audio inputs", "Voices from audio or CV inputs, whichever has more"}, &a->voiceMode));
 	}
 };
 
