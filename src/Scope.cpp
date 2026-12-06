@@ -2242,11 +2242,11 @@ struct ScopeDisplay : OpaqueWidget {
 
 			for (int i = 0; i < samplesToScan; i += step) {
 				const int idx = (startIndex + i) & BUFFER_MASK;
-				const float v = module->buffer[ch][poly][idx];;
+				const float v = module->buffer[ch][poly][idx];
 				if (v < minV) minV = v;
 				if (v > maxV) maxV = v;
 				sum += v;
-				sumSq += v*v;
+				sumSq += double(v)*double(v);
 				count++;
 			}
 
