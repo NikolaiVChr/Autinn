@@ -86,6 +86,17 @@ jobs:
             -DTOOLCHAIN_BASE_DIR="$RUNNER_TEMP/$ARM_TOOLCHAIN/bin"
           cmake --build build
 
+      # The SDK names the file <slug>.mmplugin. 4ms's own releases use <slug>-v<version>.mmplugin,
+      # e.g. Venom-v2.4.1.mmplugin, so do the same with the slug and version from plugin.json.
+      # Only the outer file name changes; the folder inside the archive stays <slug>.
+      - name: Add version to file name
+        working-directory: plugin
+        run: |
+          slug=$(jq -r '.slug' plugin.json)
+          version=$(jq -r '.version' plugin.json)
+          mv "build/$slug.mmplugin" "build/$slug-v$version.mmplugin"
+          ls -l build/*.mmplugin
+
       # Upload result
       - name: Upload Artifact
         uses: actions/upload-artifact@v7
