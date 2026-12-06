@@ -13,17 +13,14 @@ static constexpr int BUFFER_MASK = BUFFER_SIZE - 1;
 constexpr int GRID_8X20 = 0;
 constexpr int GRID_12X30 = 1;
 constexpr int NUM_GRIDS = 2;
+// On both, time/div is capped so one screen fits in BUFFER_SIZE (see Scope::maxTimeDiv()).
 struct GridLayout {
-	float divsVert;        // total vert divs
-	float divsHoriz;       // total horiz divs
-	bool capTime;          // limit time/div so one screen fits in the buffer
-	float maxTimePerDiv_s; // only used when capTime
+	float divsVert;  // total vert divs
+	float divsHoriz; // total horiz divs
 };
 static const GridLayout gridLayouts[NUM_GRIDS] = {
-	{ 8.0f, 20.0f, false, 0.0f},
-	// 30 divs at 1 s/div would be 30 s, more than BUFFER_SIZE holds at 48 kHz (21.8 s).
-	// So we cap at 20 s per screen: the same as the 8 x 20 grid at its slowest setting.
-	{12.0f, 30.0f, true, 20.0f/30.0f},
+	{ 8.0f, 20.0f},
+	{12.0f, 30.0f},
 };
 static constexpr float POS_KNOB_DIVS = 5.0f;// pos knob range in divs, each way. Same for all grids, so saved positions keep their meaning.
 static constexpr float TRIG_AUTO_MIN_TIMEOUT = 0.04f;    // seconds
@@ -125,7 +122,7 @@ static float getScale(int knob) {
 	}
 }
 
-// Time/div knob. Shows the time/div actually used, which the 12 x 30 grid caps.
+// Time/div knob. Shows the time/div actually used, which Scope::maxTimeDiv() caps.
 // Defined after Scope.
 struct TimeDivQuantity : ParamQuantity {
 	float getDisplayValue() override;
@@ -894,11 +891,19 @@ struct Scope : Module {
 			timePerDiv = std::pow(10.f, autoTimeKnob);
 		}
 		// Applies to knob and auto time alike. TimeDivQuantity shows the knob capped too.
-		const GridLayout& layout = gridLayout();
-		if (layout.capTime) {
-			timePerDiv = std::min(timePerDiv, layout.maxTimePerDiv_s);
-		}
-		return timePerDiv;
+		return std::min(timePerDiv, maxTimeDiv());
+	}
+
+	// Slowest time/div at which one screen still fits in the buffer.
+	// Longer screens can't be drawn: the sweep would stop part way, and Norm would blank right after.
+	// At 44.1 and 48 kHz the 8 x 20 grid fits beyond the knob's 1 s/div, so there the knob is not capped.
+	float maxTimeDiv(int forGrid) const {
+		const float divsHoriz = gridLayouts[clamp(forGrid, 0, NUM_GRIDS - 1)].divsHoriz;
+		return float(BUFFER_SIZE) / (divsHoriz * sampleRate.load(std::memory_order_relaxed));
+	}
+
+	float maxTimeDiv() const {
+		return maxTimeDiv(grid.load(std::memory_order_relaxed));
 	}
 
 	const GridLayout& gridLayout() const {
@@ -1084,17 +1089,16 @@ float TimeDivQuantity::getDisplayValue() {
 	const float knob = ParamQuantity::getDisplayValue();
 	const Scope* scope = dynamic_cast<Scope*>(module);
 	if (!scope) return knob;
-	const GridLayout& layout = scope->gridLayout();
-	return layout.capTime ? std::min(knob, layout.maxTimePerDiv_s) : knob;
+	return std::min(knob, scope->maxTimeDiv());
 }
 
 std::string TimeDivQuantity::getDescription() {
 	const Scope* scope = dynamic_cast<Scope*>(module);
-	if (scope) {
+	if (scope && ParamQuantity::getDisplayValue() > scope->maxTimeDiv()) {
 		const GridLayout& layout = scope->gridLayout();
-		if (layout.capTime && ParamQuantity::getDisplayValue() > layout.maxTimePerDiv_s) {
-			return string::f("Capped: the %.0f x %.0f grid shows at most %.0f s", layout.divsVert, layout.divsHoriz, layout.divsHoriz * layout.maxTimePerDiv_s);
-		}
+		const float sampleRate = scope->sampleRate.load(std::memory_order_relaxed);
+		return string::f("Capped: at %g kHz the buffer holds %.3g s, which is %.2g s/div on the %.0f x %.0f grid",
+			sampleRate / 1000.0f, float(BUFFER_SIZE) / sampleRate, scope->maxTimeDiv(), layout.divsVert, layout.divsHoriz);
 	}
 	return ParamQuantity::getDescription();
 }
@@ -2605,7 +2609,9 @@ struct GridItem : MenuItem {
 	GridItem(Scope* module, const char* label, int grid)
 	: _module(module), _grid(grid)
 	{
-		this->text = label;
+		// The slowest setting depends on the grid and the sample rate, so show it.
+		const float slowest = std::min(std::pow(10.f, TIME_KNOB_MAX), module->maxTimeDiv(grid));
+		this->text = string::f("%s (slowest %.2g s/div)", label, slowest);
 	}
 
 	void onAction(const event::Action &e) override {
@@ -2827,7 +2833,7 @@ struct ScopeWidget : ModuleWidget {
 		menu->addChild(new MenuLabel());
 
 		menu->addChild(new GridItem(a, "Grid  8 x 20 divisions", GRID_8X20));
-		menu->addChild(new GridItem(a, "Grid 12 x 30 divisions (max 0.67 s/div)", GRID_12X30));
+		menu->addChild(new GridItem(a, "Grid 12 x 30 divisions", GRID_12X30));
 
 		menu->addChild(new MenuLabel());
 
