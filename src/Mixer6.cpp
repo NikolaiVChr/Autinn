@@ -388,24 +388,6 @@ void Mixer6::handleMuteButtons() {
 	}
 }
 
-struct AutoLevelMenuItem : MenuItem {
-	Mixer6* _module;
-
-	AutoLevelMenuItem(Mixer6* module, const char* label)
-	: _module(module)
-	{
-		this->text = label;
-	}
-
-	void onAction(const event::Action &e) override {
-		_module->autoMainScale = !_module->autoMainScale;
-	}
-
-	void step() override {
-		rightText = _module->autoMainScale == true ? "✔" : "";
-	}
-};
-
 struct Mixer6Widget : ModuleWidget {
 	Mixer6Widget(Mixer6 *module) {
 		setModule(module);
@@ -508,7 +490,7 @@ struct Mixer6Widget : ModuleWidget {
 		//menu->addChild(new EmphasizeMenuItem(a, "No compensation", 0.0f));
 
 		menu->addChild(new MenuLabel());
-		menu->addChild(new AutoLevelMenuItem(a, "Auto scale main out"));
+		menu->addChild(createBoolPtrMenuItem("Auto scale main out", "", &a->autoMainScale));
 	}
 };
 

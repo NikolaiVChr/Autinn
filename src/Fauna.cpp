@@ -323,25 +323,6 @@ void Fauna::process_right(const ProcessArgs &args, int oversample_protected, flo
 	outputs[FAUNA_OUTPUT2].setVoltage(out/inv_drive);
 }
 
-struct AutoLevelMenuItem : MenuItem {
-	Fauna* _module;
-
-	AutoLevelMenuItem(Fauna* module, const char* label)
-	: _module(module)
-	{
-		this->text = label;
-	}
-	
-	void onAction(const event::Action &e) override {
-		_module->autoLevel = !_module->autoLevel;
-	}
-
-	void step() override {
-		rightText = _module->autoLevel == true ? "✔" : "";
-	}
-};
-
-
 struct FaunaWidget : ModuleWidget {
 	FaunaWidget(Fauna *module) {
 		setModule(module);
@@ -403,7 +384,7 @@ struct FaunaWidget : ModuleWidget {
 		//menu->addChild(new EmphasizeMenuItem(a, "No compensation", 0.0f));
 
 		menu->addChild(new MenuLabel());
-		menu->addChild(new AutoLevelMenuItem(a, "Auto level"));
+		menu->addChild(createBoolPtrMenuItem("Auto level", "", &a->autoLevel));
 	}
 };
 
