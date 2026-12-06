@@ -363,6 +363,15 @@ inline float tanh_fast_high(float x) {
 	return a / b;
 }
 
+inline simd::float_4 tanh_fast_high(simd::float_4 x) {
+	// SIMD version of the above: 4 values at once, same arithmetic per lane.
+	x = simd::clamp(x, -4.97f, 4.97f);
+	const simd::float_4 x2 = x * x;
+	const simd::float_4 a = x * (135135.0f + x2 * (17325.0f + x2 * (378.0f + x2)));
+	const simd::float_4 b = 135135.0f + x2 * (62370.0f + x2 * (3150.0f + x2 * 28.0f));
+	return a / b;
+}
+
 inline float tanh_fast_mid(const float x) {
 	// [5/4] Padé approximant from Lambert's continued fraction
 	const float x_safe = clamp(x, -3.6447f, 3.6447f);

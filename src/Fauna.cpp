@@ -6,6 +6,8 @@
     Autinn VCV Rack Plugin
     Copyright (C) 2026  Nikolai V. Chr.
 
+    Polyphonic + SIMD integration based on PR #28 by Vospi
+
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
     the Free Software Foundation, either version 3 of the License, or
@@ -62,31 +64,40 @@ struct Fauna : Module {
 	const float V_t = 2.0f * 0.026f;// more standard 2xthermalvoltage.
 	const float inv_Vt = 1.0f / V_t;
 
-	float r = 0.0f;
-	float input_cutoff = 0.0f;
+	// Polyphony: voice c is processed in SIMD lane c % 4 of batch c / 4 (except in the paired layout below).
+	static constexpr int MAX_VOICES = PORT_MAX_CHANNELS;
+	static constexpr int BATCHES = MAX_VOICES / 4;
+	// Sides: index 0 is left, 1 is right.
+	const int inputIds[2] = {FAUNA_INPUT, FAUNA_INPUT2};
+	const int outputIds[2] = {FAUNA_OUTPUT, FAUNA_OUTPUT2};
+
 	float F_s = 0.0f;
-	float g = 0.0f; // tuning parameter
 	const int current_oversample = 2;
 	bool autoLevel = false;// This adjusts the output gain to compensate for drive.
-	float F_c_prev = 0.0f;
-	float F_s_prev = 0.0f;
 
-	
-	//LEFT
+	// Per voice
+	float g[MAX_VOICES] = {}; // tuning parameter
+	float F_c_prev[MAX_VOICES] = {};
+	float F_s_prev[MAX_VOICES] = {};
+	dsp::Upsampler<2, 8> upsampler2[2][MAX_VOICES];// [side][voice]
 
-	float s1 = 0.0f, s2 = 0.0f, s3 = 0.0f, s4 = 0.0f;
-	
-	dsp::Upsampler<2, 8> upsampler2;
-	dsp::Decimator<2, 8> decimator2;
+	// Per side and batch of 4 voices
+	struct Ladder {
+		simd::float_4 s1 = 0.0f, s2 = 0.0f, s3 = 0.0f, s4 = 0.0f;
+	};
+	using Decimator4 = dsp::Decimator<2, 8, simd::float_4>;
+	static constexpr int DECIMATOR_LENGTH = 2 * 8;// samples of history in a decimator
+	Ladder ladder[2][BATCHES];
+	Decimator4 decimator2[2][BATCHES];
 
-	// RIGHT
+	// Stereo with 1 or 2 voices: both sides share one batch, lanes (voice 0 L, 0 R, 1 L, 1 R),
+	// so it takes one SIMD pass instead of two.
+	Ladder pairLadder;
+	Decimator4 pairDecimator;
+	bool paired = false;
 
-	float s1_r = 0.0f, s2_r = 0.0f, s3_r = 0.0f, s4_r = 0.0f;
-
-	dsp::Upsampler<2, 8> upsampler2_right;
-	dsp::Decimator<2, 8> decimator2_right;
-
-	
+	// Number of voices that ran on the previous sample, per side. The others hold old state.
+	int activeVoices[2] = {0, 0};
 
 	Fauna() {
 		config(NUM_PARAMS, NUM_INPUTS, NUM_OUTPUTS, NUM_LIGHTS);
@@ -110,8 +121,18 @@ struct Fauna : Module {
 	}
 
 	void process(const ProcessArgs &args) override;
-	void process_left(const ProcessArgs &args, int oversample_protected, float drive, float inv_drive);
-	void process_right(const ProcessArgs &args, int oversample_protected, float drive, float inv_drive);
+	simd::float_4 processBatch(Ladder &state, Decimator4 &decimator, const simd::float_4* inInter, simd::float_4 g, simd::float_4 r);
+	void writeOutput(int side, int c, float out, Ladder &state, int lane, float inv_drive);
+
+	// Where one side of one voice lives: its batch's filter state and decimator, and its lane.
+	struct Slot {
+		Ladder *state;
+		Decimator4 *decimator;
+		int lane;
+	};
+	Slot slot(int side, int c, bool inPairedLayout);
+	void resetVoice(int side, int c);
+	void switchLayout(bool toPaired, int channels, const bool *connected);
 	static float toExp(float x);
 
 	json_t *dataToJson() override {
@@ -140,6 +161,87 @@ float Fauna::toExp(float x) {
 	return FREQ_MIN * expf( x*LOG_FREQ_RANGE );
 }
 
+Fauna::Slot Fauna::slot(int side, int ch, bool inPairedLayout) {
+	if (inPairedLayout) {
+		return {&pairLadder, &pairDecimator, 2 * ch + side};
+	}
+	return {&ladder[side][ch / 4], &decimator2[side][ch / 4], ch % 4};
+}
+
+void Fauna::resetVoice(int side, int ch) {
+	// Start voice c on this side from silence: filter state and resampler history.
+	const Slot v = slot(side, ch, paired);
+	v.state->s1[v.lane] = 0.0f;
+	v.state->s2[v.lane] = 0.0f;
+	v.state->s3[v.lane] = 0.0f;
+	v.state->s4[v.lane] = 0.0f;
+	for (simd::float_4 &x : v.decimator->inBuffer) {
+		x[v.lane] = 0.0f;
+	}
+	upsampler2[side][ch].reset();
+}
+
+void Fauna::switchLayout(bool toPaired, int channels, const bool *connected) {
+	// Moves the voices that keep running to the other layout: filter state and decimator
+	// history, so they continue exactly as if nothing happened. At most 2 voices per side
+	// move, since one of the two layouts is the paired one.
+	int keep[2];
+	float state[2][2][4];// [side][voice][s1..s4]
+	float history[2][2][DECIMATOR_LENGTH];// [side][voice][newest first]
+	for (int side = 0; side < 2; side++) {
+		keep[side] = connected[side] ? std::min({activeVoices[side], channels, 2}) : 0;
+		for (int c = 0; c < keep[side]; c++) {
+			const Slot from = slot(side, c, paired);
+			state[side][c][0] = from.state->s1[from.lane];
+			state[side][c][1] = from.state->s2[from.lane];
+			state[side][c][2] = from.state->s3[from.lane];
+			state[side][c][3] = from.state->s4[from.lane];
+			// The decimator writes at inIndex, so its newest sample is at inIndex - 1.
+			const Decimator4 &d = *from.decimator;
+			for (int i = 0; i < DECIMATOR_LENGTH; i++) {
+				history[side][c][i] = d.inBuffer[(d.inIndex - 1 - i + DECIMATOR_LENGTH) % DECIMATOR_LENGTH][from.lane];
+			}
+		}
+	}
+
+	// Clear the batches the voices move into. Lanes not written below belong to voices that
+	// are not running and are reset before they run.
+	if (toPaired) {
+		pairLadder = Ladder();
+		pairDecimator.reset();
+	}
+	else {
+		for (int side = 0; side < 2; side++) {
+			ladder[side][0] = Ladder();
+			decimator2[side][0].reset();
+		}
+	}
+	paired = toPaired;
+
+	for (int side = 0; side < 2; side++) {
+		for (int c = 0; c < keep[side]; c++) {
+			const Slot to = slot(side, c, paired);
+			to.state->s1[to.lane] = state[side][c][0];
+			to.state->s2[to.lane] = state[side][c][1];
+			to.state->s3[to.lane] = state[side][c][2];
+			to.state->s4[to.lane] = state[side][c][3];
+			// After reset() inIndex is 0, so the newest sample goes at the end of the buffer.
+			for (int i = 0; i < DECIMATOR_LENGTH; i++) {
+				to.decimator->inBuffer[DECIMATOR_LENGTH - 1 - i][to.lane] = history[side][c][i];
+			}
+		}
+	}
+}
+
+void Fauna::writeOutput(int side, int c, float out, Ladder &state, int lane, float inv_drive) {
+	if(!std::isfinite(out) || out > 100.0f || out < -100.0f) {
+		out = 0.0f;
+		// Reset all State Variables of this voice to 0 to stop the NaN
+		state.s1[lane] = 0.0f; state.s2[lane] = 0.0f; state.s3[lane] = 0.0f; state.s4[lane] = 0.0f;
+	}
+	outputs[outputIds[side]].setVoltage(out/inv_drive, c);
+}
+
 void Fauna::process(const ProcessArgs &args) {
 	// Implements a 4-Pole transistor ladder LP filter
 	// notice conversion between Moog Volts and VCV Rack Volts
@@ -163,164 +265,176 @@ void Fauna::process(const ProcessArgs &args) {
 	// TODO: Switch decimation and upsampling filters to Rack API. [done]
 	// TODO: Add auto level option in context menu to counter low drive settings. [done]
 	// TODO: Implement zero-delay feedback [done]
+	// TODO: Polyphony with SIMD [done]
 
+	const bool connected[2] = {outputs[FAUNA_OUTPUT].isConnected(), outputs[FAUNA_OUTPUT2].isConnected()};
+	// One voice per channel of the audio inputs, at least one.
+	const int channels = std::max({1, inputs[FAUNA_INPUT].getChannels(), inputs[FAUNA_INPUT2].getChannels()});
 
-	if (!outputs[FAUNA_OUTPUT].isConnected()) {
-		outputs[FAUNA_OUTPUT].setVoltage(0.0f);
+	// Stereo with at most 2 voices runs in the paired layout. When that changes, the running
+	// voices move to the other layout and continue unchanged.
+	const bool usePaired = connected[0] and connected[1] and channels <= 2;
+	if (usePaired != paired) {
+		switchLayout(usePaired, channels, connected);
 	}
-	if (!outputs[FAUNA_OUTPUT2].isConnected()) {
-		outputs[FAUNA_OUTPUT2].setVoltage(0.0f);
+
+	for (int side = 0; side < 2; side++) {
+		const int voices = connected[side] ? channels : 0;
+		// A voice that did not run on the previous sample (new voice, or its output was just
+		// connected) starts from silence instead of from the state it was left in.
+		for (int c = activeVoices[side]; c < voices; c++) {
+			resetVoice(side, c);
+		}
+		activeVoices[side] = voices;
+		outputs[outputIds[side]].setChannels(voices);
 	}
-	if (!outputs[FAUNA_OUTPUT].isConnected() and !outputs[FAUNA_OUTPUT2].isConnected()) {
+	if (!connected[0] and !connected[1]) {
 		return;
 	}
-	float drive = clamp(params[DRIVE_PARAM].getValue()+inputs[DRIVE_INPUT].getVoltage()*params[DRIVE_INFL_PARAM].getValue(),0.0f,DRIVE_MAX);
-	
-	r     = clamp(params[RESONANCE_PARAM].getValue()+(inputs[RESONANCE_INPUT].getVoltage()*params[RESONANCE_INFL_PARAM].getValue()), 0.0f, RESONANCE_MAX);
-	input_cutoff =  std::exp2f(inputs[CUTOFF_INPUT].getVoltage()*params[CUTOFF_INFL_PARAM].getValue());
-	float F_c   = clamp(this->toExp(params[CUTOFF_PARAM].getValue())*input_cutoff, FREQ_MIN, FREQ_MAX);
 	F_s   = args.sampleRate*current_oversample;
 
-	if (F_c != F_c_prev || F_s != F_s_prev) {
-		// Bilinear Transform pre-warping
-		g = std::tan(float(M_PI) * F_c / F_s);
+	// Per voice values
+	float r[MAX_VOICES];
+	float inv_drive[MAX_VOICES];
+	float inInter[2][2][MAX_VOICES];// [side][oversample step][voice]
+	const int batches = (channels + 3) / 4;
+	for (int c = channels; c < 4 * batches; c++) {
+		// Unused lanes of the last batch get 0 input and resonance, which keeps those filters idle.
+		r[c] = 0.0f;
+		inInter[0][0][c] = inInter[0][1][c] = inInter[1][0][c] = inInter[1][1][c] = 0.0f;
 	}
-	
-	float inv_drive = VCV_TO_MOOG*INPUT_TO_CAPACITOR*((autoLevel && drive != 0.0f)?clamp(drive,0.10f,DRIVE_MAX):1.0f);
-	
-	if (outputs[FAUNA_OUTPUT].isConnected()) {
-		this->process_left(args, current_oversample, drive, inv_drive);
+
+	for (int c = 0; c < channels; c++) {
+		float drive = clamp(params[DRIVE_PARAM].getValue()+inputs[DRIVE_INPUT].getPolyVoltage(c)*params[DRIVE_INFL_PARAM].getValue(),0.0f,DRIVE_MAX);
+
+		r[c]  = clamp(params[RESONANCE_PARAM].getValue()+(inputs[RESONANCE_INPUT].getPolyVoltage(c)*params[RESONANCE_INFL_PARAM].getValue()), 0.0f, RESONANCE_MAX);
+		float input_cutoff =  std::exp2f(inputs[CUTOFF_INPUT].getPolyVoltage(c)*params[CUTOFF_INFL_PARAM].getValue());
+		float F_c   = clamp(this->toExp(params[CUTOFF_PARAM].getValue())*input_cutoff, FREQ_MIN, FREQ_MAX);
+
+		if (F_c != F_c_prev[c] || F_s != F_s_prev[c]) {
+			// Bilinear Transform pre-warping
+			g[c] = std::tan(float(M_PI) * F_c / F_s);
+		}
+		F_c_prev[c] = F_c;
+		F_s_prev[c] = F_s;
+
+		inv_drive[c] = VCV_TO_MOOG*INPUT_TO_CAPACITOR*((autoLevel && drive != 0.0f)?clamp(drive,0.10f,DRIVE_MAX):1.0f);
+
+		for (int side = 0; side < 2; side++) {
+			if (connected[side]) {
+				float in = inputs[inputIds[side]].getPolyVoltage(c)*drive*VCV_TO_MOOG*INPUT_TO_CAPACITOR;
+				float up[2];
+				upsampler2[side][c].process(in, up);
+				inInter[side][0][c] = up[0];
+				inInter[side][1][c] = up[1];
+			}
+		}
 	}
-	
-	if (outputs[FAUNA_OUTPUT2].isConnected()) {
-		this->process_right(args, current_oversample, drive, inv_drive);
+
+	if (paired) {
+		// Both sides of up to 2 voices in one batch: voice c, side s is lane 2 * c + s.
+		float g4[4] = {}, r4[4] = {}, in4[2][4] = {};
+		for (int c = 0; c < channels; c++) {
+			for (int side = 0; side < 2; side++) {
+				const int lane = 2 * c + side;
+				g4[lane] = g[c];
+				r4[lane] = r[c];
+				in4[0][lane] = inInter[side][0][c];
+				in4[1][lane] = inInter[side][1][c];
+			}
+		}
+		const simd::float_4 in[2] = {simd::float_4::load(in4[0]), simd::float_4::load(in4[1])};
+		const simd::float_4 out4 = processBatch(pairLadder, pairDecimator, in, simd::float_4::load(g4), simd::float_4::load(r4));
+		for (int c = 0; c < channels; c++) {
+			for (int side = 0; side < 2; side++) {
+				writeOutput(side, c, out4[2 * c + side], pairLadder, 2 * c + side, inv_drive[c]);
+			}
+		}
+		return;
 	}
-	
-	F_c_prev = F_c;
-	F_s_prev = F_s;
+
+	for (int b = 0; b < batches; b++) {
+		const simd::float_4 g4 = simd::float_4::load(&g[4 * b]);
+		const simd::float_4 r4 = simd::float_4::load(&r[4 * b]);
+
+		for (int side = 0; side < 2; side++) {
+			if (!connected[side]) {
+				continue;
+			}
+			const simd::float_4 in4[2] = {simd::float_4::load(&inInter[side][0][4 * b]), simd::float_4::load(&inInter[side][1][4 * b])};
+			const simd::float_4 out4 = processBatch(ladder[side][b], decimator2[side][b], in4, g4, r4);
+
+			for (int lane = 0; lane < 4; lane++) {
+				const int c = 4 * b + lane;
+				if (c >= channels) {
+					break;
+				}
+				writeOutput(side, c, out4[lane], ladder[side][b], lane, inv_drive[c]);
+			}
+		}
+	}
 }
 
-void Fauna::process_left(const ProcessArgs &args, int oversample_protected, float drive, float inv_drive) {
-	float in = inputs[FAUNA_INPUT].getVoltage()*drive*VCV_TO_MOOG*INPUT_TO_CAPACITOR;
-	float inInter [2];
-	float outBuf  [2];
-	upsampler2.process(in, inInter);
+simd::float_4 Fauna::processBatch(Ladder &state, Decimator4 &decimator, const simd::float_4* inInter, simd::float_4 g, simd::float_4 r) {
+	// The 4 filters of one batch, one per SIMD lane. Same arithmetic as the scalar filter, per lane.
+	// The state is copied to local variables, so the compiler can keep it in registers.
+	simd::float_4 s1 = state.s1;
+	simd::float_4 s2 = state.s2;
+	simd::float_4 s3 = state.s3;
+	simd::float_4 s4 = state.s4;
+	simd::float_4 outBuf  [2];
 
-	const float G = g / (1.0f + g);
-	const float k = 4.0f * r;
-	const float G2 = G * G;
-	const float G3 = G2 * G;
-	const float G4 = G3 * G;
+	const simd::float_4 G = g / (1.0f + g);
+	const simd::float_4 k = 4.0f * r;
+	const simd::float_4 G2 = G * G;
+	const simd::float_4 G3 = G2 * G;
+	const simd::float_4 G4 = G3 * G;
 
-	for (int i = 0; i < oversample_protected; i++) {
-		const float S1 = s1 / (1.0f + g);
-		const float S2 = s2 / (1.0f + g);
-		const float S3 = s3 / (1.0f + g);
-		const float S4 = s4 / (1.0f + g);
+	for (int i = 0; i < current_oversample; i++) {
+		const simd::float_4 S1 = s1 / (1.0f + g);
+		const simd::float_4 S2 = s2 / (1.0f + g);
+		const simd::float_4 S3 = s3 / (1.0f + g);
+		const simd::float_4 S4 = s4 / (1.0f + g);
 
 
-		const float drive_in = inInter[i] * inv_Vt;
+		const simd::float_4 drive_in = inInter[i] * inv_Vt;
 
 		// Pure Linear ZDF Feedback Prediction
-		const float feedback_linear = (G4 * drive_in + G3 * S1 + G2 * S2 + G * S3 + S4) / (1.0f + k * G4);
+		const simd::float_4 feedback_linear = (G4 * drive_in + G3 * S1 + G2 * S2 + G * S3 + S4) / (1.0f + k * G4);
 
 		// Use a hard clamp strictly to prevent NaN blowouts under heavy drive.
-		const float feedback = clamp(feedback_linear, -2.0f, 2.0f);
+		const simd::float_4 feedback = clamp(feedback_linear, -2.0f, 2.0f);
 
-		const float x = drive_in - k * feedback;
+		const simd::float_4 x = drive_in - k * feedback;
 
 		// Audio path (1-pass explicit TPT updates)
-		const float y0 = tanh_fast_high(x);
-		const float v1 = (y0 - s1) * G;
-		const float y1 = s1 + v1;
+		const simd::float_4 y0 = tanh_fast_high(x);
+		const simd::float_4 v1 = (y0 - s1) * G;
+		const simd::float_4 y1 = s1 + v1;
 		s1 = 2.0f * y1 - s1;
 
-		const float y1_sat = tanh_fast_high(y1);
-		const float v2 = (y1_sat - s2) * G;
-		const float y2 = s2 + v2;
+		const simd::float_4 y1_sat = tanh_fast_high(y1);
+		const simd::float_4 v2 = (y1_sat - s2) * G;
+		const simd::float_4 y2 = s2 + v2;
 		s2 = 2.0f * y2 - s2;
 
-		const float y2_sat = tanh_fast_high(y2);
-		const float v3 = (y2_sat - s3) * G;
-		const float y3 = s3 + v3;
+		const simd::float_4 y2_sat = tanh_fast_high(y2);
+		const simd::float_4 v3 = (y2_sat - s3) * G;
+		const simd::float_4 y3 = s3 + v3;
 		s3 = 2.0f * y3 - s3;
 
-		const float y3_sat = tanh_fast_high(y3);
-		const float v4 = (y3_sat - s4) * G;
-		const float y4 = s4 + v4;
+		const simd::float_4 y3_sat = tanh_fast_high(y3);
+		const simd::float_4 v4 = (y3_sat - s4) * G;
+		const simd::float_4 y4 = s4 + v4;
 		s4 = 2.0f * y4 - s4;
 
 		outBuf[i] = y4 * V_t;
 	}
-	float out = decimator2.process(outBuf);
-	if(!std::isfinite(out) || out > 100.0f || out < -100.0f) {
-		out = 0.0f;
-		// Reset all State Variables to 0 to stop the NaN
-		s1 = 0.0f; s2 = 0.0f; s3 = 0.0f; s4 = 0.0f;
-	}
-	outputs[FAUNA_OUTPUT].setVoltage(out/inv_drive);
-}
-
-void Fauna::process_right(const ProcessArgs &args, int oversample_protected, float drive, float inv_drive) {
-	float in = inputs[FAUNA_INPUT2].getVoltage()*drive*VCV_TO_MOOG*INPUT_TO_CAPACITOR;
-	float inInter [2];
-	float outBuf  [2];
-
-	upsampler2_right.process(in, inInter);
-
-	const float G = g / (1.0f + g);
-	const float G2 = G * G;
-	const float G3 = G2 * G;
-	const float G4 = G3 * G;
-	const float k = 4.0f * r;
-
-	for (int i = 0; i < oversample_protected; i++) {
-		const float S1 = s1_r / (1.0f + g);
-		const float S2 = s2_r / (1.0f + g);
-		const float S3 = s3_r / (1.0f + g);
-		const float S4 = s4_r / (1.0f + g);
-
-		const float drive_in = inInter[i] * inv_Vt;
-
-		// Pure Linear ZDF Feedback Prediction
-		const float feedback_linear = (G4 * drive_in + G3 * S1 + G2 * S2 + G * S3 + S4) / (1.0f + k * G4);
-
-		// Use a hard clamp strictly to prevent NaN blowouts under heavy drive.
-		const float feedback = clamp(feedback_linear, -2.0f, 2.0f);
-
-		const float x = drive_in - k * feedback;
-
-		// Audio path (1-pass explicit TPT updates)
-		const float y0 = tanh_fast_high(x);
-		const float v1 = (y0 - s1_r) * G;
-		const float y1 = s1_r + v1;
-		s1_r = 2.0f * y1 - s1_r;
-
-		const float y1_sat = tanh_fast_high(y1);
-		const float v2 = (y1_sat - s2_r) * G;
-		const float y2 = s2_r + v2;
-		s2_r = 2.0f * y2 - s2_r;
-
-		const float y2_sat = tanh_fast_high(y2);
-		const float v3 = (y2_sat - s3_r) * G;
-		const float y3 = s3_r + v3;
-		s3_r = 2.0f * y3 - s3_r;
-
-		const float y3_sat = tanh_fast_high(y3);
-		const float v4 = (y3_sat - s4_r) * G;
-		const float y4 = s4_r + v4;
-		s4_r = 2.0f * y4 - s4_r;
-
-		outBuf[i] = y4 * V_t;
-	}
-	float out = decimator2_right.process(outBuf);
-	if(!std::isfinite(out) || out > 100.0f || out < -100.0f) {
-		out = 0.0f;
-
-		// Reset all State Variables to 0 to stop the NaN
-		s1_r = 0.0f; s2_r = 0.0f; s3_r = 0.0f; s4_r = 0.0f;
-	}
-	outputs[FAUNA_OUTPUT2].setVoltage(out/inv_drive);
+	state.s1 = s1;
+	state.s2 = s2;
+	state.s3 = s3;
+	state.s4 = s4;
+	return decimator.process(outBuf);
 }
 
 struct FaunaWidget : ModuleWidget {
