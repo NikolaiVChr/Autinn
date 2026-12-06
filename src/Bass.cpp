@@ -65,6 +65,9 @@
 
 static constexpr int oversample2 = 2;
 static constexpr int oversample4 = 4;
+// Bass shipped with fixed x2 oversampling; x4 was added later as an option. So x2 is the default
+// for new modules, Initialize, and as fallback for an invalid value in a patch.
+static constexpr int OVERSAMPLE_DEFAULT = oversample2;
 
 static const float LOG2_CUTOFF_RANGE = std::log2(CUTOFF_KNOB_MAX / CUTOFF_KNOB_MIN);
 
@@ -176,21 +179,39 @@ struct Bass : Module {
 
 	//float tim = 0.0f;
 	bool gateInputType = true;
-	
+
 	// Json saved options ==============
 	float priority = 1.0f;// If 1.0f then will compensate for passband lowering at high resonances. If 0.0f then its just the raw filter.
-	int current_oversample = 2;// 2 for minimal anti-aliasing or 4 for better if you can spare the CPU time.
+	int current_oversample = OVERSAMPLE_DEFAULT;// 2 for minimal anti-aliasing or 4 for better if you can spare the CPU time.
 	bool tunedResonance = false;// If true then resonance power will be tuned to equal power no matter the cutoff. However for this module it sounds best to have this false.
 	bool firstPoleOneOctHigher = false;// For more accurate physical sim of TB-303 filter. However a 24dB transistor filter sounds better than what 303 had, so keeping it at false.
 	bool useOctaveEnvMod = true;// for backwards compat of ENVMOD type.
 	// =================================
-	
+	// The oversampling process() last ran with. Audio thread only: when current_oversample
+	// differs (changed from the menu or a loaded patch), process() resets the resamplers.
+	int oversampleUsed = OVERSAMPLE_DEFAULT;
+	// How an accent that arrives after the gate is handled. Saved in the patch, so patches keep the sound
+	// they were made with. (In Rack every cable delays one sample, so an accent made from the gate by one
+	// more module, e.g. a probability gate, arrives one sample late.)
+	enum AccentTimings {
+		ACCENT_TIMING_V1,// original: caught only 1 sample late, and then it stacks on this note's own filter envelope,
+		                 // so it always sweeps as high as a fully stacked accent. 2+ samples late: no accent.
+		ACCENT_TIMING_V2,// caught during the whole VCA attack (3 ms), and sweeps exactly like an accent on time.
+		NUM_ACCENT_TIMINGS
+	};
+	static constexpr int ACCENT_TIMING_LATEST = NUM_ACCENT_TIMINGS - 1;
+	int accentTiming = ACCENT_TIMING_LATEST;
+
 	float accentAttackBase = 0.0f;
+	// What the filter envelope was when the current note started (left from the previous note).
+	// An accent stacks on top of that. A late accent must stack on this too, not on current_cutoff,
+	// which by then is the new note's own envelope. See filter_env().
+	float cutoffBeforeNote = 0.0f;
 	float accentAttackPeak = 0.0f;
 
 	long int noteSteps = 0;
-	
-	
+
+
 	//int counter = 17;
 	//int fast_counter = 0;
 
@@ -246,7 +267,7 @@ struct Bass : Module {
 
 	float vca_env(bool gateRising, float resonance,float knob_accent, float dt);
 	float vca_env_acc(bool gateRising, float resonance,float knob_accent, float dt);
-	float filter_env(bool gateRising,float knob_env_decay, float accent, float r, float knob_accent, float dt);
+	float filter_env(bool gateRising, bool lateAccent, float knob_env_decay, float accent, float r, float knob_accent, float dt);
 	float acid_filter(float in, float r, float F_c, int oversample_protected, float dt);
 	static float attackCurve(float x, unsigned target);
 	static float accentAttackCurve(float x);
@@ -261,6 +282,7 @@ struct Bass : Module {
 		json_object_set_new(root, "gateInput", json_boolean(gateInputType));
 		json_object_set_new(root, "oversample", json_integer(current_oversample));
 		json_object_set_new(root, "envmod_oct", json_boolean(useOctaveEnvMod));
+		json_object_set_new(root, "accentTiming", json_integer(accentTiming));
 		//json_object_set_new(root, "Gcomp", json_real((double) priority));
 		return root;
 	}
@@ -272,8 +294,8 @@ struct Bass : Module {
 		json_t *ext3 = json_object_get(rootJ, "oversample");
 		if (ext3) {
 			current_oversample = json_integer_value(ext3);
-			if (current_oversample != 2 and current_oversample != 4) {
-				current_oversample = 4;
+			if (current_oversample != oversample2 and current_oversample != oversample4) {
+				current_oversample = OVERSAMPLE_DEFAULT;
 			}
 		}
 		json_t *ext_env = json_object_get(rootJ, "envmod_oct");
@@ -285,6 +307,10 @@ struct Bass : Module {
 			// Force Legacy (Hz) mode to preserve the old sound.
 			setEnvMod(false);
 		}
+		// Patches saved before accent timing versions existed do not have this key: they keep the original
+		// behaviour. A version from a newer plugin than this one falls back to the latest known.
+		json_t *accentTimingJ = json_object_get(rootJ, "accentTiming");
+		accentTiming = accentTimingJ ? clamp((int) json_integer_value(accentTimingJ), 0, ACCENT_TIMING_LATEST) : (int) ACCENT_TIMING_V1;
 		//json_t *ext2 = json_object_get(rootJ, "Gcomp");
 		//if (ext2)
 		//	priority = (float) json_number_value(ext2);
@@ -293,6 +319,8 @@ struct Bass : Module {
 	void onReset(const ResetEvent& e) override {
 		priority = 1.0f;
 		gateInputType = true;
+		current_oversample = OVERSAMPLE_DEFAULT;
+		accentTiming = ACCENT_TIMING_LATEST;
 		setEnvMod(true);
 		schmittGate.reset();
 		schmittButton.reset();
@@ -375,6 +403,16 @@ void Bass::process(const ProcessArgs &args) {
 		return;
 	}
 	int oversample_protected = current_oversample;// to be sure its not modified from another thread inside step.
+	if (oversample_protected != oversampleUsed) {
+		// The oversampling was changed (menu, Initialize or patch load). Reset the resamplers here, on the
+		// audio thread: the switch then never plays stale history, and the UI thread never touches them
+		// while acid_filter() uses them.
+		upsampler2.reset();
+		decimator2.reset();
+		upsampler4.reset();
+		decimator4.reset();
+		oversampleUsed = oversample_protected;
+	}
 
 	float dt = args.sampleTime;
 
@@ -387,7 +425,7 @@ void Bass::process(const ProcessArgs &args) {
 	float accent = clamp(inputs[ACCENT_GATE_INPUT].getVoltage(),0.0f,1.0f);
 	float note = inputs[NOTE_GATE_INPUT].getVoltage();
 
-	
+
 
 	/* 0.6:
 	dsp::SchmittTrigger::setThresholds(float low, float high) has been removed, and the thresholds are now fixed at 0 and 1.
@@ -398,25 +436,35 @@ void Bass::process(const ProcessArgs &args) {
 	//std::cout <<     "Gate "+std::to_string(gate)+"\n";
 	//std::cout <<     "Note "+std::to_string(note)+"\n";
 
+	// Late accent: an accent that arrives after the gate. See AccentTimings.
+	const bool timingV1 = accentTiming == ACCENT_TIMING_V1;
+	// V1: during the filter attack, which for a note without accent lasts only 1 sample.
+	// V2: during the note's VCA attack (ATTACK_VCA, 3 ms).
+	const bool inLateAccentWindow = timingV1 ? (mode_cutoff == FILTER_ENV_0_ATTACK) : (mode_vca == VCA_ENV_0_ATTACK);
+	bool lateAccent = false;
 	if (gateRising) {
 		accentBool = accent >= 1.0f;
 		//std::cout <<     "       ACCENT CHANGED "+std::to_string(accentBool)+"\n";
-	} else if (schmittGate.isHigh() && !accentBool && accent >= 1.0f && mode_cutoff == FILTER_ENV_0_ATTACK) {
-		// Late accent fix: Catch accent if it arrives slightly late (during attack phase only)
+	} else if (schmittGate.isHigh() && !accentBool && accent >= 1.0f && inLateAccentWindow) {
+		// Late accent fix: Catch accent if it arrives late, during the attack (see inLateAccentWindow).
+		// Every module a cable passes through delays it one sample, so the accent can easily trail the gate.
 		accentBool = true;
 
 		// Momentarily force gate trigger.
 		// This tells vca_env and filter_env to "Re-Trigger" this frame.
-		// They will automatically set 'accentAttackBase = current_cutoff'
-		// and smooth out the VCA transition.
+		// Both continue from where they are, so there is no click: vca_env_acc() starts its attack at
+		// current_vca, and filter_env() sets 'accentAttackBase = current_cutoff'.
+		// lateAccent makes filter_env() stack the accent on what was left before this note, like an accent
+		// on time. V1 stacked on this note's own envelope instead (as if fully stacked), so not for V1.
 		gateRising = true;
+		lateAccent = !timingV1;
 	}
 	lights[E_LIGHT].value = accentBool;
 
 	//float accent_envelope = this->accent_env(gate, note, accent, knob_accent);
 
-	float cutoff_env_norm = this->filter_env(gateRising, knob_env_decay, accent, clamp(resonance, 0.0f, 1.0f), knob_accent, dt);//params[DECAY3_PARAM].getValue()
-	
+	float cutoff_env_norm = this->filter_env(gateRising, lateAccent, knob_env_decay, accent, clamp(resonance, 0.0f, 1.0f), knob_accent, dt);//params[DECAY3_PARAM].getValue()
+
 
 	float vca_env;
 
@@ -482,7 +530,7 @@ void Bass::process(const ProcessArgs &args) {
 	if (gate && !gate_prev) {
 		counter += 1;
 	}**/
-	
+
 	/*if (counter <= 32 and fast_counter > 250) {
 		fast_counter = 0;
 		std::cerr <<     std::to_string(tim)+", "+std::to_string(cutoff_env_filter)+", "+std::to_string(vca)+", "+std::to_string(cutoff)+"\n";
@@ -618,7 +666,7 @@ float Bass::vca_env(bool gateRising, float resonance, float knob_accent, float d
 	if (gateRising) {
 		mode_vca = VCA_ENV_0_ATTACK;// attack phase
 		number_vca = 1;// first step of this phase
-		
+
 		// linear attack from previous level, to avoid clicking
 		target_vca = unsigned(ATTACK_VCA/dt);// How many steps to get amp to 1.0
 		factor_vca = (1.0f-current_vca)/float(target_vca);// How much to increase amp each step until 1.0 is reached (offset)
@@ -752,26 +800,33 @@ float Bass::vca_env_acc(bool gateRising, float resonance, float knob_accent, flo
 
 
 
-float Bass::filter_env(bool gate, float knob_env_decay, float accent, float resonance, float knob_accent, float dt) {
+float Bass::filter_env(bool gate, bool lateAccent, float knob_env_decay, float accent, float resonance, float knob_accent, float dt) {
 	float level = 0.0f;
 
 	number_cutoff += 1;
-	
-	
+
+
 
 	if (gate) {
 		// start attack
+		if (!lateAccent) {
+			// A new note: remember what is left of the previous note's envelope, for a late accent.
+			cutoffBeforeNote = current_cutoff;
+		}
+		// An accent stacks on what was left of the previous note. On time that is current_cutoff;
+		// for a late accent current_cutoff is already this note's envelope, so use what it was at the note start.
+		const float stackOn = lateAccent ? cutoffBeforeNote : current_cutoff;
 		mode_cutoff = FILTER_ENV_0_ATTACK;
 		float attack_time = float(accentBool)*ATTACK_VCF_ACCENT*resonance+ATTACK_VCF;//params[DECAY2_PARAM].getValue()
 		//std::cerr << "Old target = "+std::to_string(dt*old_decay_target)+" ("+std::to_string(target_cutoff)+" , "+std::to_string(number_cutoff)+"\n";
-		
+
 		number_cutoff = 1;
 		target_cutoff = int(attack_time/dt);
 		if (target_cutoff > 0) inv_target_cutoff = 1.0f / float(target_cutoff);
-		
+
 		if(accentBool) {
-			accentAttackPeak = clamp(1.00f+0.25f*knob_accent+float(accentBool)*knob_accent*current_cutoff,0.0f,CUTOFF_MAX_STACKING);
-			accentAttackBase = current_cutoff;
+			accentAttackPeak = clamp(1.00f+0.25f*knob_accent+float(accentBool)*knob_accent*stackOn,0.0f,CUTOFF_MAX_STACKING);
+			accentAttackBase = current_cutoff;// the rise starts where the envelope is now, so it does not jump
 		}
 		//std::cerr <<     "dt             = "+std::to_string(dt)+"\n";
 		//std::cerr <<     "Attack time    = "+std::to_string(attack_time)+"\n";
@@ -780,7 +835,7 @@ float Bass::filter_env(bool gate, float knob_env_decay, float accent, float reso
 		//time = 0.0f;
 		//std::cerr <<     "Time, Env\n";
 
-		
+
 	} else if (mode_cutoff > FILTER_ENV_2_DECAY) {
 		// ended decay
 		number_cutoff = 0;// we wont get it too high
@@ -795,7 +850,7 @@ float Bass::filter_env(bool gate, float knob_env_decay, float accent, float reso
 		if (target_cutoff > 0) inv_target_cutoff = 1.0f / float(target_cutoff);
 		//std::cerr << "New target = "+std::to_string(decay_cutoff_time)+" ("+std::to_string(target_cutoff)+"\n";
 		if(accentBool) {
-			
+
 		} else {
 			if (DECAY_VCF_EXP) {
 				//factor_cutoff = 1.0f + ((logf(minimum) - logf(current_cutoff)) / float(target_cutoff));
@@ -831,7 +886,7 @@ float Bass::filter_env(bool gate, float knob_env_decay, float accent, float reso
 			} else {
 				level = 1.0f;//instant
 			}
-			
+
 			current_cutoff = level;
 
 			break;
@@ -879,7 +934,7 @@ float Bass::acid_filter(float in, float r, float F_c, int oversample_protected, 
 	} else {
 		Gres = 1.15f;
 	}
-	
+
 	float g2;
 	if (firstPoleOneOctHigher) {
 		double w_c2 = 2.0*w_c;
@@ -922,7 +977,7 @@ float Bass::acid_filter(float in, float r, float F_c, int oversample_protected, 
 		W_a_prev = W_a;
 		W_b_prev = W_b;
 		W_c_prev = W_c;
-		
+
 		outBuf[i] = (float)y_d;
 	}
 	float out;
@@ -939,102 +994,6 @@ float Bass::acid_filter(float in, float r, float F_c, int oversample_protected, 
 	}
 	return out/voltage_drive;
 }
-
-struct OversampleBassMenuItem : MenuItem {
-	Bass* _module;
-	int _os;
-
-	OversampleBassMenuItem(Bass* module, const char* label, int os)
-	: _module(module), _os(os)
-	{
-		this->text = label;
-	}
-
-	void onAction(const event::Action &e) override {
-		_module->current_oversample = _os;
-		
-		// Reset all resamplers to clear stale buffer data
-        _module->upsampler2.reset();
-        _module->decimator2.reset();
-        _module->upsampler4.reset();
-        _module->decimator4.reset();
-	}
-
-	void step() override {
-		rightText = _module->current_oversample == _os ? "✔" : "";
-	}
-};
-
-struct PoleMenuItem : MenuItem {
-	Bass* _module;
-
-	PoleMenuItem(Bass* module, const char* label)
-	: _module(module)
-	{
-		this->text = label;
-	}
-
-	void onAction(const event::Action &e) override {
-		_module->firstPoleOneOctHigher = !_module->firstPoleOneOctHigher;
-	}
-
-	void step() override {
-		rightText = _module->firstPoleOneOctHigher == true ? "✔" : "";
-	}
-};
-
-struct ResTuneMenuItem : MenuItem {
-	Bass* _module;
-
-	ResTuneMenuItem(Bass* module, const char* label)
-	: _module(module)
-	{
-		this->text = label;
-	}
-
-	void onAction(const event::Action &e) override {
-		_module->tunedResonance = !_module->tunedResonance;
-	}
-
-	void step() override {
-		rightText = _module->tunedResonance == true ? "✔" : "";
-	}
-};
-
-struct PrioMenuItem : MenuItem {
-	Bass* _module;
-
-	PrioMenuItem(Bass* module, const char* label)
-	: _module(module)
-	{
-		this->text = label;
-	}
-
-	void onAction(const event::Action &e) override {
-		if (_module->priority > 0.0f) {
-			_module->priority = 0.0f;
-		} else {
-			_module->priority = 1.0f;
-		}
-	}
-
-	void step() override {
-		rightText = _module->priority > 0.0f ? "✔" : "";
-	}
-};
-
-struct EnvModModeItem : MenuItem {
-	Bass* _module;
-	EnvModModeItem(Bass* module) : _module(module) {
-		this->text = "ENVMOD Octaves mode";
-	}
-	void onAction(const event::Action &e) override {
-		_module->setEnvMod(!_module->useOctaveEnvMod);
-	}
-	void step() override {
-		rightText = _module->useOctaveEnvMod ? "✔" : "";
-	}
-};
 
 struct BassWidget : ModuleWidget {
 	BassWidget(Bass *module) {
@@ -1078,7 +1037,7 @@ struct BassWidget : ModuleWidget {
 
 		addInput(createInput<InPortAutinn>(Vec(12.f * RACK_GRID_WIDTH*0.25f-HALF_PORT, 300.f), module, Bass::OSC_INPUT));
 		addOutput(createOutput<OutPortAutinn>(Vec(12.f * RACK_GRID_WIDTH*0.75f-HALF_PORT, 300.f), module, Bass::BASS_OUTPUT));
-		
+
 		addChild(createLight<SmallLight<RedLight>>(Vec(12.f * RACK_GRID_WIDTH*0.16f-6.4252f*0.5f, RACK_GRID_HEIGHT/5.5f), module, Bass::A_LIGHT));
 		addChild(createLight<SmallLight<GreenLight>>(Vec(12.f * RACK_GRID_WIDTH*0.32f-6.4252f*0.5f, RACK_GRID_HEIGHT/5.5f), module, Bass::B_LIGHT));
 		addChild(createLight<SmallLight<YellowLight>>(Vec(12.f * RACK_GRID_WIDTH*0.48f-6.4252f*0.5f, RACK_GRID_HEIGHT/5.5f), module, Bass::C_LIGHT));
@@ -1114,15 +1073,28 @@ struct BassWidget : ModuleWidget {
 		assert(a);
 
 		menu->addChild(new MenuLabel());
-		menu->addChild(new OversampleBassMenuItem(a, "Oversample x2", 2));
-		menu->addChild(new OversampleBassMenuItem(a, "Oversample x4", 4));
+		// process() resets the resamplers when it sees the change (see Bass::oversampleUsed).
+		menu->addChild(createCheckMenuItem("Oversample x2", "",
+			[=]() { return a->current_oversample == oversample2; },
+			[=]() { a->current_oversample = oversample2; }));
+		menu->addChild(createCheckMenuItem("Oversample x4", "",
+			[=]() { return a->current_oversample == oversample4; },
+			[=]() { a->current_oversample = oversample4; }));
 		menu->addChild(new MenuLabel());
-		menu->addChild(new EnvModModeItem(a));
-		//menu->addChild(new ResTuneMenuItem(a, "Tuned Resonance"));
+		// Shown as versions like "Late accent", but saved as the bool "envmod_oct" as before.
+		// setEnvMod() also changes the knob's unit and display, so this goes through it instead of a pointer.
+		menu->addChild(createIndexSubmenuItem("ENVMOD", {"v1: sweep in Hz (older patches)", "v2: sweep in octaves"},
+			[=]() { return size_t(a->useOctaveEnvMod ? 1 : 0); },
+			[=](size_t version) { a->setEnvMod(version == 1); }));
+		menu->addChild(createIndexPtrSubmenuItem("Late accent", {"v1: legacy (older patches)", "v2: within the attack"}, &a->accentTiming));
+		// Testing options, not in the menu:
+		//menu->addChild(createBoolPtrMenuItem("Tuned Resonance", "", &a->tunedResonance));
 		//menu->addChild(new MenuLabel());
-		//menu->addChild(new PoleMenuItem(a, "1st Pole Oct Up"));
+		//menu->addChild(createBoolPtrMenuItem("1st Pole Oct Up", "", &a->firstPoleOneOctHigher));
 		//menu->addChild(new MenuLabel());
-		//menu->addChild(new PrioMenuItem(a, "Compensate Passband"));
+		//menu->addChild(createBoolMenuItem("Compensate Passband", "",
+		//	[=]() { return a->priority > 0.0f; },
+		//	[=](bool on) { a->priority = on ? 1.0f : 0.0f; }));
 	}
 };
 
