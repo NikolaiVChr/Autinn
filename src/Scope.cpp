@@ -2726,9 +2726,12 @@ struct GridItem : MenuItem {
 	GridItem(Scope* module, const char* label, int grid)
 	: _module(module), _grid(grid)
 	{
-		// The slowest setting depends on the grid and the sample rate, so show it.
+		// The slowest setting depends on the grid and the sample rate, so show it, with the sample rate
+		// it is for. Without the rate, "1 s/div" on 8 x 20 at 44.1/48 kHz reads as if that grid is never
+		// capped, but at 96 kHz and up it is.
 		const float slowest = std::min(std::pow(10.f, TIME_KNOB_MAX), module->maxTimeDiv(grid));
-		this->text = string::f("%s (slowest %.2g s/div)", label, slowest);
+		const float rate_kHz = module->sampleRate.load(std::memory_order_relaxed) / 1000.0f;
+		this->text = string::f("%s (slowest %.2g s/div at %g kHz)", label, slowest, rate_kHz);
 	}
 
 	void onAction(const event::Action &e) override {
