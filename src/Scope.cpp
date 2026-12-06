@@ -13,9 +13,12 @@ static constexpr int BUFFER_SIZE = 1 << 18;
 static constexpr int BUFFER_SIZE = 1 << 20;// 2^20 (5.4 seconds at 192khz) - 2^22 (22 seconds at 192khz)
 #endif
 static constexpr int BUFFER_MASK = BUFFER_SIZE - 1;// BUFFER_SIZE must be a power of 2
-// Samples written more than BUFFER_SIZE - BUFFER_GUARD samples ago count as overwritten.
-// The guard keeps the display away from samples the audio thread may overwrite while the UI thread draws.
-// 85 ms at 48khz with 2^20 (21 ms with 2^18).
+// The display treats a sample as overwritten once it is older than BUFFER_SIZE - BUFFER_GUARD samples,
+// even though it is only really overwritten at BUFFER_SIZE.
+// Why: the UI thread draws while the audio thread keeps writing. During one frame the audio thread
+// overwrites the oldest samples, so a frame must stay a bit away from them, or it could show new samples
+// where old ones were expected. 4096 samples (85 ms at 48khz) with 2^20, 1024 (21 ms) with 2^18.
+// Scope::maxTimeDiv() also leaves this out, so one screen always fits in what the display may use.
 static constexpr int BUFFER_GUARD = BUFFER_SIZE / 256;
 // Grid layouts. Both keep the cells close to square on the 193 x 80 mm display (approx effective 1:1), so X-Y plots stay round.
 //  8 x 20: audio scope std. The default, and what patches without a "grid" key load as.
@@ -204,14 +207,22 @@ struct Scope : Module {
 	std::atomic<int> writeIndex = {0};
 	std::atomic<int> triggerIndex = {0}; // last valid trigger
 	std::atomic<int> lastTriggerIndex = {0};
-	// The same three positions as running sample counts (index == count & BUFFER_MASK).
-	// They wrap after 2^32 samples, so only compare them by difference. See sampleInBuffer().
-	std::atomic<uint32_t> writeCount = {0};
-	std::atomic<uint32_t> triggerCount = {0};
-	std::atomic<uint32_t> lastTriggerCount = {0};
+	// The same three positions as running sample counts: how many samples had been written
+	// when that position was written. So writeIndex == writeCount & BUFFER_MASK, and likewise for the others.
+	// Why both: an index only says where in the ring buffer a sample is, not how long ago it was written,
+	// because the ring wraps every BUFFER_SIZE samples. A count does say that: writeCount - triggerCount is
+	// how many samples were written since the trigger, also when that is more than the buffer holds.
+	// That is what tells us whether a sample is still in the buffer, see sampleInBuffer().
+	// The counts are 32 bit, so they wrap after 2^32 samples (about 25 hours at 48khz).
+	// That is harmless as long as they are only compared by subtracting them, never with < or >.
+	std::atomic<uint32_t> writeCount = {0};        // count of the sample written next
+	std::atomic<uint32_t> triggerCount = {0};      // count of the sample at triggerIndex
+	std::atomic<uint32_t> lastTriggerCount = {0};  // count of the sample at lastTriggerIndex
 	std::atomic<bool> recording = {false}; // We found trigger, we are now filling enough data into buffer to fill display.
-	// A trigger was found at triggerIndex / lastTriggerIndex. Not whether its samples are still in the buffer:
-	// that is per sample, see sampleInBuffer().
+	// These say that a trigger (or a fake trigger) exists at triggerIndex / lastTriggerIndex.
+	// They do NOT say that its samples are still in the buffer: once the write head has gone a full
+	// round past a trigger, its oldest samples get overwritten, one by one. The display checks that
+	// per sample with sampleInBuffer(), so what is left of a capture can still be shown.
 	std::atomic<bool> triggerValid = {false};       // triggerIndex is valid
 	std::atomic<bool> prev_triggerValid = {false};       // lastTriggerIndex is valid
 	std::atomic<bool> frozen = {false};
@@ -640,12 +651,15 @@ struct Scope : Module {
 			// std::memory_order_relaxed avoids a heavy CPU sync fence here
 			const int currentWrite = (writeIndex.load(std::memory_order_relaxed)+1) & BUFFER_MASK;
 			writeIndex.store(currentWrite,std::memory_order_relaxed);
+			// Advance the running count together with the index, so writeIndex == writeCount & BUFFER_MASK.
 			writeCount.store(writeCount.load(std::memory_order_relaxed) + 1u, std::memory_order_relaxed);
 			if (currentWrite == 0) bufferFilled.store(true);
 
-			// When the write head laps a trigger, only the oldest samples of that capture are overwritten,
-			// and it goes on overwriting them one by one. So the display checks each sample (sampleInBuffer())
-			// instead of the whole capture being dropped here.
+			// Here we used to set triggerValid / prev_triggerValid to false when the write head reached
+			// triggerIndex / lastTriggerIndex again. That dropped the whole capture, although at that moment
+			// only its first sample was about to be overwritten. With a screen nearly as long as the buffer,
+			// that blanked the display right after the sweep, or switched Auto to rolling too early.
+			// Now the display checks each sample with sampleInBuffer() instead.
 		}
 
 		blinkPhase += args.sampleTime * BLINK_HZ * 0.5f;
@@ -822,21 +836,26 @@ struct Scope : Module {
 			if (!holdoff_active) {
 				if (edgeFound) {
 					// switch to recording
+					// What is on screen now becomes the previous capture: the display keeps drawing it
+					// right of the scanline while the new sweep fills in from the left.
 					if (triggerValid.load(std::memory_order_relaxed)) {
-						// The capture on screen becomes the previous one, drawn right of the scanline.
+						// A capture is on screen: it starts at the current trigger.
 						lastTriggerIndex.store(triggerIndex.load(std::memory_order_relaxed));
 						lastTriggerCount.store(triggerCount.load(std::memory_order_relaxed));
 						prev_triggerValid.store(true);
 					} else if (trigMode == TRIG_MODE_AUTO) {
-						// Auto was rolling. Keep the rolled view that was on screen as the previous capture,
-						// so right of the scanline does not go blank.
+						// Auto was rolling: the screen shows the last screen-length of samples, ending at the
+						// write head. So that view starts samplesToRecord samples back. Using that as a fake
+						// previous trigger keeps the rolled view right of the scanline, instead of going blank.
 						const uint32_t rollStart = writeCount.load(std::memory_order_relaxed) - uint32_t(samplesToRecord);
 						lastTriggerIndex.store(int(rollStart & BUFFER_MASK));
 						lastTriggerCount.store(rollStart);
 						prev_triggerValid.store(true);
 					} else {
+						// Norm/Single with nothing captured yet (start, or mode/source just changed).
 						prev_triggerValid.store(false);
 					}
+					// The new trigger is the sample written in this process() call, at writeIndex / writeCount.
 					triggerIndex.store(writeIndex.load(std::memory_order_relaxed));
 					triggerCount.store(writeCount.load(std::memory_order_relaxed));
 					triggerValid.store(true);
@@ -874,6 +893,8 @@ struct Scope : Module {
 						// Force rolling trigger
 						lastTriggerIndex.store(triggerIndex.load(std::memory_order_relaxed));
 						lastTriggerCount.store(triggerCount.load(std::memory_order_relaxed));
+						// Fake trigger at the start of the rolled view (one screen back from the write head).
+						// Index and count must always be set together, so they describe the same sample.
 						triggerIndex.store((writeIndex.load(std::memory_order_relaxed) - samplesToRecord) & BUFFER_MASK);//only used for freezing.
 						triggerCount.store(writeCount.load(std::memory_order_relaxed) - uint32_t(samplesToRecord));
 						recording.store(false);
@@ -934,11 +955,19 @@ struct Scope : Module {
 		return float(BUFFER_SIZE - BUFFER_GUARD) / (divsHoriz * sampleRate.load(std::memory_order_relaxed));
 	}
 
-	// Is the sample at running count 'pos' in the buffer: written, and not overwritten yet?
-	// writeCnt and filled: snapshots of writeCount and bufferFilled, taken once per frame by the UI thread.
-	static bool sampleInBuffer(uint32_t pos, uint32_t writeCnt, bool filled) {
-		const int32_t age = int32_t(writeCnt - pos);// 1 = the newest sample
-		const int32_t oldest = filled ? (BUFFER_SIZE - BUFFER_GUARD) : std::min(int32_t(writeCnt), int32_t(BUFFER_SIZE - BUFFER_GUARD));
+	// Can the display use the sample with running count 'pos'? That is: has it been written, and not
+	// been overwritten yet? (see writeCount for what a running count is)
+	// countWriteNow and filled: writeCount and bufferFilled, read once at the start of a frame by the
+	// UI thread, so the whole frame uses the same snapshot.
+	static bool sampleInBuffer(uint32_t pos, uint32_t countWriteNow, bool filled) {
+		// How many samples ago 'pos' was written. 1 is the newest sample.
+		// 0 or less: not written yet, such as past the end of a sweep that is still recording.
+		// Subtracting the unsigned counts and casting to signed gives the right answer even when
+		// the counts have wrapped around 2^32.
+		const int32_t age = int32_t(countWriteNow - pos);
+		// The oldest sample the display may use: everything up to BUFFER_GUARD short of the buffer
+		// size (see BUFFER_GUARD). Before the buffer has filled once, only what has been written.
+		const int32_t oldest = filled ? (BUFFER_SIZE - BUFFER_GUARD) : std::min(int32_t(countWriteNow), int32_t(BUFFER_SIZE - BUFFER_GUARD));
 		return age >= 1 && age <= oldest;
 	}
 
@@ -1613,14 +1642,17 @@ struct ScopeDisplay : OpaqueWidget {
 
 		if (samplesToDraw < 2.0f) return -100.0f;
 
-		// Positions as running counts, so each sample can be checked with Scope::sampleInBuffer().
-		// The ring indices are derived from them, so both always agree within this frame.
-		const uint32_t cntWrite = module->writeCount.load();
-		const uint32_t cntTrigger = module->triggerCount.load();
-		const uint32_t cntLastTrig = module->lastTriggerCount.load();
+		// Snapshot of the positions for this whole frame, as running counts (see Scope::writeCount),
+		// so each sample can be checked with Scope::sampleInBuffer().
+		// The audio thread keeps writing while we draw. Reading writeCount only once means the whole frame
+		// agrees on where the write head is. The ring indices are derived from the counts for the same reason:
+		// reading triggerIndex and triggerCount separately could catch a trigger in between.
+		const uint32_t countWrite = module->writeCount.load();
+		const uint32_t countTrigger = module->triggerCount.load();
+		const uint32_t countLastTrig = module->lastTriggerCount.load();
 		const bool filled = module->bufferFilled.load();
-		int idxTrigger = int(cntTrigger & BUFFER_MASK);
-		int idxLastTrig = int(cntLastTrig & BUFFER_MASK);
+		int idxTrigger = int(countTrigger & BUFFER_MASK);
+		int idxLastTrig = int(countLastTrig & BUFFER_MASK);
 		int sSinceTrig = module->samplesSinceTrigger.load();
 		bool idxValid = module->triggerValid.load();
 		bool idxLastValid = module->prev_triggerValid.load();
@@ -1656,8 +1688,10 @@ struct ScopeDisplay : OpaqueWidget {
 			return -100.0f;
 		}
 
+		// Where the new data starts (left part of the screen): the trigger, or the start of the rolled view.
+		// The old data (right of the scanline) starts at idxLastTrig / countLastTrig.
 		int idxAnchor = idxTrigger;
-		uint32_t cntAnchor = cntTrigger;
+		uint32_t countAnchor = countTrigger;
 
 		int drawLimit_px = int(width_px)+1;
 		const bool holdoffActive = module->holdoffTime_s > 0.0f;
@@ -1674,13 +1708,12 @@ struct ScopeDisplay : OpaqueWidget {
 			if (drawLimit_px > int(width_px)+1) drawLimit_px = int(width_px)+1;
 			if (drawLimit_px < 0) drawLimit_px = 0;
 		} else if (isRolling) {
-			// Calculate where the screen starts relative to the write head
-
-			// Cap the lookback to BUFFER_SIZE.
-			// If screen < buffer, it anchors to the right edge.
-			// If screen > buffer, it anchors mid-screen and leaves the right side blank.
-			cntAnchor = cntWrite - uint32_t(rollingLookback);
-			idxAnchor = int(cntAnchor & BUFFER_MASK);
+			// Calculate where the screen starts relative to the write head:
+			// the newest sample ends at the right edge, so the screen starts one screen-length back.
+			// rollingLookback is capped to BUFFER_SIZE - BUFFER_GUARD, all the display may use.
+			// Scope::maxTimeDiv() keeps a screen within that, so the view always fills the width.
+			countAnchor = countWrite - uint32_t(rollingLookback);
+			idxAnchor = int(countAnchor & BUFFER_MASK);
 		}
 
 		// update the quality setting?
@@ -1717,7 +1750,10 @@ struct ScopeDisplay : OpaqueWidget {
 			nvgLineJoin(args.vg, LINEJOIN_WAVE_ZOOM_OUT);
 			nvgStrokeWidth(args.vg, strokeWidth);
 			bool wasNewData = true;
-			bool gap = false;// skipped pixels since the last drawn one: start a new line segment
+			// Pixels whose samples are all overwritten (or not written yet) are skipped, see sampleInBuffer().
+			// After such a gap the next drawn pixel must start a new line (nvgMoveTo), else nanovg would
+			// draw a straight line across the gap.
+			bool gap = false;
 			for (int curr_px = int(WAVE_START_PX); curr_px <= int(width_px)+1; curr_px += 1) {
 				// left: new
 				// right: old
@@ -1730,7 +1766,7 @@ struct ScopeDisplay : OpaqueWidget {
 				// If we drawing past writeIndex, then we draw old data from previous trigger.
 				// else we draw from current trigger.
 				const int startIdx = isNewData ? idxAnchor : idxLastTrig;
-				const uint32_t startCnt = isNewData ? cntAnchor : cntLastTrig;
+				const uint32_t startCount = isNewData ? countAnchor : countLastTrig;// same sample as startIdx
 
 				if (!isNewData && !idxLastValid) {
 					// We are asked to draw history, but we have no history yet.
@@ -1746,8 +1782,10 @@ struct ScopeDisplay : OpaqueWidget {
 				} else if (sampleOffset >= BUFFER_SIZE) {
 					break;
 				}
-				// Samples already overwritten by newer data, or not written yet, are skipped one by one below
-				// (sampleInBuffer), so what is left of a capture still shows.
+				// Samples already overwritten by newer data, or not written yet, are skipped one by one in the
+				// loop below (sampleInBuffer). So when the write head has started overwriting a capture from
+				// its start, the part of it that is left still shows: the trace wears away from the left
+				// instead of disappearing all at once.
 
 				const int iterStart = (int)(curr_px * samplesPerPixel);
 				int iterEnd = (int)((curr_px + 1) * samplesPerPixel);
@@ -1781,7 +1819,10 @@ struct ScopeDisplay : OpaqueWidget {
 						// we bumped into old data
 						break;
 					}
-					if (!Scope::sampleInBuffer(startCnt + uint32_t(readIndexOffset), cntWrite, filled)) {
+					// The count of this sample is startCount + readIndexOffset (the index is startIdx + offset).
+					// readIndexOffset can be negative (the pixel left of the screen edge): the unsigned
+					// addition then wraps, which still gives the right count.
+					if (!Scope::sampleInBuffer(startCount + uint32_t(readIndexOffset), countWrite, filled)) {
 						continue;
 					}
 					int readIndexRaw = (startIdx + readIndexOffset) & BUFFER_MASK;
@@ -1822,6 +1863,7 @@ struct ScopeDisplay : OpaqueWidget {
 						}
 					}
 				} else {
+					// no usable sample in this pixel: the next drawn one starts a new line
 					gap = true;
 				}
 				wasNewData = isNewData;
@@ -1839,7 +1881,9 @@ struct ScopeDisplay : OpaqueWidget {
 			}
 
 			bool wasNewData = true;
-			bool gap = false;// skipped points since the last drawn one: start a new line segment
+			// Points whose sample is overwritten (or not written yet) are skipped, see sampleInBuffer().
+			// After such a gap the next drawn point must start a new line (nvgMoveTo).
+			bool gap = false;
 
 			for (float curr_px = WAVE_START_PX*stepWidth; curr_px <= width_px + stepWidth; curr_px += stepWidth) {
 
@@ -1865,7 +1909,7 @@ struct ScopeDisplay : OpaqueWidget {
 				// If we drawing past writeIndex, then we draw old data from previous trigger.
 				// else we draw from current trigger.
 				const int startIdx = isNewData ? idxAnchor : idxLastTrig;
-				const uint32_t startCnt = isNewData ? cntAnchor : cntLastTrig;
+				const uint32_t startCount = isNewData ? countAnchor : countLastTrig;
 
 				if (!isNewData && !idxLastValid) {
 					// We are asked to draw history, but we have no history yet.
@@ -1875,9 +1919,9 @@ struct ScopeDisplay : OpaqueWidget {
 
 				int readIndex = (startIdx + sampleOffset) & BUFFER_MASK;
 
-				// Skip samples already overwritten by newer data, or not written yet,
-				// so what is left of a capture still shows.
-				if (!Scope::sampleInBuffer(startCnt + uint32_t(sampleOffset), cntWrite, filled)) {
+				// Skip samples already overwritten by newer data, or not written yet, so what is left
+				// of a capture still shows (it wears away from the left, see the zoomed out branch).
+				if (!Scope::sampleInBuffer(startCount + uint32_t(sampleOffset), countWrite, filled)) {
 					gap = true;
 					wasNewData = isNewData;
 					continue;
@@ -1969,13 +2013,14 @@ struct ScopeDisplay : OpaqueWidget {
 
 	void drawXY(const DrawArgs& args, int chX, int chY, int polyX, int polyY, NVGcolor color) const {
 
-		const uint32_t cntWrite = module->writeCount.load();
-		const uint32_t cntTrigger = module->triggerCount.load();
-		const uint32_t cntLastTrig = module->lastTriggerCount.load();
+		// Snapshot of the positions for this frame, as running counts (see Scope::writeCount and drawWaveform).
+		const uint32_t countWrite = module->writeCount.load();
+		const uint32_t countTrigger = module->triggerCount.load();
+		const uint32_t countLastTrig = module->lastTriggerCount.load();
 		const bool filled = module->bufferFilled.load();
-		int idxWrite = int(cntWrite & BUFFER_MASK);
-		int idxTrigger = int(cntTrigger & BUFFER_MASK);
-		int idxLastTrig = int(cntLastTrig & BUFFER_MASK);
+		int idxWrite = int(countWrite & BUFFER_MASK);
+		int idxTrigger = int(countTrigger & BUFFER_MASK);
+		int idxLastTrig = int(countLastTrig & BUFFER_MASK);
 		bool idxValid = module->triggerValid.load();
 		bool idxLastValid = module->prev_triggerValid.load();
 
@@ -1997,9 +2042,10 @@ struct ScopeDisplay : OpaqueWidget {
 		}
 
 		// start index
-		// A capture can be drawn when all its samples are written, and none are overwritten yet.
-		bool enoughNew = Scope::sampleInBuffer(cntTrigger, cntWrite, filled) && Scope::sampleInBuffer(cntTrigger + uint32_t(samplesToDraw - 1), cntWrite, filled);
-		bool enoughOld = Scope::sampleInBuffer(cntLastTrig, cntWrite, filled) && Scope::sampleInBuffer(cntLastTrig + uint32_t(samplesToDraw - 1), cntWrite, filled);
+		// X-Y draws one whole window, so a capture can only be drawn when all its samples are written
+		// and none are overwritten yet: its first and last sample are both in the buffer.
+		bool enoughNew = Scope::sampleInBuffer(countTrigger, countWrite, filled) && Scope::sampleInBuffer(countTrigger + uint32_t(samplesToDraw - 1), countWrite, filled);
+		bool enoughOld = Scope::sampleInBuffer(countLastTrig, countWrite, filled) && Scope::sampleInBuffer(countLastTrig + uint32_t(samplesToDraw - 1), countWrite, filled);
 
 		int startIdx;
 		int endIdx;
@@ -2147,20 +2193,23 @@ struct ScopeDisplay : OpaqueWidget {
 			if (samplesToScan > BUFFER_SIZE - BUFFER_GUARD) samplesToScan = BUFFER_SIZE - BUFFER_GUARD;
 			if (samplesToScan < 1) samplesToScan = 1;
 
-			const uint32_t cntWrite = module->writeCount.load();
-			const uint32_t cntTrigger = module->triggerCount.load();
-			const uint32_t cntLastTrig = module->lastTriggerCount.load();
+			// Snapshot of the positions for this frame, as running counts (see Scope::writeCount and drawWaveform).
+			const uint32_t countWrite = module->writeCount.load();
+			const uint32_t countTrigger = module->triggerCount.load();
+			const uint32_t countLastTrig = module->lastTriggerCount.load();
 			bool bufferFilled = module->bufferFilled.load();
-			int idxWrite = int(cntWrite & BUFFER_MASK);
-			int idxTrigger = int(cntTrigger & BUFFER_MASK);
-			int idxLastTrig = int(cntLastTrig & BUFFER_MASK);
+			int idxWrite = int(countWrite & BUFFER_MASK);
+			int idxTrigger = int(countTrigger & BUFFER_MASK);
+			int idxLastTrig = int(countLastTrig & BUFFER_MASK);
 			bool idxValid = module->triggerValid.load();
 			bool idxLastValid = module->prev_triggerValid.load();
 
 			// start index
-			// A capture can be measured when all its samples are written, and none are overwritten yet.
-			bool enough = idxValid && Scope::sampleInBuffer(cntTrigger, cntWrite, bufferFilled) && Scope::sampleInBuffer(cntTrigger + uint32_t(samplesToScan - 1), cntWrite, bufferFilled);
-			bool enoughOld = idxLastValid && Scope::sampleInBuffer(cntLastTrig, cntWrite, bufferFilled) && Scope::sampleInBuffer(cntLastTrig + uint32_t(samplesToScan - 1), cntWrite, bufferFilled);
+			// Stats measure one whole window, so a capture can only be used when all its samples are
+			// written and none are overwritten yet: its first and last sample are both in the buffer.
+			// Otherwise we measure the newest screen-length of samples instead.
+			bool enough = idxValid && Scope::sampleInBuffer(countTrigger, countWrite, bufferFilled) && Scope::sampleInBuffer(countTrigger + uint32_t(samplesToScan - 1), countWrite, bufferFilled);
+			bool enoughOld = idxLastValid && Scope::sampleInBuffer(countLastTrig, countWrite, bufferFilled) && Scope::sampleInBuffer(countLastTrig + uint32_t(samplesToScan - 1), countWrite, bufferFilled);
 
 			int startIndex;
 			if (enough) {
