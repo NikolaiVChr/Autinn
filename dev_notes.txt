@@ -10,7 +10,7 @@ Old panels use px unit. With 3.779527px per user unit.
 
 TODO
 ====
-Bass: Be able to trigger accent in middle of envelope.
+Bass: Be able to trigger accent in middle of envelope instead of just during attack phase.
 Apply oversampling only at lower sample-rates (like 44.1KHz) and auto reduce oversampling at higher rates.
 
 
@@ -67,7 +67,7 @@ Polyphony
 
 Dual
 ----
-Flora, Non, Zod
+Non, Zod
 
 Mono
 ----
