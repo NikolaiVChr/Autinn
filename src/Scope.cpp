@@ -5,8 +5,14 @@
 #include <cmath>
 #include <cstdio>
 
+#ifdef METAMODULE
+// MetaModule has about 290MB for all modules and plugins together, so we use 1MB per poly channel instead of 4MB.
+// 2^18 (5.5 seconds at 48khz, slowest 0.27 s/div on the 8 x 20 grid). Scope::maxTimeDiv() caps time/div to fit.
+static constexpr int BUFFER_SIZE = 1 << 18;
+#else
 static constexpr int BUFFER_SIZE = 1 << 20;// 2^20 (5.4 seconds at 192khz) - 2^22 (22 seconds at 192khz)
-static constexpr int BUFFER_MASK = BUFFER_SIZE - 1;
+#endif
+static constexpr int BUFFER_MASK = BUFFER_SIZE - 1;// BUFFER_SIZE must be a power of 2
 // Grid layouts. Both keep the cells close to square on the 193 x 80 mm display (approx effective 1:1), so X-Y plots stay round.
 //  8 x 20: audio scope std. The default, and what patches without a "grid" key load as.
 // 12 x 30: 1 V/div shows +-6 V and 2 V/div shows +-12 V, so +-5 V and +-10 V signals nearly fill the height.
