@@ -480,6 +480,7 @@ struct FloraWidget : ModuleWidget {
 
 		menu->addChild(new MenuLabel());
 		menu->addChild(createBoolPtrMenuItem("Auto level", "", &a->autoLevel));
+	}
 };
 
 Model *modelFlora = createModel<Flora, FloraWidget>("Retri");
