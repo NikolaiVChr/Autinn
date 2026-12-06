@@ -218,6 +218,15 @@ struct Scope : Module {
 	std::atomic<uint32_t> writeCount = {0};        // count of the sample written next
 	std::atomic<uint32_t> triggerCount = {0};      // count of the sample at triggerIndex
 	std::atomic<uint32_t> lastTriggerCount = {0};  // count of the sample at lastTriggerIndex
+	// How many samples each capture has, counted from triggerCount / lastTriggerCount.
+	// The display draws a capture only that far. Without it, a capture shown on a longer screen than it
+	// was recorded for (time/div turned up) would run on into the samples written after it: the held
+	// capture would keep growing with live data, and the previous capture would run into the new sweep,
+	// drawing the new samples a second time.
+	// While the current capture is recording, it is still growing: then the display uses
+	// samplesSinceTrigger, and triggerLength is set when recording stops.
+	std::atomic<uint32_t> triggerLength = {0};
+	std::atomic<uint32_t> lastTriggerLength = {0};
 	std::atomic<bool> recording = {false}; // We found trigger, we are now filling enough data into buffer to fill display.
 	// These say that a trigger (or a fake trigger) exists at triggerIndex / lastTriggerIndex.
 	// They do NOT say that its samples are still in the buffer: once the write head has gone a full
@@ -820,6 +829,9 @@ struct Scope : Module {
 
 			if (samplesSinceTrigger >= samplesToRecord) {
 				// buffer full
+				// The capture is complete: store its length before recording goes false, so the
+				// UI thread never sees recording == false with the length not set yet.
+				triggerLength.store(uint32_t(samplesSinceTrigger.load(std::memory_order_relaxed)));
 				recording.store(false);
 
 				// Set holdoff
@@ -842,6 +854,7 @@ struct Scope : Module {
 						// A capture is on screen: it starts at the current trigger.
 						lastTriggerIndex.store(triggerIndex.load(std::memory_order_relaxed));
 						lastTriggerCount.store(triggerCount.load(std::memory_order_relaxed));
+						lastTriggerLength.store(triggerLength.load(std::memory_order_relaxed));
 						prev_triggerValid.store(true);
 					} else if (trigMode == TRIG_MODE_AUTO) {
 						// Auto was rolling: the screen shows the last screen-length of samples, ending at the
@@ -850,6 +863,7 @@ struct Scope : Module {
 						const uint32_t rollStart = writeCount.load(std::memory_order_relaxed) - uint32_t(samplesToRecord);
 						lastTriggerIndex.store(int(rollStart & BUFFER_MASK));
 						lastTriggerCount.store(rollStart);
+						lastTriggerLength.store(uint32_t(samplesToRecord));// the rolled view ends at the new trigger
 						prev_triggerValid.store(true);
 					} else {
 						// Norm/Single with nothing captured yet (start, or mode/source just changed).
@@ -893,6 +907,8 @@ struct Scope : Module {
 						// Force rolling trigger
 						lastTriggerIndex.store(triggerIndex.load(std::memory_order_relaxed));
 						lastTriggerCount.store(triggerCount.load(std::memory_order_relaxed));
+						lastTriggerLength.store(triggerLength.load(std::memory_order_relaxed));
+						triggerLength.store(uint32_t(samplesToRecord));// the fake capture is one screen, up to the write head
 						// Fake trigger at the start of the rolled view (one screen back from the write head).
 						// Index and count must always be set together, so they describe the same sample.
 						triggerIndex.store((writeIndex.load(std::memory_order_relaxed) - samplesToRecord) & BUFFER_MASK);//only used for freezing.
@@ -1700,6 +1716,13 @@ struct ScopeDisplay : OpaqueWidget {
 		int rollingLookback = (int)samplesToDraw;
 		if (rollingLookback > BUFFER_SIZE - BUFFER_GUARD) rollingLookback = BUFFER_SIZE - BUFFER_GUARD;
 
+		// How many samples each part of the screen may show, counted from its start (see Scope::triggerLength).
+		// New data: while recording, only what is recorded so far; when rolling, one screen;
+		// otherwise the whole current capture. Old data: the whole previous capture.
+		// So a capture never runs on into samples that were written after it.
+		const int64_t lengthNew = recording ? int64_t(sSinceTrig) : (isRolling ? int64_t(rollingLookback) : int64_t(module->triggerLength.load()));
+		const int64_t lengthOld = int64_t(module->lastTriggerLength.load());
+
 		if (recording) { //  || holdoffActive is not needed, as all data is new when holdoff is active
 			// we only draw enough pixels to reach writeIndex from trigger
 			double validPixels = (double)sSinceTrig / samplesPerPixel;
@@ -1782,6 +1805,10 @@ struct ScopeDisplay : OpaqueWidget {
 				} else if (sampleOffset >= BUFFER_SIZE) {
 					break;
 				}
+				// Past the end of the capture: nothing more to draw in this part. (The new data while
+				// recording is limited per sample below, as its last pixel is only partly recorded.)
+				const int64_t lengthHere = isNewData ? lengthNew : lengthOld;
+				if (sampleOffset >= lengthHere && !(isNewData && recording)) break;
 				// Samples already overwritten by newer data, or not written yet, are skipped one by one in the
 				// loop below (sampleInBuffer). So when the write head has started overwriting a capture from
 				// its start, the part of it that is left still shows: the trace wears away from the left
@@ -1815,8 +1842,8 @@ struct ScopeDisplay : OpaqueWidget {
 				float maxV = -100.0f;
 				bool found = false;
 				for (int readIndexOffset = iterStart; readIndexOffset < iterEnd; readIndexOffset += iteratorStep) {
-					if (recording && isNewData && readIndexOffset >= sSinceTrig) {
-						// we bumped into old data
+					if (readIndexOffset >= lengthHere) {
+						// end of this capture (while recording: we bumped into old data)
 						break;
 					}
 					// The count of this sample is startCount + readIndexOffset (the index is startIdx + offset).
@@ -1916,6 +1943,10 @@ struct ScopeDisplay : OpaqueWidget {
 					// Stop drawing.
 					break;
 				}
+
+				// Past the end of the capture (see lengthNew / lengthOld): nothing more to draw.
+				// Points only move right, and new data is always left of old data, so we can stop.
+				if (sampleOffset >= (isNewData ? lengthNew : lengthOld)) break;
 
 				int readIndex = (startIdx + sampleOffset) & BUFFER_MASK;
 
