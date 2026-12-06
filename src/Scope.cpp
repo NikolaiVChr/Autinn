@@ -215,6 +215,7 @@ struct Scope : Module {
 	float blinkPhase = 0.0f;
 	float autoTimeKnob = AUTO_TIME_KNOB_OFF;
 	float trigFoundTimer = 0.0f; // Remaining time for trigger light and stats TRIGGER to be shown.
+	bool trigSourceConnected = false; // the trigger source has a cable (set by triggerDetect, used by updateLights)
 	float startupTimer = 0.1f;   // Swallow false triggers when Rack first starts
 	std::atomic<bool> bufferFilled = {false}; // We wrapped the buffers at least once, so they has no garbage.
 	DCBlocker dcBlockers[4][16];
@@ -678,6 +679,7 @@ struct Scope : Module {
 			trigSig = inputs[CV_TRIG_EXT_INPUT].getVoltage();
 			trigConnected = inputs[CV_TRIG_EXT_INPUT].isConnected();
 		}
+		trigSourceConnected = trigConnected;
 
 		float threshold = thresholdKnob.load(std::memory_order_relaxed);
 
@@ -1056,7 +1058,10 @@ struct Scope : Module {
 
 		float blinkBrightness = 1.0f;
 		if (!recording && !frozen) {
-			if (holdoffTime_s > 0) {
+			if (!trigSourceConnected) {
+				// no cable: nothing to wait for, so no blinking. Dim, so the colour still shows the source.
+				blinkBrightness = 0.3f;
+			} else if (holdoffTime_s > 0) {
 				// holdoff timeout
 				blinkBrightness = 0.4f + 0.6f * std::pow((std::sin(blinkPhase * 2.0f * float(M_PI)) + 1.0f) / 2.0f, 2.0f);
 			} else {
