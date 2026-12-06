@@ -90,6 +90,16 @@ struct Flora : Module {
 	};
 	int voiceMode = VOICES_FROM_AUDIO;
 
+	// Cutoff tuning curve. Saved in the patch, so patches keep the tuning they were made with.
+	enum Tunings {
+		TUNING_V1,// original: about 49 Hz too high at 8x oversampling (69 Hz at the lowest knob setting)
+		TUNING_V2,// self-oscillation within about 10 cents of the cutoff frequency, 20 Hz to 18 kHz
+		NUM_TUNINGS
+	};
+	static constexpr int TUNING_LATEST = NUM_TUNINGS - 1;
+	int tuning = TUNING_LATEST;
+	int tuningUsed = TUNING_LATEST;// the tuning the cached g values were computed with
+
 	// Per voice
 	float g[MAX_VOICES] = {}; // tuning parameter
 	float Gres[MAX_VOICES] = {};
@@ -167,6 +177,7 @@ struct Flora : Module {
 		//json_object_set_new(root, "Gcomp", json_righteal((double) gComp));
 		json_object_set_new(root, "autoLevel", json_boolean(autoLevel));
 		json_object_set_new(root, "voiceMode", json_integer(voiceMode));
+		json_object_set_new(root, "tuning", json_integer(tuning));
 		return root;
 	}
 
@@ -181,12 +192,18 @@ struct Flora : Module {
 		json_t *modeJ = json_object_get(rootJ, "voiceMode");// absent in older patches: keep the default
 		if (modeJ)
 			voiceMode = clamp((int) json_integer_value(modeJ), (int) VOICES_FROM_AUDIO, (int) VOICES_FROM_AUDIO_OR_CV);
+
+		// Patches saved before tuning versions existed do not have this key: they keep the original
+		// tuning. A version from a newer plugin than this one falls back to the latest known.
+		json_t *tuningJ = json_object_get(rootJ, "tuning");
+		tuning = tuningJ ? clamp((int) json_integer_value(tuningJ), 0, TUNING_LATEST) : (int) TUNING_V1;
 	}
 
 	void onReset(const ResetEvent& e) override {
 		gComp = 0.0f;
 		autoLevel = false;
 		voiceMode = VOICES_FROM_AUDIO;
+		tuning = TUNING_LATEST;
 		current_oversample = 2;
 		Module::onReset(e);
 	}
@@ -393,6 +410,15 @@ void Flora::process(const ProcessArgs &args) {
 	}
 	F_s   = args.sampleRate*float(oversample_protected);
 
+	// The tuning can be switched in the context menu: then recompute g and Gres for all voices.
+	const int tuningNow = tuning;
+	if (tuningNow != tuningUsed) {
+		tuningUsed = tuningNow;
+		for (int c = 0; c < MAX_VOICES; c++) {
+			F_c_prev[c] = -1.0f;
+		}
+	}
+
 	// Per voice values
 	float r[MAX_VOICES];
 	float inv_drive[MAX_VOICES];
@@ -415,9 +441,16 @@ void Flora::process(const ProcessArgs &args) {
 
 		if (F_c != F_c_prev[c] || F_s != F_s_prev[c]) {
 			auto w_c = double(2.0*M_PI*F_c/F_s);// cutoff in radians per sample.
-			// new auto tuned g for cutoff  4th order: y = 0.00007055354 + 0.9960577*x - 0.6082669*x^2 + 0.286043*x^3 - 0.05393212*x^4
 			// w_c can be very tiny, so we use double:
-			g[c] = float(V_t * (0.0008116984 + w_c * (0.9724111 + w_c * (-0.5077766 + w_c * 0.1534058))));
+			if (tuningNow == TUNING_V1) {
+				// Original tuning, for patches saved before V2.
+				g[c] = float(V_t * (0.0008116984 + w_c * (0.9724111 + w_c * (-0.5077766 + w_c * 0.1534058))));
+			} else {
+				// Tuned so self-oscillation lands on the cutoff frequency: within about 10 cents from
+				// 20 Hz to 18 kHz at all sample rates. Fitted through 0 to the g measured for 48 target
+				// frequencies, minimizing the error in cents.
+				g[c] = float(V_t * (w_c * (1.01018627 + w_c * (-0.276257612 + w_c * (-0.809599585 + w_c * 0.890929734)))));
+			}
 			Gres[c] = float(1.037174 + w_c * (3.606925 + w_c * (7.074555 + w_c * (-18.14674 + w_c * 9.364587))));
 		}
 		F_c_prev[c] = F_c;
@@ -623,6 +656,7 @@ struct FloraWidget : ModuleWidget {
 		menu->addChild(new MenuLabel());
 		menu->addChild(createBoolPtrMenuItem("Auto level", "", &a->autoLevel));
 		menu->addChild(createIndexPtrSubmenuItem("Polyphony", {"Voices from audio inputs", "Voices from audio or CV inputs, whichever has more"}, &a->voiceMode));
+		menu->addChild(createIndexPtrSubmenuItem("Cutoff tuning", {"v1: legacy (older patches)", "v2: accurate"}, &a->tuning));
 	}
 };
 
