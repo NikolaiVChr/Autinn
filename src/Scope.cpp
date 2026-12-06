@@ -7,10 +7,25 @@
 
 static constexpr int BUFFER_SIZE = 1 << 20;// 2^20 (5.4 seconds at 192khz) - 2^22 (22 seconds at 192khz)
 static constexpr int BUFFER_MASK = BUFFER_SIZE - 1;
-static constexpr float DIVS_VERT = 8.0f;// total vert divs (audio scope std)
-static constexpr float DIVS_HORIZ = 20.0f;// total horiz divs (approx effective 1:1)
-static constexpr float DIVS_VERT_INV = 1.0f/DIVS_VERT;
-static constexpr float DIVS_HORIZ_INV = 1.0f/DIVS_HORIZ;
+// Grid layouts. Both keep the cells close to square on the 193 x 80 mm display (approx effective 1:1), so X-Y plots stay round.
+//  8 x 20: audio scope std. The default, and what patches without a "grid" key load as.
+// 12 x 30: 1 V/div shows +-6 V and 2 V/div shows +-12 V, so +-5 V and +-10 V signals nearly fill the height.
+constexpr int GRID_8X20 = 0;
+constexpr int GRID_12X30 = 1;
+constexpr int NUM_GRIDS = 2;
+struct GridLayout {
+	float divsVert;        // total vert divs
+	float divsHoriz;       // total horiz divs
+	bool capTime;          // limit time/div so one screen fits in the buffer
+	float maxTimePerDiv_s; // only used when capTime
+};
+static const GridLayout gridLayouts[NUM_GRIDS] = {
+	{ 8.0f, 20.0f, false, 0.0f},
+	// 30 divs at 1 s/div would be 30 s, more than BUFFER_SIZE holds at 48 kHz (21.8 s).
+	// So we cap at 20 s per screen: the same as the 8 x 20 grid at its slowest setting.
+	{12.0f, 30.0f, true, 20.0f/30.0f},
+};
+static constexpr float POS_KNOB_DIVS = 5.0f;// pos knob range in divs, each way. Same for all grids, so saved positions keep their meaning.
 static constexpr float TRIG_AUTO_MIN_TIMEOUT = 0.04f;    // seconds
 static constexpr float TRIG_AUTO_MAX_TIMEOUT = 20.5f;    // seconds (was 0.2 before poly)
 static constexpr double AUTO_TIME_PERIOD_MAX = 10.0; // seconds
@@ -109,6 +124,13 @@ static float getScale(int knob) {
 	default: return SCALE_DEFAULT;
 	}
 }
+
+// Time/div knob. Shows the time/div actually used, which the 12 x 30 grid caps.
+// Defined after Scope.
+struct TimeDivQuantity : ParamQuantity {
+	float getDisplayValue() override;
+	std::string getDescription() override;
+};
 
 struct Scope : Module {
 
@@ -213,8 +235,9 @@ struct Scope : Module {
 	bool trigEdge = TRIG_EDGE_RISE;
 	bool showBaselines = false;
 	bool showCenterline = false;
-	bool showScanline = true;
 	bool showGrid = true;
+	bool showScanline = true;
+	std::atomic<int> grid = {GRID_8X20};// set from the UI thread, read by process() and the display
 	int showStats = STATS_ONE;
 	std::atomic<int> trigSource = {0}; // 0-3: Channel, 4: Ext
 	std::atomic<int> autoTimePeriods = {3};
@@ -237,11 +260,11 @@ struct Scope : Module {
 	Scope() {
 		config(NUM_PARAMS, NUM_INPUTS, NUM_OUTPUTS, NUM_LIGHTS);
 
-		// pos (we use DIVS_HORIZ, due to X-Y sideways offset)
-		configParam(POS_A_PARAM, -DIVS_HORIZ*0.25f, DIVS_HORIZ*0.25f, 0.0, "Channel A Pos", " Div");
-		configParam(POS_B_PARAM, -DIVS_HORIZ*0.25f, DIVS_HORIZ*0.25f, 0.0, "Channel B Pos", " Div");
-		configParam(POS_C_PARAM, -DIVS_HORIZ*0.25f, DIVS_HORIZ*0.25f, 0.0, "Channel C Pos", " Div");
-		configParam(POS_D_PARAM, -DIVS_HORIZ*0.25f, DIVS_HORIZ*0.25f, 0.0, "Channel D Pos", " Div");
+		// pos (a quarter of the 8 x 20 grid's horiz divs, due to X-Y sideways offset)
+		configParam(POS_A_PARAM, -POS_KNOB_DIVS, POS_KNOB_DIVS, 0.0, "Channel A Pos", " Div");
+		configParam(POS_B_PARAM, -POS_KNOB_DIVS, POS_KNOB_DIVS, 0.0, "Channel B Pos", " Div");
+		configParam(POS_C_PARAM, -POS_KNOB_DIVS, POS_KNOB_DIVS, 0.0, "Channel C Pos", " Div");
+		configParam(POS_D_PARAM, -POS_KNOB_DIVS, POS_KNOB_DIVS, 0.0, "Channel D Pos", " Div");
 
 		// scale
 		configSwitch(SCALE_A_PARAM, (float)SCALE_KNOB_MIN, (float)SCALE_KNOB_MAX, (float)SCALE_DEFAULT_KNOB, "Channel A Scale", scales);
@@ -250,7 +273,7 @@ struct Scope : Module {
 		configSwitch(SCALE_D_PARAM, (float)SCALE_KNOB_MIN, (float)SCALE_KNOB_MAX, (float)SCALE_DEFAULT_KNOB, "Channel D Scale", scales);
 
 		// Time
-		configParam(TIME_PARAM, TIME_KNOB_MIN, TIME_KNOB_MAX, -3.0f, "Time / Div", " s", 10.0f);
+		configParam<TimeDivQuantity>(TIME_PARAM, TIME_KNOB_MIN, TIME_KNOB_MAX, -3.0f, "Time / Div", " s", 10.0f);
 		configParam(HOLDOFF_PARAM, HOLDOFF_KNOB_MIN, HOLDOFF_KNOB_MAX, -3.0f, "Trigger holdoff", " s", 10.0f);
 
 		// Trigger
@@ -364,8 +387,9 @@ struct Scope : Module {
 		showBaselines = false;
 		showCenterline = false;
 		showGrid = true;
-		showStats = STATS_ONE;
 		showScanline = true;
+		grid = GRID_8X20;
+		showStats = STATS_ONE;
 		autoTimePeriods = 3;
 
 		prevTrigSignal = 0.0f;
@@ -383,6 +407,7 @@ struct Scope : Module {
 		json_object_set_new(rootJ, "showCenterline", json_boolean(showCenterline));
 		json_object_set_new(rootJ, "showBaselines", json_boolean(showBaselines));
 		json_object_set_new(rootJ, "showScanline", json_boolean(showScanline));
+		json_object_set_new(rootJ, "grid", json_integer(grid.load()));
 		json_object_set_new(rootJ, "autoTimePeriods", json_integer(autoTimePeriods));
 
 		json_t* acdcJ = json_array();
@@ -468,6 +493,11 @@ struct Scope : Module {
 		json_t* slJ = json_object_get(rootJ, "showScanline");
 		if (slJ) showScanline = json_is_true(slJ);// absent in old patches: keep default (on)
 
+		json_t* grJ = json_object_get(rootJ, "grid");
+		// absent in old patches: 8 x 20, which is all they had. Unknown (newer) values also fall back to that.
+		const int gridLoaded = grJ ? int(json_integer_value(grJ)) : GRID_8X20;
+		grid = (gridLoaded >= 0 && gridLoaded < NUM_GRIDS) ? gridLoaded : GRID_8X20;
+
 		json_t* pJ = json_object_get(rootJ, "autoTimePeriods");
 		if (pJ) autoTimePeriods = int(json_integer_value(pJ));
 
@@ -547,6 +577,7 @@ struct Scope : Module {
 		sampleRate = args.sampleRate;
 
 		float in = 0.0f;
+		bool inConnected = false;// the trigger voice exists on a connected cable
 
 		const bool isFrozen = frozen.load(std::memory_order_relaxed);
 		if (!isFrozen) {
@@ -578,11 +609,13 @@ struct Scope : Module {
 
 				if (polyCh == activeTrig) {
 					in = val;
+					// polyCount is only updated every 1000 samples, so also check the cable itself.
+					inConnected = polyCh < inputs[A_INPUT + c].getChannels();
 				}
 			}
 		}
 
-		const bool edgeFound = triggerDetect(args, in);
+		const bool edgeFound = triggerDetect(args, in, inConnected);
 
 		if (!frozen) {
 			triggerResponse(args, edgeFound);
@@ -625,12 +658,14 @@ struct Scope : Module {
 	 *
 	 */
 
-	bool triggerDetect(const ProcessArgs& args, const float in) {
+	bool triggerDetect(const ProcessArgs& args, const float in, const bool inConnected) {
 		// Get trigger signal
 		float trigSig = 0.0f;
+		bool trigConnected = false;
 		float hysteresis = TRIG_HYSTERESIS; // Default for Ext (100mV)
 		if (trigSource < TRIG_SOURCE_EXT) {
 			trigSig = in;
+			trigConnected = inConnected;
 			const float vPerDiv = scale[trigSource];
 			if (vPerDiv > -0.5f && vPerDiv < 1.0f) {
 				// We only scale it down. No reason it should ever get larger than 0.1V.
@@ -638,6 +673,7 @@ struct Scope : Module {
 			}
 		} else {
 			trigSig = inputs[CV_TRIG_EXT_INPUT].getVoltage();
+			trigConnected = inputs[CV_TRIG_EXT_INPUT].isConnected();
 		}
 
 		float threshold = thresholdKnob.load(std::memory_order_relaxed);
@@ -665,9 +701,17 @@ struct Scope : Module {
 		} else {
 			threshold2.store(threshold+hysteresis, std::memory_order_relaxed);
 		}
-		bool schmittState = trigSchmitt.process(signal, threshold, threshold+hysteresis);
-
-		bool edgeFound = trigPulse.process(schmittState);
+		bool edgeFound = false;
+		if (trigConnected) {
+			bool schmittState = trigSchmitt.process(signal, threshold, threshold+hysteresis);
+			edgeFound = trigPulse.process(schmittState);
+		} else {
+			// No cable: the 0V an empty input reads is not a signal, so turning the
+			// threshold knob across it must not trigger. Reset to uninitialized, so
+			// plugging a cable in does not count as an edge either, only a real crossing does.
+			trigSchmitt.reset();
+			trigPulse.reset();
+		}
 
 		// Swallow fake initial edges while the module warms up
 		if (startupTimer > 0.0f) {
@@ -733,8 +777,8 @@ struct Scope : Module {
 	void triggerResponse(const ProcessArgs& args, bool edgeFound) {
 
 		float timePerDiv = getTimeDiv();
-		// We want to record DIVS_HORIZ divisions after the trigger to fill the screen
-		float totalScreenTime = DIVS_HORIZ * timePerDiv;
+		// We want to record all horiz divisions after the trigger to fill the screen
+		float totalScreenTime = gridLayout().divsHoriz * timePerDiv;
 		int samplesToRecord = int(totalScreenTime * sampleRate);
 
 		if (samplesToRecord > BUFFER_SIZE) samplesToRecord = BUFFER_SIZE;
@@ -831,7 +875,7 @@ struct Scope : Module {
 
 			// Calculate ideal time/div to show 3 periods
 			// 3 periods fill 1 screen
-			double targetTimePerDiv_s = (period * double(autoTimePeriods)) / DIVS_HORIZ;
+			double targetTimePerDiv_s = (period * double(autoTimePeriods)) / gridLayout().divsHoriz;
 
 			// clamp to prevent log(0)
 			if (targetTimePerDiv_s < 1e-5) targetTimePerDiv_s = 1e-5;
@@ -849,7 +893,16 @@ struct Scope : Module {
 		} else {
 			timePerDiv = std::pow(10.f, autoTimeKnob);
 		}
+		// Applies to knob and auto time alike. TimeDivQuantity shows the knob capped too.
+		const GridLayout& layout = gridLayout();
+		if (layout.capTime) {
+			timePerDiv = std::min(timePerDiv, layout.maxTimePerDiv_s);
+		}
 		return timePerDiv;
+	}
+
+	const GridLayout& gridLayout() const {
+		return gridLayouts[clamp(grid.load(std::memory_order_relaxed), 0, NUM_GRIDS - 1)];
 	}
 
 	void readPolyphony() {
@@ -1026,6 +1079,25 @@ struct Scope : Module {
 		//lights[FREEZE_LIGHT_RGB+2].setBrightness(frozen ? 0.0f : 0.0f);
 	}
 };
+
+float TimeDivQuantity::getDisplayValue() {
+	const float knob = ParamQuantity::getDisplayValue();
+	const Scope* scope = dynamic_cast<Scope*>(module);
+	if (!scope) return knob;
+	const GridLayout& layout = scope->gridLayout();
+	return layout.capTime ? std::min(knob, layout.maxTimePerDiv_s) : knob;
+}
+
+std::string TimeDivQuantity::getDescription() {
+	const Scope* scope = dynamic_cast<Scope*>(module);
+	if (scope) {
+		const GridLayout& layout = scope->gridLayout();
+		if (layout.capTime && ParamQuantity::getDisplayValue() > layout.maxTimePerDiv_s) {
+			return string::f("Capped: the %.0f x %.0f grid shows at most %.0f s", layout.divsVert, layout.divsHoriz, layout.divsHoriz * layout.maxTimePerDiv_s);
+		}
+	}
+	return ParamQuantity::getDescription();
+}
 
 
 
@@ -1489,7 +1561,7 @@ struct ScopeDisplay : OpaqueWidget {
 		float timePerDiv_s = module->getTimeDiv();
 
 		const float width_px = box.size.x/px_step;
-		const float totalTime_s = DIVS_HORIZ * timePerDiv_s;
+		const float totalTime_s = module->gridLayout().divsHoriz * timePerDiv_s;
 		const float samplesToDraw = totalTime_s * module->sampleRate;
 
 		if (samplesToDraw < 2.0f) return -100.0f;
@@ -1866,7 +1938,7 @@ struct ScopeDisplay : OpaqueWidget {
 
 		const float timePerDiv = module->getTimeDiv();
 
-		const float totalTime = DIVS_HORIZ * timePerDiv;// arbitrarily selected width
+		const float totalTime = module->gridLayout().divsHoriz * timePerDiv;// arbitrarily selected width
 
 		int samplesToDraw = (int)(totalTime * module->sampleRate);
 		if (samplesToDraw > BUFFER_SIZE) samplesToDraw = BUFFER_SIZE;
@@ -1934,24 +2006,31 @@ struct ScopeDisplay : OpaqueWidget {
 		drawPair(signalX, signalY, chX, chY, color);
 	}
 
+	// The module's grid, or the default one in the module browser.
+	const GridLayout& gridLayout() const {
+		return module ? module->gridLayout() : gridLayouts[GRID_8X20];
+	}
+
 	float volt2PxVert(float voltage, float offset_divs, float vPerDiv) const {
 
-		const float totalVolts = DIVS_VERT * vPerDiv;
+		const float divsVert = gridLayout().divsVert;
+		const float totalVolts = divsVert * vPerDiv;
 
 		const float pxPerVolt = box.size.y / totalVolts;
 		const float centerY = box.size.y * 0.5f;
 
-		return centerY - voltage * pxPerVolt - box.size.y*DIVS_VERT_INV*offset_divs;
+		return centerY - voltage * pxPerVolt - (box.size.y/divsVert)*offset_divs;
 	}
 
 	float volt2PxHoriz(float voltage, float offset_divs, float vPerDiv) const {
 
-		const float totalVolts = DIVS_HORIZ * vPerDiv;
+		const float divsHoriz = gridLayout().divsHoriz;
+		const float totalVolts = divsHoriz * vPerDiv;
 
 		const float pxPerVolt = box.size.x / totalVolts;
 		const float centerX = box.size.x * 0.5f;
 
-		return centerX + voltage * pxPerVolt + box.size.x*DIVS_HORIZ_INV*offset_divs;
+		return centerX + voltage * pxPerVolt + (box.size.x/divsHoriz)*offset_divs;
 	}
 
 	void draw(const DrawArgs& args) override {
@@ -1993,7 +2072,7 @@ struct ScopeDisplay : OpaqueWidget {
 			float timeKnob = module->params[Scope::TIME_PARAM].getValue();
 
 			float timePerDiv = module->getTimeDiv();
-			float totalTime = 20.0f * timePerDiv;
+			float totalTime = module->gridLayout().divsHoriz * timePerDiv;
 			double spp = (totalTime * module->sampleRate) / width;
 
 			// Use %.10f to see tiny microscopic drifts
@@ -2019,7 +2098,7 @@ struct ScopeDisplay : OpaqueWidget {
 
 			// limit
 			const float timePerDiv_s = module->getTimeDiv();
-			const float totalTime = DIVS_HORIZ * timePerDiv_s;
+			const float totalTime = module->gridLayout().divsHoriz * timePerDiv_s;
 			int samplesToScan = (int)(totalTime * module->sampleRate);
 			if (samplesToScan > BUFFER_SIZE) samplesToScan = BUFFER_SIZE;
 
@@ -2228,7 +2307,7 @@ struct ScopeDisplay : OpaqueWidget {
 		}
 		nvgStroke(vg);
 	}
-	
+
 	void drawGrid(const DrawArgs& args) const {
 		// Background (draw even if in module-browser)
 		nvgBeginPath(args.vg);
@@ -2241,15 +2320,16 @@ struct ScopeDisplay : OpaqueWidget {
 			nvgBeginPath(args.vg);
 			nvgStrokeColor(args.vg, nvgRGBA(60, 60, 60, 150));
 			nvgStrokeWidth(args.vg, 1.0);
+			const GridLayout& layout = gridLayout();
 			// vert lines:
-			for (int i = 1; i < int(DIVS_HORIZ); i++) {
-				float x = (box.size.x * DIVS_HORIZ_INV) * float(i);
+			for (int i = 1; i < int(layout.divsHoriz); i++) {
+				float x = (box.size.x / layout.divsHoriz) * float(i);
 				nvgMoveTo(args.vg, x, 0);
 				nvgLineTo(args.vg, x, box.size.y);
 			}
 			// horiz lines:
-			for (int i = 1; i < int(DIVS_VERT); i++) {
-				float y = (box.size.y * DIVS_VERT_INV) * float(i);
+			for (int i = 1; i < int(layout.divsVert); i++) {
+				float y = (box.size.y / layout.divsVert) * float(i);
 				nvgMoveTo(args.vg, 0, y);
 				nvgLineTo(args.vg, box.size.x, y);
 			}
@@ -2518,6 +2598,26 @@ struct ShowScanlineItem : MenuItem {
 	}
 };
 
+struct GridItem : MenuItem {
+	Scope* _module;
+	int _grid;
+
+	GridItem(Scope* module, const char* label, int grid)
+	: _module(module), _grid(grid)
+	{
+		this->text = label;
+	}
+
+	void onAction(const event::Action &e) override {
+		_module->grid = _grid;
+	}
+
+	void step() override {
+		rightText = _module->grid == _grid ? "✔" : "";
+		MenuItem::step();
+	}
+};
+
 struct PeriodsMenuItem : MenuItem {
 	Scope* _module;
 	int _os;
@@ -2605,7 +2705,7 @@ struct ScopeWidget : ModuleWidget {
 		addChild(createWidget<ScrewStarAutinn>(Vec(box.size.x - 2 * hp, 0)));
 		addChild(createWidget<ScrewStarAutinn>(Vec(hp, RACK_GRID_HEIGHT - hp)));
 		addChild(createWidget<ScrewStarAutinn>(Vec(box.size.x - 2 * hp, RACK_GRID_HEIGHT - hp)));
-		
+
 		// Display
 		float displayHeight_px = mm2px(80.0f);
 		float margin = mm2px(margin_mm);
@@ -2638,7 +2738,7 @@ struct ScopeWidget : ModuleWidget {
 		// Time
 		float xTime = 19.0f * hp;
 		float xHoldoff = 24.0f * hp;
-		
+
 		// Time
 		//addParam(createParamCentered<RoundMediumAutinnKnob>(Vec(xTime, yRow1), module, Scope::TIME_PARAM));
 		auto timeKnob = createParamCentered<AutinnArcMidKnob>(Vec(xTime, yRow1), module, Scope::TIME_PARAM);
@@ -2646,10 +2746,10 @@ struct ScopeWidget : ModuleWidget {
 							return module->autoTimeKnob;
 						});
 		addParam(timeKnob);
-		
+
 		// holdoff
 		addParam(createParamCentered<RoundSmallAutinnKnob>(Vec(xHoldoff, yRow1), module, Scope::HOLDOFF_PARAM));
-		
+
 		// Trigger
 		float xTrigLevel = 28.0f * hp;
 		float xTrigBtns  = 33.0f * hp - mm2px(7.0f);
@@ -2723,6 +2823,11 @@ struct ScopeWidget : ModuleWidget {
 		menu->addChild(new ShowBaseItem(a, "Show baselines"));
 		menu->addChild(new ShowCenterItem(a, "Show centerline"));
 		menu->addChild(new ShowScanlineItem(a, "Show scanline"));
+
+		menu->addChild(new MenuLabel());
+
+		menu->addChild(new GridItem(a, "Grid  8 x 20 divisions", GRID_8X20));
+		menu->addChild(new GridItem(a, "Grid 12 x 30 divisions (max 0.67 s/div)", GRID_12X30));
 
 		menu->addChild(new MenuLabel());
 
