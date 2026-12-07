@@ -1,5 +1,3 @@
-## Bass
-
 A bass synth emulating a classic hardware synth.
 
 Send the audio tone into OSC input. Send the note gate/trigger into GATE input, and click the white button to select gate or trigger. Send accent gate into ACCENT input, it should be either on or off. Changing accent gate in middle of a note wont affect anything, except during the very short attack at the start of the note (see Late accent below).

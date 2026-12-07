@@ -1,4 +1,6 @@
 ## Changelog
+2.6.36
+* Added manual to VCV library.
 
 2.6.35
 * Flora and Fauna: Polyphonic, using SIMD processing. Thanks to Vospi for the implementation. Context menu option for whether the number of voices comes from the audio inputs only, or also from the CV inputs.

@@ -1,5 +1,3 @@
-## Oxcart
-
 Oscillator with a frequency knob and a CV in.
 
 It is a very aggresive sound.

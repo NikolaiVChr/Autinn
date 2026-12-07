@@ -1,4 +1,5 @@
-# Zod - Dynamic range manipulator module
+Zod is a dynamic range manipulator module.
+
 A combined Compressor, Expander, Limiter, and Noise-gate.
 
 ## Top knob row - Thresholds

@@ -1,5 +1,3 @@
-## Coil
-
 A spring reverb.
 
 - Drive: Input amp.

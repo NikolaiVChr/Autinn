@@ -1,7 +1,5 @@
-# Autinn VCV Rack plug-in
-
 ## Polyphony
-All modules are either dual or polyphony, except for:
+All Autinn modules are either dual or polyphony, except for:
 * Bass
 * Mera
 * Flopper

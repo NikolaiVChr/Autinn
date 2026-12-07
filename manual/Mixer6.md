@@ -1,5 +1,3 @@
-## 6 Channel Mixer
-
 The buttons toggle between NORMAL, MUTE, SOLO. Hope the rest is self-explanatory.
 
 Muting will mute a channels output plus its feed into FX A and/or FX B.

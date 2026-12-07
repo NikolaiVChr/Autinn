@@ -1,5 +1,3 @@
-## Flora and Fauna
-
 A low-pass filter emulating a 4-pole transistor ladder.
 
 It attenuate 24dB/octave.

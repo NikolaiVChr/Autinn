@@ -1,5 +1,3 @@
-## Excavi
-
 A polyphonic complex oscillator featuring morphing waveforms, Through-Zero FM, screaming hard sync, and vintage analog degradation and drift.
 
 **Overview**

@@ -1,5 +1,3 @@
-# Autinn Scope
-
 ![Autinn Scope](images/scope-1.png)
 
 **Scope** is a high-performance, 4-channel polyphonic oscilloscope (40 HP) designed for precise visualization of both audio and control voltages in VCV Rack. It features smart triggering, statistical analysis, and a rendering engine that preserves waveform outline even when zoomed out.

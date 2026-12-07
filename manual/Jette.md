@@ -1,5 +1,3 @@
-## Jette
-
 Oscillator. Control the fundamental and its harmonics amplitudes with the sliders.
 
 The button selects waveform.

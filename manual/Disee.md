@@ -1,5 +1,3 @@
-## DC
-
 AC to DC module.
 
 A typical use for this is to just measure DC offset of audio. Just connect the output to RJModules Display or Fundamentals Scope, and you get a readout of the value.

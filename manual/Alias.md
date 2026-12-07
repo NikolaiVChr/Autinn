@@ -1,5 +1,3 @@
-# Autinn Aliasmeter
-
 A tool for plugin developers. Scans a VCO or effect module, and then outputs signal to alias/noise ratio.
 
 The plugin is designed so you can scan a module, make changes to it, for example add oversampling, then run the scan again and compare to see the effect quantified.

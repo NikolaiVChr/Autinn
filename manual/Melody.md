@@ -1,5 +1,3 @@
-## Fluencerator
-
 When you press the generate button or trigger it by CV, it will generate a randomized melody phrase, that will start playing when current phrase ends.
 
 The melody is not fully random, it follows some constraints borrowed from classical music theory to make the melody sound more pleasing to the ear.

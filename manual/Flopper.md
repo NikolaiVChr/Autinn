@@ -1,5 +1,3 @@
-## Flopper
-
 _Build after an idea by Jim Patchell_
 
 Takes the top part of the wave from input 1, and the lower part from input 2 to output 1.

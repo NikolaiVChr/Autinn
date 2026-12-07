@@ -1,5 +1,3 @@
-## Rebel
-
 Will output a polyphonic chord from a single note. It will not quantize the note, so if its out of tune the chords will be similar out of tune, so that they fit.
 
 It is by design not limited to diatonic chords, and there is no way to force it into that.

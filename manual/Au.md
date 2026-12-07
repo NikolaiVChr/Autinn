@@ -1,5 +1,3 @@
-## Au
-
 Input a polyphony 1v/ovt with up to 16 voices into CHORD.
 
 Into SWARM you input 1v/oct the swarm note that the chord will converge around when ENV is high.
