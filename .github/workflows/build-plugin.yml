@@ -140,13 +140,64 @@ jobs:
           pattern: '*'
           merge-multiple: true
 
+      # Release notes: this version's block from manual/Changelog.md, e.g. for tag v2.6.36:
+      #   2.6.36
+      #   * Added manual to VCV library.
+      #
+      #   2.6.35
+      #   ...
+      - name: Release notes from changelog
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          ver="${TAG#v}"
+          # Extract this version's block from the changelog:
+          #  - strip trailing CR, in case the file gets CRLF line endings
+          #  - a version header is a line with only a version, optionally with "#"s, "Version " or "v"
+          #    in front, and a "(...)" remark after: "2.6.36", "## 2.6.36", "Version 2.6.36",
+          #    "v2.6.36", "0.6.4b", "0.5.1.1", "2.6.33 (not in library yet)".
+          #    Lines in a block start with "*", so they are never taken for a header.
+          #  - start after the header of this version, skip blank lines before the first entry,
+          #    and stop at the next version header or end of file.
+          # Plain POSIX awk: the runner's awk is mawk.
+          notes=$(awk -v ver="$ver" '
+            { sub(/\r$/, "") }
+            /^#*[[:space:]]*([Vv]ersion[[:space:]]+|[vV])?[0-9]+(\.[0-9]+)+[a-z]?[[:space:]]*(\(.*\))?[[:space:]]*$/ {
+              match($0, /[0-9]+(\.[0-9]+)+[a-z]?/)
+              v = substr($0, RSTART, RLENGTH)
+              if (v == ver)  { grab = 1; next }
+              else if (grab) { exit }
+              else           { next }
+            }
+            grab && !started && /^[[:space:]]*$/ { next }
+            grab { started = 1; print }
+          ' manual/Changelog.md)
+
+          changelogUrl=$(jq -r '.changelogUrl' plugin.json)
+          manualUrl=$(jq -r '.manualUrl' plugin.json)
+
+          # Not found: still release, but say so in the notes, and warn in the workflow summary.
+          if [ -z "$notes" ]; then
+            echo "::warning file=manual/Changelog.md::No changelog block found for version $ver"
+            notes="See the [changelog]($changelogUrl)."
+          fi
+
+          # Lead with an automated-build note, then this version's changelog.
+          {
+            echo "_Automated GitHub release build (commit ${GITHUB_SHA::7})._"
+            echo
+            printf '%s\n' "$notes"
+            echo
+            echo "[Manual]($manualUrl) · [Full changelog]($changelogUrl)"
+          } > release-notes.md
+          cat release-notes.md
+
       # Uses the GitHub CLI that is preinstalled on the runner (no third-party action).
       - name: Create Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-          NOTES: ${{ github.event.repository.name }} VCV Rack Plugin ${{ github.ref_name }}
         run: |
           shopt -s globstar nullglob
           files=(_artifacts/**/*.vcvplugin)
@@ -156,10 +207,11 @@ jobs:
           fi
           printf 'Release asset: %s\n' "${files[@]}"
           if gh release view "$TAG" > /dev/null 2>&1; then
-            # Re-run of the workflow: replace the assets on the existing release.
+            # Re-run of the workflow: replace the assets and the notes on the existing release.
             gh release upload "$TAG" "${files[@]}" --clobber
+            gh release edit "$TAG" --notes-file release-notes.md
           else
-            gh release create "$TAG" "${files[@]}" --verify-tag --title "Release $TAG" --notes "$NOTES"
+            gh release create "$TAG" "${files[@]}" --verify-tag --title "Release $TAG" --notes-file release-notes.md
           fi
 
   build-mm:

@@ -1,4 +1,10 @@
 ## Changelog
+2.6.38
+* Make github's automated release builds include changelog automatically. 
+
+2.6.37
+* Fix mm json.
+
 2.6.36
 * Added manual to VCV library.
 
