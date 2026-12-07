@@ -1,10 +1,19 @@
 name: Build MetaModule Plugin
 
-# Run manually. "Use workflow from" chooses the code that is built.
+# Runs automatically from build-plugin.yml when a v* tag has been released (see its build-mm job).
+# Can also be run manually. "Use workflow from" chooses the code that is built.
 # To attach the .mmplugin to an existing GitHub release, either type its tag in
 # "release_tag", or pick the v* tag itself in "Use workflow from".
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Attach the .mmplugin to this existing release, e.g. v2.6.33 (empty = only build)'
+        required: false
+        default: ''
+        type: string
+  # Called by build-plugin.yml after it has created the release. Same input as above.
+  workflow_call:
     inputs:
       release_tag:
         description: 'Attach the .mmplugin to this existing release, e.g. v2.6.33 (empty = only build)'

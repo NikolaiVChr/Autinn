@@ -161,3 +161,16 @@ jobs:
           else
             gh release create "$TAG" "${files[@]}" --verify-tag --title "Release $TAG" --notes "$NOTES"
           fi
+
+  build-mm:
+    name: MetaModule
+    # Builds the .mmplugin and attaches it to the release that the publish job just created.
+    # "on: release" in metamodule.yml would not work: a release created with the workflow's own
+    # GITHUB_TOKEN does not start other workflows. So we call metamodule.yml from here instead.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: publish
+    permissions:
+      contents: write   # metamodule.yml's publish-mm job uploads to the release
+    uses: ./.github/workflows/metamodule.yml
+    with:
+      release_tag: ${{ github.ref_name }}
