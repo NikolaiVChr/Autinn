@@ -165,6 +165,26 @@ struct Melody : Module {
 	/// Parameter `attenuvert` calculations only run when this reaches 512.
 	long int stepCounter = 0;
 
+	/// @brief How new phrases are generated. Saved in the patch, so older patches keep generating the way they did.
+	/// Phrases already generated are saved as notes, so they always play the same; this only affects new ones.
+	enum Generators {
+		/// "Capriccio" in the menu (whimsical, leaping). Original. Each step is drawn evenly from -maxOffset..+maxOffset scale steps and clamped to what the
+		/// phrase still allows, so draws below the range pile up on its lowest value: most descents are thirds.
+		/// Note durations are 1 or 2 clocks at random, so phrases don't line up with bars.
+		GENERATOR_V1,
+		/// "Cantabile" in the menu (in a singing style, like the Italian terms on the Expression knob).
+		///  - Steps are drawn with weights that favour seconds (see pickStepV2()), only from the allowed range.
+		///  - After a leap of a 4th or more, the next note usually steps back the other way.
+		///  - No tritone leaps.
+		///  - Rhythm in beats of 2 clocks and bars of 8 clocks: the last note starts on a strong beat and is
+		///    held so the phrase plus its rest fills whole bars (see rhythmV2()).
+		///  - In scales that don't have 7 notes, the start note is the 3rd/5th/7th by sound (see startStepV2()).
+		GENERATOR_V2,
+		NUM_GENERATORS
+	};
+	static constexpr int GENERATOR_LATEST = NUM_GENERATORS - 1;
+	int generator = GENERATOR_LATEST;
+
 	void initialize_melodies() {
 		int init_phrase[6] = {60,62,67,65,62,60};
 		int init_phrase_dura[6] = {2,2,2,2,2,2};
@@ -251,6 +271,7 @@ struct Melody : Module {
 		json_object_set_new(root, "gateOnWhenGliding", json_boolean(gateOnWhenGliding));
 		json_object_set_new(root, "only1stepBeforeGlide", json_boolean(only1step));
 		json_object_set_new(root, "immediate", json_boolean(immediate));
+		json_object_set_new(root, "generator", json_integer(generator));
 
 		json_t *voicesJ = json_array();
 
@@ -293,6 +314,11 @@ struct Melody : Module {
 
 	void dataFromJson(json_t *root) override
 	{
+		// Read before the phrases: an invalid saved phrase is replaced by generating a new one below.
+		// Patches from before the generator versions have no key, and get v1, so they keep generating as before.
+		json_t *generatorJ = json_object_get(root, "generator");
+		generator = generatorJ ? clamp((int) json_integer_value(generatorJ), 0, GENERATOR_LATEST) : (int) GENERATOR_V1;
+
 		json_t *voicesJ = json_object_get(root, JSON_POLY);
 
 		json_t *keepOpen = json_object_get(root, "gateOnWhenGliding");
@@ -451,7 +477,7 @@ struct Melody : Module {
 
 	/// @brief MIDI note number for C4 (Middle C), used as the 0V reference.
 	const int c4 = 60;
-	
+
 	/// @brief Look-up table for scale intervals.
 	/// Format: modes[mode_index][step_interval].
 	/// Values represent semitones between scale degrees
@@ -476,11 +502,15 @@ struct Melody : Module {
 	static int getSemiNoteOffset (int steps, int referenceIndex, const std::vector<int>& mode);
 	//int getModeIndex (int note, int reference, int referenceIndex, std::vector<int> mode);
 	void generateMelody (int c);
+	int startStepV2 (int step, const std::vector<int>& mode);
+	int pickStepV2 (int lo, int hi, int lastIndex, int prevSemis, const std::vector<int>& mode);
+	void rhythmV2 (int c, int length, int rest);
 	void attenuvertInt(int CV, int KNOB, int min_result, int max_result);
 	void attenuvertFloat(int CV, int KNOB, float min_result, float max_result);
 
 	void onReset(const ResetEvent& e) override {
 		immediate = false;
+		generator = GENERATOR_LATEST;
 		Module::onReset(e);
 		initialize_melodies();
 	}
@@ -721,6 +751,10 @@ void Melody::generateMelody (int c) {
 		else                   startStep = 0; // 55% chance: Start on Root (Tonic)
 	}
 
+	if (generator != GENERATOR_V1) {
+		startStep = startStepV2(startStep, mode);
+	}
+
 	int startSemi = getSemiNoteOffset(startStep, 0, mode);
 	int startNote = tonic + startSemi;
 	nextPhrase[c].push_back(startNote);
@@ -729,6 +763,7 @@ void Melody::generateMelody (int c) {
 	int distanceToTonic = startStep;
 	int closure = next_phrase_length >= PHRASE_LENGTH_THAT_DEMANDS_RESOLUTION?-1:0;
 	int stepsTillEstablish = 12 + (int)(rack::random::uniform() * 5.0f); // 12 to 16
+	int prevSemis = 0;// v2: the previous interval in semitones, for leap recovery
 	//int direction = 0;
 	//std::cout << "    :::: \n";
 	//std::cout << "    :::: \n";
@@ -777,14 +812,20 @@ void Melody::generateMelody (int c) {
 			maxClamp = std::min(maxOffset, maxUp);
 			minClamp = std::max(minOffset, maxDown);
 		}
-		// Using only maxOffset to make sure initial equal chance of either way, but clamp will restrict that afterwards:
-		int maxiRand =  maxOffset;
-		int miniRand = -maxOffset;
-		//maxiRand = std::min(miniRand+1, direction>2?-1:maxiRand);
-		int range = (maxiRand - (miniRand)) + 1; // 9
-		int rawOffset = miniRand + (int)(rack::random::uniform() * range);
-		int noteOffset = clamp(rawOffset, minClamp, maxClamp);
+		int noteOffset;
+		if (generator == GENERATOR_V1) {
+			// Using only maxOffset to make sure initial equal chance of either way, but clamp will restrict that afterwards:
+			int maxiRand =  maxOffset;
+			int miniRand = -maxOffset;
+			//maxiRand = std::min(miniRand+1, direction>2?-1:maxiRand);
+			int range = (maxiRand - (miniRand)) + 1; // 9
+			int rawOffset = miniRand + (int)(rack::random::uniform() * range);
+			noteOffset = clamp(rawOffset, minClamp, maxClamp);
+		} else {
+			noteOffset = pickStepV2(minClamp, maxClamp, lastIndex, prevSemis, mode);
+		}
 		int note = lastNote + getSemiNoteOffset(noteOffset, lastIndex, mode);
+		prevSemis = note - lastNote;
 		nextPhrase[c].push_back(note);
 		distanceToTonic += noteOffset;
 		lastNote = note;
@@ -803,14 +844,22 @@ void Melody::generateMelody (int c) {
 	nextPhraseAccents[c].clear();
 	float chance_g = int(std::round(params[GLIDE_PARAM].getValue()));
 	nextPhraseGlides[c].clear();
-	for (int i = 0; i < next_phrase_length; i++) {
-		nextPhraseDurations[c].push_back(1 + (int)(rack::random::uniform() * 2)); // 1 or 2
-		nextPhraseAccents[c].push_back((rack::random::uniform() * 100.0f) < chance);
-		bool glide = (i==0?false:(rack::random::uniform() * 100.0f) < chance_g);//the first note does never glide
-		nextPhraseGlides[c].push_back(glide);
-		if (only1step && glide) {
-			nextPhraseDurations[c][i-1] = 1;
+	if (generator == GENERATOR_V1) {
+		for (int i = 0; i < next_phrase_length; i++) {
+			nextPhraseDurations[c].push_back(1 + (int)(rack::random::uniform() * 2)); // 1 or 2
+			nextPhraseAccents[c].push_back((rack::random::uniform() * 100.0f) < chance);
+			bool glide = (i==0?false:(rack::random::uniform() * 100.0f) < chance_g);//the first note does never glide
+			nextPhraseGlides[c].push_back(glide);
+			if (only1step && glide) {
+				nextPhraseDurations[c][i-1] = 1;
+			}
 		}
+	} else {
+		for (int i = 0; i < next_phrase_length; i++) {
+			nextPhraseAccents[c].push_back((rack::random::uniform() * 100.0f) < chance);
+			nextPhraseGlides[c].push_back(i==0?false:(rack::random::uniform() * 100.0f) < chance_g);//the first note does never glide
+		}
+		rhythmV2(c, next_phrase_length, int(std::round(params[REST_PARAM].getValue())));
 	}
 
 	// Rest
@@ -818,6 +867,140 @@ void Melody::generateMelody (int c) {
 
 	// Gaps
 	nextGap[c] = rescale(params[GAP_PARAM].getValue(), 0, 3, GAP_STACCATISSIMO, GAP_LEGATO);
+}
+
+/// v2: The start degree (scale step 2, 4 or 6 = 3rd, 5th or 7th in a 7-note scale) for scales that don't
+/// have 7 notes, chosen by sound. In Major Pentatonic step 4 is the 6th, in Hexatonic Blues step 2 is the 4th,
+/// in Chromatic step 6 is the tritone. 7-note scales keep their degrees, also where the 5th is diminished.
+int Melody::startStepV2 (int step, const std::vector<int>& mode) {
+	const int size = mode.size();
+	if (size == 7 || step == 0) {
+		return step;
+	}
+	// Semitones above the tonic that sound as that degree, best first.
+	const std::vector<int> wanted = step == 2 ? std::vector<int>{4, 3}    // major or minor 3rd
+	                              : step == 4 ? std::vector<int>{7}       // 5th
+	                              :             std::vector<int>{11, 10}; // major or minor 7th
+	int semis[16] = {};// semitones above the tonic of each step in the scale
+	for (int i = 1; i < size; i++) {
+		semis[i] = semis[i - 1] + mode[i - 1];
+	}
+	for (int target : wanted) {
+		for (int i = 1; i < size; i++) {
+			if (semis[i] == target) return i;
+		}
+	}
+	// Not in the scale (no 7th in Major Pentatonic): the step closest to the first choice.
+	int best = 1;
+	for (int i = 2; i < size; i++) {
+		if (std::abs(semis[i] - wanted[0]) < std::abs(semis[best] - wanted[0])) best = i;
+	}
+	return best;
+}
+
+/// v2: The next step, in scale steps, within lo..hi (what the phrase still allows, see generateMelody()).
+///  - After a leap of a 4th or more, step back the other way (80 %), as melodies tend to fill a leap.
+///  - Otherwise drawn with weights that favour seconds, like real melodies, where the most common interval
+///    is about 2 semitones. Leaps down are at most a third (generateMelody()'s minOffset), so falling lines
+///    move mostly by step, and larger leaps go up.
+///  - Steps that would make a tritone are not used, unless nothing else is allowed.
+int Melody::pickStepV2 (int lo, int hi, int lastIndex, int prevSemis, const std::vector<int>& mode) {
+	if (lo >= hi) {
+		return lo;// One choice, or none. v1's clamp() gives lo too when the range is empty.
+	}
+	if (std::abs(prevSemis) >= 5 && rack::random::uniform() < 0.8f) {
+		const int back = prevSemis > 0 ? -1 : 1;
+		if (back >= lo && back <= hi) {
+			return back;
+		}
+	}
+	// Weight per step size in each direction: repeat, 2nd, 3rd, 4th, 5th (in a 7-note scale).
+	static constexpr float WEIGHTS[5] = {10.0f, 22.5f, 12.5f, 6.0f, 4.0f};
+	float weights[16] = {};// for offsets lo..hi; lo >= -2 and hi <= 4, see generateMelody()
+	float total = 0.0f;
+	for (int pass = 0; pass < 2 && total <= 0.0f; pass++) {
+		const bool allowTritone = pass == 1;
+		for (int k = lo; k <= hi; k++) {
+			const int semis = getSemiNoteOffset(k, lastIndex, mode);
+			const bool tritone = std::abs(semis) == 6;
+			weights[k - lo] = (tritone && !allowTritone) ? 0.0f : WEIGHTS[std::min(std::abs(k), 4)];
+			total += weights[k - lo];
+		}
+	}
+	float r = rack::random::uniform() * total;
+	for (int k = lo; k <= hi; k++) {
+		r -= weights[k - lo];
+		if (r < 0.0f && weights[k - lo] > 0.0f) {
+			return k;
+		}
+	}
+	for (int k = hi; k >= lo; k--) {// r was within rounding of total: the last allowed one
+		if (weights[k - lo] > 0.0f) return k;
+	}
+	return lo;
+}
+
+/// v2: Note durations for a phrase of `length` notes, followed by `rest` clocks of rest.
+/// Time is counted in beats of 2 clocks, and bars of 4 beats (8 clocks). With a 16th-note clock a beat is an
+/// 8th note, with an 8th-note clock a beat is a quarter note and a bar is 4/4.
+///  - All notes but the last fill whole beats: a beat holds one 2-clock note, or two 1-clock notes. So every
+///    beat starts with a note, and a melody note never starts between beats.
+///  - They fill whole half bars, so the last note starts on a strong beat (1st or 3rd beat of the bar).
+///    Allowing half bars, not only whole bars, gives more rhythms: 7 notes can then fill 3 beats in 4
+///    (3 split beats and 1 not) or 6 beats (1 split beat), not only the first.
+///  - The last note is held (at least 2 beats), until the phrase plus its rest fills whole bars. So when the
+///    phrase repeats, it starts on a bar line again.
+/// With "Only 1-step before glides", the note before a glide gets 1 clock and the gliding note the rest of the
+/// time, so the bar lines stay where they are.
+void Melody::rhythmV2 (int c, int length, int rest) {
+	const int before = length - 1;// notes before the last
+	// "splits" = beats with two 1-clock notes. The notes before the last then use (before - splits) beats,
+	// and splits can't be more than half the notes.
+	int splits = 0;
+	for (int beatsPerUnit : {2, 1}) {// 1: only if no number of splits gives whole half bars
+		int valid[PHRASE_LENGTH_MAX] = {};
+		int n = 0;
+		for (int s = 0; s <= before / 2; s++) {
+			if ((before - s) % beatsPerUnit == 0) valid[n++] = s;
+		}
+		if (n > 0) {
+			splits = valid[std::min(n - 1, (int)(rack::random::uniform() * n))];
+			break;
+		}
+	}
+	const int beats = before - splits;
+	// Which beats are split: `splits` different ones, drawn at random.
+	bool split[PHRASE_LENGTH_MAX] = {};
+	int order[PHRASE_LENGTH_MAX];
+	for (int b = 0; b < beats; b++) order[b] = b;
+	for (int k = 0; k < splits; k++) {
+		const int j = k + std::min(beats - k - 1, (int)(rack::random::uniform() * (beats - k)));
+		std::swap(order[k], order[j]);
+		split[order[k]] = true;
+	}
+	for (int b = 0; b < beats; b++) {
+		if (split[b]) {
+			nextPhraseDurations[c].push_back(1);
+			nextPhraseDurations[c].push_back(1);
+		} else {
+			nextPhraseDurations[c].push_back(2);
+		}
+	}
+	// The last note: until the next bar line, counting the rest after the phrase. At least 2 beats (4 clocks),
+	// so the phrase ends on a held note. Up to 11 clocks.
+	const int used = 2 * beats;
+	int last = (8 - (used + rest) % 8) % 8;
+	if (last < 4) last += 8;
+	nextPhraseDurations[c].push_back(last);
+
+	if (only1step) {
+		for (int i = 1; i < length; i++) {
+			if (nextPhraseGlides[c][i]) {
+				nextPhraseDurations[c][i] += nextPhraseDurations[c][i - 1] - 1;
+				nextPhraseDurations[c][i - 1] = 1;
+			}
+		}
+	}
 }
 
 void Melody::attenuvertInt(int CV, int KNOB, int min_result, int max_result) {
@@ -1012,6 +1195,7 @@ struct MelodyWidget : ModuleWidget {
 		menu->addChild(new GlideGateItem(a, "Glides keeps gate open"));
 		menu->addChild(new GlideOldItem(a, "Only 1-step before glides"));
 		menu->addChild(new ImmediateItem(a, "Generate is immediately"));
+		menu->addChild(createIndexPtrSubmenuItem("Generator", {"v1: Capriccio (older patches)", "v2: Cantabile"}, &a->generator));
 	}
 };
 

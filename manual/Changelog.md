@@ -1,4 +1,9 @@
 ## Changelog
+2.6.39
+* Fluencerator: Context menu option Generator v2: melodies move mostly as sung melodies, recover after leaps, avoid tritone leaps, and the rhythm follows beats and bars with a held last note. Old patches keep v1.
+* Fluencerator: Fixed that the smallest limit on upward steps far above the tonic was never used.
+* Myria: Fixed wrong notes when the root input is beyond about ±12.9 V or not a number.
+
 2.6.38
 * Make github's automated release builds include changelog automatically. 
 
