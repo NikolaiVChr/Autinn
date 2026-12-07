@@ -155,13 +155,20 @@ struct Myria : Module {
         if (mapJ) {
             for (int i = 0; i < 16; i++) {
                 json_t* itemJ = json_array_get(mapJ, i);
-                if (itemJ) channelMap[i] = json_integer_value(itemJ);
+                // Clamped, as it is used as an output channel index.
+                if (itemJ) channelMap[i] = clamp((int) json_integer_value(itemJ), 0, 15);
             }
         }
     }
 
     void process(const ProcessArgs& args) override {
-        const float rootPitch = inputs[ROOT_INPUT].getVoltage();
+        float rootPitch = inputs[ROOT_INPUT].getVoltage();
+        // The note pool below only keeps notes within -4..5 V, reaching them by shifting the root up to
+        // 8 octaves. A root beyond about +-12.9 V, or NaN from a misbehaving source, leaves the pool empty,
+        // and then pool[M - 1] reads before the array. Move such a root by whole octaves into -12..12 V,
+        // which keeps the chord's notes. Roots within +-12 V are untouched.
+        if (!std::isfinite(rootPitch)) rootPitch = 0.f;
+        else if (std::abs(rootPitch) > 12.f) rootPitch = std::fmod(rootPitch, 12.f);
 
         const float typeRaw = params[TYPE_PARAM].getValue() + inputs[TYPE_CV].getVoltage()*2.0f;
         const int newType = clamp((int)typeRaw, 0, 19);
