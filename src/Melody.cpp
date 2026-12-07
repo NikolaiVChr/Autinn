@@ -734,9 +734,10 @@ void Melody::generateMelody (int c) {
 	//std::cout << "    :::: \n";
 	//std::cout << "    :::: \n";
 	for (int i = 1; i < next_phrase_length+closure; i++) {
-		if (distanceToTonic > 4) maxOffset = 2;
-		if (distanceToTonic > 3) maxOffset = 3;
-		else maxOffset = 4;
+		// The further above the tonic, the smaller the largest upward step.
+		if      (distanceToTonic > 4) maxOffset = 2;
+		else if (distanceToTonic > 3) maxOffset = 3;
+		else                          maxOffset = 4;
 		int maxClamp;
 		int minClamp;
 		if (closure == 0) {
@@ -836,8 +837,8 @@ void Melody::attenuvertInt(int CV, int KNOB, int min_result, int max_result) {
 void Melody::attenuvertFloat(int CV, int KNOB, float min_result, float max_result) {
 	if (inputs[CV].isConnected()) {
 		float result = clamp(rescale(inputs[CV].getVoltage(), -5.0f, 5.0f, min_result, max_result), min_result, max_result);
-		if (params[KNOB].getValue() != result) { 
-	        params[KNOB].setValue(result); 
+		if (params[KNOB].getValue() != result) {
+	        params[KNOB].setValue(result);
 	    }
 	}
 }
@@ -854,7 +855,7 @@ int Melody::getSemiNoteOffset (int steps, int referenceIndex, const std::vector<
 			index++;
 			if (index > indexMax) {
 				index = 0;
-			}			
+			}
 			steps--;
 		}
 	} else if (steps < 0) {
@@ -942,7 +943,7 @@ struct MelodyWidget : ModuleWidget {
 		addInput(createInput<InPortAutinn>(Vec(16 * RACK_GRID_WIDTH*0.15-HALF_PORT, 240-HALF_PORT), module, Melody::GENERATE_INPUT));
 
 		// Ext. Clock
-		addInput(createInput<InPortAutinn>(Vec(16 * RACK_GRID_WIDTH*0.15-HALF_PORT, 320), module, Melody::CLOCK_INPUT));		
+		addInput(createInput<InPortAutinn>(Vec(16 * RACK_GRID_WIDTH*0.15-HALF_PORT, 320), module, Melody::CLOCK_INPUT));
 
 		// Outputs
 		addOutput(createOutput<OutPortAutinn>(Vec(16 * RACK_GRID_WIDTH*0.55-HALF_PORT, 270), module, Melody::START_PHRASE_OUTPUT));
