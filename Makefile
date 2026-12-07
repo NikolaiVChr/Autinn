@@ -12,5 +12,6 @@ SOURCES += src/Autinn.cpp
 SOURCES += $(wildcard src/*.cpp)
 
 DISTRIBUTABLES += $(wildcard LICENSE*) res
+DISTRIBUTABLES += manual
 
 include $(RACK_DIR)/plugin.mk
