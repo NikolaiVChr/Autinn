@@ -16,9 +16,11 @@ Context menu options:
 * Glides keeps gate open: Keep gate open when following note is gliding.
 * Only 1-step before glides: Force all notes before a glide to have a duration of 1 clock cycle.
 * Generate is immediately: A generated phrase starts right away, instead of when the current phrase ends.
-* Generator: How new phrases are made. Phrases already generated are saved in the patch and always play the same, this only changes the ones you generate from now on. Patches saved before this option existed use v1, new modules use v2.
-  * v1 Capriccio: The original, whimsical and leaping. Each note is 1 or 2 clock cycles long. Melodies leap a lot, mostly by thirds.
-  * v2 Cantabile: In a singing style. Melodies move mostly by step, like sung melodies do. After a big leap the melody usually steps back the other way, and it avoids the jumpy tritone leap. In scales that don't have 7 notes, phrases start on notes that sound like the 3rd, 5th or 7th.
-    The rhythm follows beats and bars: 2 clock cycles is a beat and 8 is a bar. Each beat holds one note or two short notes, and the last note starts on a strong beat and is held until the phrase plus its rest fills whole bars, so the phrase loops in step with the bar. With a 16th note clock that is a 2/4 bar, with an 8th note clock a 4/4 bar.
+* Generator: Choose how melodies are written. Already generated phrases are kept, only new ones change. Older patches use v1.
+  * v1 Capriccio: more leaping.
+  * v2 Cantabile: In a singing style.
+* Rhythm: Choose how note durations are made, with either generator.
+  * Floaty: Free rhythm, phrases can drift.
+  * Structured: Phrases follow beats and bars.
 
 Hint: If using this module with Autinn Bass, then enable the first two options.

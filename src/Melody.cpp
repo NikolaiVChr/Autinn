@@ -170,20 +170,29 @@ struct Melody : Module {
 	enum Generators {
 		/// "Capriccio" in the menu (whimsical, leaping). Original. Each step is drawn evenly from -maxOffset..+maxOffset scale steps and clamped to what the
 		/// phrase still allows, so draws below the range pile up on its lowest value: most descents are thirds.
-		/// Note durations are 1 or 2 clocks at random, so phrases don't line up with bars.
 		GENERATOR_V1,
 		/// "Cantabile" in the menu (in a singing style, like the Italian terms on the Expression knob).
 		///  - Steps are drawn with weights that favour seconds (see pickStepV2()), only from the allowed range.
 		///  - After a leap of a 4th or more, the next note usually steps back the other way.
 		///  - No tritone leaps.
-		///  - Rhythm in beats of 2 clocks and bars of 8 clocks: the last note starts on a strong beat and is
-		///    held so the phrase plus its rest fills whole bars (see rhythmV2()).
 		///  - In scales that don't have 7 notes, the start note is the 3rd/5th/7th by sound (see startStepV2()).
 		GENERATOR_V2,
 		NUM_GENERATORS
 	};
 	static constexpr int GENERATOR_LATEST = NUM_GENERATORS - 1;
 	int generator = GENERATOR_LATEST;
+
+	/// @brief How the note durations of new phrases are made, with either generator. Saved in the patch.
+	enum Rhythms {
+		/// Each note is 1 or 2 clocks at random, as Fluencerator always did. A phrase plus its rest can have
+		/// any length, so a looping phrase drifts against the rest of the patch.
+		RHYTHM_FLOATY,
+		/// Beats of 2 clocks and bars of 8, and the last note held so the phrase plus its rest fills whole
+		/// bars (see rhythmStructured()).
+		RHYTHM_STRUCTURED,
+		NUM_RHYTHMS
+	};
+	int rhythm = RHYTHM_FLOATY;
 
 	void initialize_melodies() {
 		int init_phrase[6] = {60,62,67,65,62,60};
@@ -272,6 +281,7 @@ struct Melody : Module {
 		json_object_set_new(root, "only1stepBeforeGlide", json_boolean(only1step));
 		json_object_set_new(root, "immediate", json_boolean(immediate));
 		json_object_set_new(root, "generator", json_integer(generator));
+		json_object_set_new(root, "rhythm", json_integer(rhythm));
 
 		json_t *voicesJ = json_array();
 
@@ -318,6 +328,9 @@ struct Melody : Module {
 		// Patches from before the generator versions have no key, and get v1, so they keep generating as before.
 		json_t *generatorJ = json_object_get(root, "generator");
 		generator = generatorJ ? clamp((int) json_integer_value(generatorJ), 0, GENERATOR_LATEST) : (int) GENERATOR_V1;
+		// Patches from before the rhythm option get Floaty, the rhythm Fluencerator always had.
+		json_t *rhythmJ = json_object_get(root, "rhythm");
+		rhythm = rhythmJ ? clamp((int) json_integer_value(rhythmJ), 0, NUM_RHYTHMS - 1) : (int) RHYTHM_FLOATY;
 
 		json_t *voicesJ = json_object_get(root, JSON_POLY);
 
@@ -504,13 +517,15 @@ struct Melody : Module {
 	void generateMelody (int c);
 	int startStepV2 (int step, const std::vector<int>& mode);
 	int pickStepV2 (int lo, int hi, int lastIndex, int prevSemis, const std::vector<int>& mode);
-	void rhythmV2 (int c, int length, int rest);
+	void rhythmFloaty (int c, int length);
+	void rhythmStructured (int c, int length, int rest);
 	void attenuvertInt(int CV, int KNOB, int min_result, int max_result);
 	void attenuvertFloat(int CV, int KNOB, float min_result, float max_result);
 
 	void onReset(const ResetEvent& e) override {
 		immediate = false;
 		generator = GENERATOR_LATEST;
+		rhythm = RHYTHM_FLOATY;
 		Module::onReset(e);
 		initialize_melodies();
 	}
@@ -844,7 +859,8 @@ void Melody::generateMelody (int c) {
 	nextPhraseAccents[c].clear();
 	float chance_g = int(std::round(params[GLIDE_PARAM].getValue()));
 	nextPhraseGlides[c].clear();
-	if (generator == GENERATOR_V1) {
+	if (generator == GENERATOR_V1 && rhythm == RHYTHM_FLOATY) {
+		// Exactly as before the generator and rhythm options, random draws in the same order included.
 		for (int i = 0; i < next_phrase_length; i++) {
 			nextPhraseDurations[c].push_back(1 + (int)(rack::random::uniform() * 2)); // 1 or 2
 			nextPhraseAccents[c].push_back((rack::random::uniform() * 100.0f) < chance);
@@ -859,7 +875,11 @@ void Melody::generateMelody (int c) {
 			nextPhraseAccents[c].push_back((rack::random::uniform() * 100.0f) < chance);
 			nextPhraseGlides[c].push_back(i==0?false:(rack::random::uniform() * 100.0f) < chance_g);//the first note does never glide
 		}
-		rhythmV2(c, next_phrase_length, int(std::round(params[REST_PARAM].getValue())));
+		if (rhythm == RHYTHM_STRUCTURED) {
+			rhythmStructured(c, next_phrase_length, int(std::round(params[REST_PARAM].getValue())));
+		} else {
+			rhythmFloaty(c, next_phrase_length);
+		}
 	}
 
 	// Rest
@@ -940,7 +960,22 @@ int Melody::pickStepV2 (int lo, int hi, int lastIndex, int prevSemis, const std:
 	return lo;
 }
 
-/// v2: Note durations for a phrase of `length` notes, followed by `rest` clocks of rest.
+/// Floaty rhythm: each note 1 or 2 clocks at random. With "Only 1-step before glides", the note before a
+/// glide gets 1 clock. The same as v1 always did, only drawn after the accents and glides.
+void Melody::rhythmFloaty (int c, int length) {
+	for (int i = 0; i < length; i++) {
+		nextPhraseDurations[c].push_back(1 + (int)(rack::random::uniform() * 2)); // 1 or 2
+	}
+	if (only1step) {
+		for (int i = 1; i < length; i++) {
+			if (nextPhraseGlides[c][i]) {
+				nextPhraseDurations[c][i - 1] = 1;
+			}
+		}
+	}
+}
+
+/// Structured rhythm: note durations for a phrase of `length` notes, followed by `rest` clocks of rest.
 /// Time is counted in beats of 2 clocks, and bars of 4 beats (8 clocks). With a 16th-note clock a beat is an
 /// 8th note, with an 8th-note clock a beat is a quarter note and a bar is 4/4.
 ///  - All notes but the last fill whole beats: a beat holds one 2-clock note, or two 1-clock notes. So every
@@ -952,7 +987,7 @@ int Melody::pickStepV2 (int lo, int hi, int lastIndex, int prevSemis, const std:
 ///    phrase repeats, it starts on a bar line again.
 /// With "Only 1-step before glides", the note before a glide gets 1 clock and the gliding note the rest of the
 /// time, so the bar lines stay where they are.
-void Melody::rhythmV2 (int c, int length, int rest) {
+void Melody::rhythmStructured (int c, int length, int rest) {
 	const int before = length - 1;// notes before the last
 	// "splits" = beats with two 1-clock notes. The notes before the last then use (before - splits) beats,
 	// and splits can't be more than half the notes.
@@ -1196,6 +1231,7 @@ struct MelodyWidget : ModuleWidget {
 		menu->addChild(new GlideOldItem(a, "Only 1-step before glides"));
 		menu->addChild(new ImmediateItem(a, "Generate is immediately"));
 		menu->addChild(createIndexPtrSubmenuItem("Generator", {"v1: Capriccio (older patches)", "v2: Cantabile"}, &a->generator));
+		menu->addChild(createIndexPtrSubmenuItem("Rhythm", {"Floaty", "Structured"}, &a->rhythm));
 	}
 };
 
