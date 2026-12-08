@@ -1,4 +1,14 @@
 #include "Autinn.hpp"
+#ifdef METAMODULE
+// MetaModule's firmware has no nanosvg (it doesn't load SVGs), so nsvgParse() and nsvgDelete() are missing
+// there, and the whole plugin then fails to load. The SDK's nanosvg.h holds the complete single-header
+// library, so compile its parser into the plugin instead, to still read the drawings saved in patches made
+// in VCV Rack. Its implementation part is outside the header's include guard, so this works also when
+// rack.hpp has already included nanosvg.h. Only this file may define NANOSVG_IMPLEMENTATION.
+// The implementation uses sscanf() and FILE without including <stdio.h> itself.
+#include <cstdio>
+#define NANOSVG_IMPLEMENTATION
+#endif
 #include <nanosvg.h>
 #include <string>
 #include <vector>
