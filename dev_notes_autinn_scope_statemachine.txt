@@ -21,8 +21,7 @@ autoTrigTimer_s = time since last fake trigger
 triggerValid = false
 prev_triggerValid = false
 triggerCount = fake trigger, one screen back from the write head at the last timeout (only used for freezing)
-triggerLength = one screen (only used for freezing)
-lastTriggerCount, lastTriggerLength = garbage
+lastTriggerCount = garbage
 
 AUTO SCANNING (HOLDING CAPTURE)
 After a capture (and its holdoff), until a new trigger or the timeout. At the timeout it goes to LIVE ROLLING.
@@ -34,7 +33,7 @@ holdoffTime_s = 0.0f
 autoTrigTimer_s = time spent scanning since the capture ended (holdoff not counted)
 triggerValid = true
 prev_triggerValid = true (not drawn)
-triggerCount, triggerLength = the last capture
+triggerCount = the last capture
 
 AUTO RECORDING
 Visuals = new capture since trigger (left of scanline) | previous capture (right)
@@ -48,8 +47,7 @@ autoTrigTimer_s = garbage
 triggerValid = true
 prev_triggerValid = true
 triggerCount = the trigger
-triggerLength = garbage (still growing, the display uses samplesSinceTrigger. Set when recording stops.)
-lastTriggerCount, lastTriggerLength = the previous capture or the rolled view
+lastTriggerCount = the previous capture or the rolled view
 
 AUTO HOLDOFF
 Visuals = waveforms since trigger (the whole capture)
@@ -60,7 +58,7 @@ holdoffTime_s > 0.0f
 autoTrigTimer_s = garbage
 triggerValid = true
 prev_triggerValid = true (not drawn)
-triggerCount, triggerLength = the capture
+triggerCount = the capture
 
 NORM RECORDING
 Visuals = new capture since trigger (left of scanline) | previous capture (right)
@@ -73,8 +71,7 @@ autoTrigTimer_s = garbage
 triggerValid = true
 prev_triggerValid = true if there was a previous capture, else false
 triggerCount = the trigger
-triggerLength = garbage (still growing, see AUTO RECORDING)
-lastTriggerCount, lastTriggerLength = the previous capture
+lastTriggerCount = the previous capture
 
 NORM HOLDOFF
 Visuals = waveforms since trigger (the whole capture)
@@ -85,7 +82,7 @@ holdoffTime_s > 0.0f
 autoTrigTimer_s = garbage
 triggerValid = true
 prev_triggerValid = maybe (not drawn)
-triggerCount, triggerLength = the capture
+triggerCount = the capture
 
 NORM SCANNING
 Visuals = waveforms since trigger (but old): the last capture. Blank if there is none yet (start, or mode or
@@ -100,7 +97,7 @@ holdoffTime_s = 0.0f
 autoTrigTimer_s = time since last time we cleared the trigger fractional index buffer.
 triggerValid = maybe (true once there has been a capture, and stays true when its samples are overwritten)
 prev_triggerValid = maybe (not drawn)
-triggerCount, triggerLength = the last capture, if triggerValid
+triggerCount = the last capture, if triggerValid
 
 SINGLE RECORDING
 Visuals = new capture since trigger (left of scanline) | previous capture (right), as NORM RECORDING
@@ -112,8 +109,7 @@ autoTrigTimer_s = garbage
 triggerValid = true
 prev_triggerValid = true if there was a previous capture, else false
 triggerCount = the trigger
-triggerLength = garbage (still growing, see AUTO RECORDING)
-lastTriggerCount, lastTriggerLength = the previous capture
+lastTriggerCount = the previous capture
 When the capture is complete it goes straight to FROZEN. There is no SINGLE HOLDOFF: holdoff is set,
 but unfreezing clears it.
 
@@ -127,9 +123,9 @@ holdoffTime_s = 0.0f
 autoTrigTimer_s = time since last time we cleared the trigger fractional index buffer.
 triggerValid = maybe
 prev_triggerValid = maybe (not drawn)
-triggerCount, triggerLength = the last capture, if triggerValid
+triggerCount = the last capture, if triggerValid
 
-X-Y drawing does not use triggerLength / lastTriggerLength: it always draws one whole screen of samples,
+X-Y drawing always draws one whole screen of samples,
 and only from a trigger whose whole screen is in the buffer (first and last sample, see sampleInBuffer()).
 Otherwise it draws the newest screen.
 
@@ -186,7 +182,7 @@ holdoffTime_s = garbage
 autoTrigTimer_s = garbage
 triggerValid = maybe
 prev_triggerValid = maybe
-triggerCount, triggerLength = what is drawn (the capture, or the fake trigger in Auto). Not used by X-Y.
+triggerCount = what is drawn (the capture, or the fake trigger in Auto). Not used by X-Y.
 
 
 Changing trigger mode or source: triggerValid, prev_triggerValid, recording = false, holdoffTime_s = 0.0f.
@@ -213,11 +209,17 @@ writeCount, triggerCount, lastTriggerCount
     uint32: wraps after about 25 hours at 48khz. Harmless, as long as counts are only compared by
     subtracting them (cast to int32), never with < or >.
 
-triggerLength, lastTriggerLength
-    How many samples each capture has. The display draws a capture only that far, so it never runs on
-    into the samples written after it (when time/div was turned up after the capture).
-    While recording, the new capture is still growing: then samplesSinceTrigger is used instead, and
-    triggerLength is set when recording stops (before recording goes false).
+How far a capture is drawn
+    At most one screen at the current time/div. With time/div unchanged, that is exactly the capture.
+    When time/div went up after the capture (turned up, or Auto time between sweeps), the samples that
+    followed the capture fill the rest of the screen:
+    - the capture on screen while not recording: as far as they are written (up to writeCount),
+    - the previous capture right of the scanline: only up to the new trigger (triggerCount), as what
+      comes after it is the new sweep, already drawn left of the scanline. Past it, the same samples
+      would show twice.
+    While recording, the new capture is drawn as far as samplesSinceTrigger.
+    (There used to be triggerLength / lastTriggerLength, which stopped a capture at its own end. That
+    left an empty band at the right after Auto time turned time/div up.)
 
 bufferFilled
     The ring has wrapped at least once, so every position holds real samples.
