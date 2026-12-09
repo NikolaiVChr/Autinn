@@ -272,7 +272,7 @@ struct Scope : Module {
 	int dspFrame = 1001; // 1000 of these and we do lights and controls.
 	std::atomic<float> autoTimeFrequency_hz = {0.0f};
 	float blinkPhase = 0.0f;
-	float autoTimeKnob = AUTO_TIME_KNOB_OFF;// what getTimeDiv() uses. Follows autoTimeTarget, but not while recording, see process()
+	float autoTimeKnob = AUTO_TIME_KNOB_OFF;// what getTimeDiv() uses. Follows autoTimeTarget when a sweep starts, see process()
 	float autoTimeTarget = AUTO_TIME_KNOB_OFF;// what autoTime() last calculated from the measured frequency
 	float trigFoundTimer = 0.0f; // Remaining time for trigger light and stats TRIGGER to be shown.
 	bool trigSourceConnected = false; // the trigger source has a cable (set by triggerDetect, used by updateLights)
@@ -729,10 +729,12 @@ struct Scope : Module {
 
 		const bool edgeFound = triggerDetect(args, in, inConnected);
 
-		// Auto time: take the newest time/div only between sweeps. A change during a sweep rescaled what was
-		// already drawn and moved where the sweep ends, 2-3 times per sweep while the measurement settled.
-		// Turning auto time off takes effect at once.
-		if (!recording.load(std::memory_order_relaxed) || autoTimeTarget > AUTO_TIME_KNOB_OFF - 1.0f) {
+		// Auto time: a new time/div is taken when a sweep starts (see triggerResponse()). Taken during a sweep, it
+		// rescaled what was already drawn and moved where the sweep ends, 2-3 times per sweep while the
+		// measurement settled. Taken when a sweep ended, it rescaled the finished capture on screen, which then
+		// stayed like that through the holdoff. So a capture is only ever shown at the time/div it was drawn with.
+		// At once when no capture is on screen (rolling, or nothing captured yet), and when auto time is turned off.
+		if (!triggerValid.load(std::memory_order_relaxed) || autoTimeTarget > AUTO_TIME_KNOB_OFF - 1.0f) {
 			autoTimeKnob = autoTimeTarget;
 		}
 
@@ -928,7 +930,10 @@ struct Scope : Module {
 			// start). So, as hardware scopes do, accept a trigger only once that many samples have come in
 			// since the capture ended. With the trigger at the left edge (pre is 0) that is at once.
 			// Latched, so it can't flip back when the counts wrap (after 25 hours at 48 kHz).
-			if (!preTriggerFilled && uint32_t(writeCount.load(std::memory_order_relaxed) - captureEndCount) >= uint32_t(pre)) {
+			// It is for the next sweep, at the time/div that sweep will have: auto time may change it as the sweep
+			// starts (see process()).
+			const int preNext = preTriggerSamples(screenSamples(timeDivFor(autoTimeTarget)));
+			if (!preTriggerFilled && uint32_t(writeCount.load(std::memory_order_relaxed) - captureEndCount) >= uint32_t(preNext)) {
 				preTriggerFilled = true;
 			}
 			if (!holdoff_active) {
@@ -958,6 +963,9 @@ struct Scope : Module {
 						// Norm/Single with nothing captured yet (start, or mode/source just changed).
 						prev_triggerValid.store(false);
 					}
+					// The new sweep takes the newest auto time time/div (see process()). From the next sample on,
+					// samplesToRecord is worked out with it.
+					autoTimeKnob = autoTimeTarget;
 					// The new trigger is the sample written in this process() call, at writeIndex / writeCount.
 					// The shift before the count: the display reads the counts first and the shifts after, so it
 					// can't get a new count with an old shift. (The other way round it can, for one frame, if a
@@ -1109,12 +1117,17 @@ struct Scope : Module {
 	}
 
 	float getTimeDiv() {
+		return timeDivFor(autoTimeKnob);
+	}
+
+	/// The time/div for this auto time value (see autoTimeKnob), or the knob's when it is AUTO_TIME_KNOB_OFF.
+	float timeDivFor(const float autoKnob) {
 		float timePerDiv;
-		if (autoTimeKnob > AUTO_TIME_KNOB_OFF - 1.0f) {
+		if (autoKnob > AUTO_TIME_KNOB_OFF - 1.0f) {
 			// auto time have not set a time/div, so we read knob
 			timePerDiv = std::pow(10.f, params[TIME_PARAM].getValue());
 		} else {
-			timePerDiv = std::pow(10.f, autoTimeKnob);
+			timePerDiv = std::pow(10.f, autoKnob);
 		}
 		// Applies to knob and auto time alike. TimeDivQuantity shows the knob capped too.
 		return std::min(timePerDiv, maxTimeDiv());

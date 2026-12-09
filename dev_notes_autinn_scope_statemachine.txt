@@ -211,7 +211,7 @@ writeCount, triggerCount, lastTriggerCount
 
 How far a capture is drawn
     At most one screen at the current time/div. With time/div unchanged, that is exactly the capture.
-    When time/div went up after the capture (turned up, or Auto time between sweeps), the samples that
+    When time/div went up after the capture (turned up, or by Auto time when the next sweep starts), the samples that
     followed the capture fill the rest of the screen:
     - the capture on screen while not recording: as far as they are written (up to writeCount),
     - the previous capture right of the scanline: only up to the new trigger (triggerCount), as what
@@ -261,6 +261,13 @@ Display snapshot
     Each frame the UI thread reads writeCount, triggerCount, lastTriggerCount and bufferFilled once, and
     derives the indices from the counts, so the whole frame agrees on where everything is.
     Then it reads triggerShift and lastTriggerShift.
+
+Auto time and the time/div: autoTimeTarget, autoTimeKnob
+    autoTime() works out autoTimeTarget every 1000 samples. getTimeDiv() uses autoTimeKnob, which takes the
+    target only when a sweep starts (in triggerResponse(), at the trigger), or at once when no capture is on
+    screen (triggerValid false: rolling, or nothing captured yet) or when Auto time is turned off. So a
+    sweep never changes time/div while it is drawn, and the finished capture keeps its time/div through
+    holdoff. Arming for pre-trigger uses the time/div the next sweep will have (timeDivFor(autoTimeTarget)).
 
 Trigger position (pre-trigger): triggerPosition, preTriggerSamples(), screenSamples()
     Left, 2 div or 50%: that much of the screen shows the samples before the trigger. Not in X-Y.
