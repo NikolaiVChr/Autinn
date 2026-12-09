@@ -61,6 +61,8 @@ static constexpr float TIME_KNOB_MIN = -5.0f; //   from  10µs
 static constexpr float TIME_KNOB_MAX = 0.0f; //      to   1s
 static constexpr float HOLDOFF_KNOB_MIN = -4.0f;// from 100µs
 static constexpr float HOLDOFF_KNOB_MAX = 1.0f; //   to  10s
+// Holdoff at or below this many seconds is no holdoff: the lowest knob setting (100 µs) and the bit just above it.
+static constexpr float HOLDOFF_ZERO_S = 0.00011f;
 static constexpr float TRIG_FOUND_TIMER = 0.1f;
 
 // display
@@ -140,6 +142,15 @@ static float getScale(int knob) {
 struct TimeDivQuantity : ParamQuantity {
 	float getDisplayValue() override;
 	std::string getDescription() override;
+};
+
+// Holdoff knob. At its lowest setting there is no holdoff at all (see HOLDOFF_ZERO_S),
+// so the tooltip shows 0 there instead of 0.0001 s.
+struct HoldoffQuantity : ParamQuantity {
+	std::string getDisplayValueString() override {
+		if (getDisplayValue() <= HOLDOFF_ZERO_S) return "Off";
+		return ParamQuantity::getDisplayValueString();
+	}
 };
 
 struct Scope : Module {
@@ -317,7 +328,7 @@ struct Scope : Module {
 
 		// Time
 		configParam<TimeDivQuantity>(TIME_PARAM, TIME_KNOB_MIN, TIME_KNOB_MAX, -3.0f, "Time / Div", " s", 10.0f);
-		configParam(HOLDOFF_PARAM, HOLDOFF_KNOB_MIN, HOLDOFF_KNOB_MAX, -3.0f, "Trigger holdoff", " s", 10.0f);
+		configParam<HoldoffQuantity>(HOLDOFF_PARAM, HOLDOFF_KNOB_MIN, HOLDOFF_KNOB_MAX, -3.0f, "Trigger holdoff", " s", 10.0f);
 
 		// Trigger
 		configParam(TRIG_LEVEL_PARAM, -10.0f, 10.0f, 0.0f, "Trigger threshold", " V");
@@ -842,7 +853,7 @@ struct Scope : Module {
 
 				// Set holdoff
 				float hKnob = holdoffKnob.load(std::memory_order_relaxed);
-				holdoffTime_s.store(hKnob > 0.00011f?hKnob:0.0f, std::memory_order_relaxed);
+				holdoffTime_s.store(hKnob > HOLDOFF_ZERO_S?hKnob:0.0f, std::memory_order_relaxed);
 
 				if (trigMode == TRIG_MODE_SOLO || freezePending) {
 					frozen = true;
