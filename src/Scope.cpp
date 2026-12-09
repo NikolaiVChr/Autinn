@@ -87,6 +87,7 @@ static constexpr float STROKE_XY = 1.0f;
 static constexpr float STROKE_TRIGGER = 0.8f;
 static constexpr float STROKE_TRIGGER_ALPHA = 0.75f;
 static constexpr float FONTSIZE_STATS = 12.0f;
+static constexpr float STATS_BOX_HEIGHT = 16.0f;// height of one line of stats
 static constexpr float FONTSIZE_TRIGGER = 12.0f;
 static constexpr NVGlineCap LINEJOIN_WAVE_ZOOM_OUT = NVG_BEVEL;// NVG_ROUND, NVG_BEVEL, NVG_MITER
 static constexpr NVGlineCap LINECAP_WAVE_ZOOM_OUT = NVG_BUTT;// NVG_BUTT, NVG_SQUARE, NVG_ROUND
@@ -153,9 +154,17 @@ struct TimeDivQuantity : ParamQuantity {
 // Holdoff knob. At its lowest setting there is no holdoff at all (see HOLDOFF_ZERO_S),
 // so the tooltip shows Off there instead of 0.0001 s.
 struct HoldoffQuantity : ParamQuantity {
+	bool isOff() {
+		return getDisplayValue() <= HOLDOFF_ZERO_S;
+	}
 	std::string getDisplayValueString() override {
-		if (getDisplayValue() <= HOLDOFF_ZERO_S) return "Off";
+		if (isOff()) return "Off";
 		return ParamQuantity::getDisplayValueString();
+	}
+	// Rack puts the unit after the value (Quantity::getString()), so without this it read "Off s".
+	std::string getUnit() override {
+		if (isOff()) return "";
+		return ParamQuantity::getUnit();
 	}
 };
 
@@ -2471,10 +2480,12 @@ struct ScopeDisplay : OpaqueWidget {
 						for (int c = 0; c < 4; c++) {
 							drawWaveforms(args, c);
 						}
-						drawTriggerPosition(args);
 					}
-					drawStats(args);
-					drawTrigger(args);
+					const int statsBoxes = drawStats(args);
+					// After the stats and below those at the top, or their boxes would cover it.
+					// (Not drawn in X-Y: there is no pre-trigger there.)
+					drawTriggerPosition(args, statsTopHeight(statsBoxes));
+					drawTriggerLine(args);
 				}
 				nvgRestore(args.vg);
 			} else {
@@ -2501,14 +2512,15 @@ struct ScopeDisplay : OpaqueWidget {
 		*/
 	}
 
-	void drawStats(const DrawArgs& args) const {
+	/// Returns how many stats boxes it drew (see getTextY() for where each goes).
+	int drawStats(const DrawArgs& args) const {
 
-		if (!module || module->showStats == STATS_OFF) return;
+		if (!module || module->showStats == STATS_OFF) return 0;
 
 		setupFont(args, FONTSIZE_STATS);
 
 		const int chTrig = module->trigSource;
-		if (chTrig >= 4 && module->showStats == STATS_ONE) return; // no stats for ext trigger
+		if (chTrig >= 4 && module->showStats == STATS_ONE) return 0; // no stats for ext trigger
 
 		int done = 0;
 
@@ -2589,7 +2601,7 @@ struct ScopeDisplay : OpaqueWidget {
 			float rms = (count > 0) ? (float)std::sqrt(sumSq / count) : 0.0f;
 
 			// Text box
-			float textBoxHeight = 16.0f;
+			float textBoxHeight = STATS_BOX_HEIGHT;
 			float margin = 10.0f;
 			float textY = getTextY(done, textBoxHeight, 0.0f);
 			nvgBeginPath(args.vg);
@@ -2637,6 +2649,15 @@ struct ScopeDisplay : OpaqueWidget {
 
 			done++;
 		}
+		return done;
+	}
+
+	/// How far down from the top edge the stats boxes reach, when drawStats() drew this many.
+	/// They alternate top and bottom (getTextY()): the 1st and 3rd are at the top.
+	static float statsTopHeight(const int boxes) {
+		if (boxes >= 3) return STATS_BOX_HEIGHT * 2.0f;
+		if (boxes >= 1) return STATS_BOX_HEIGHT;
+		return 0.0f;
 	}
 
 	float getTextY(const int done, const float textBoxHeight, const float margin) const {
@@ -2652,7 +2673,8 @@ struct ScopeDisplay : OpaqueWidget {
 
 	/// A small marker on the top edge where the trigger is, when it is not at the left edge (see TRIG_POS_LEFT),
 	/// so the part before it is not taken for the start of the sweep. Only while a capture is on screen.
-	void drawTriggerPosition(const DrawArgs& args) const {
+	/// top: where to put it, below any stats boxes at the top (see statsTopHeight()).
+	void drawTriggerPosition(const DrawArgs& args, const float top) const {
 		if (!module->triggerValid.load()) return;// rolling, a fake trigger (Scope::lastTriggerFake), or nothing captured yet
 		const float timePerDiv_s = module->getTimeDiv();
 		const int pre = module->preTriggerSamples(module->screenSamples(timePerDiv_s));
@@ -2665,15 +2687,15 @@ struct ScopeDisplay : OpaqueWidget {
 		NVGcolor color = getColor(module->trigSource);
 		color.a *= STROKE_TRIGGER_ALPHA;
 		nvgBeginPath(args.vg);
-		nvgMoveTo(args.vg, x - 4.0f, 0.0f);
-		nvgLineTo(args.vg, x + 4.0f, 0.0f);
-		nvgLineTo(args.vg, x, 6.0f);
+		nvgMoveTo(args.vg, x - 4.0f, top);
+		nvgLineTo(args.vg, x + 4.0f, top);
+		nvgLineTo(args.vg, x, top + 6.0f);
 		nvgClosePath(args.vg);
 		nvgFillColor(args.vg, color);
 		nvgFill(args.vg);
 	}
 
-	void drawTrigger(const DrawArgs& args) {
+	void drawTriggerLine(const DrawArgs& args) {
 		if (!module) return;
 
 		const float currentLevel = module->thresholdKnob;
