@@ -1,3 +1,5 @@
+Click on a module above to see the individual manual for that module.
+
 ## Polyphony
 All Autinn modules are either dual or polyphony, except for:
 * Bass
