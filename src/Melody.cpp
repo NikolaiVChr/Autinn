@@ -289,11 +289,9 @@ struct Melody : Module {
 
 		json_t *voicesJ = json_array();
 
-		int active_voices = inputs[CLOCK_INPUT].getChannels();
-		if (active_voices < 1) active_voices = 1;
-		if (active_voices > 16) active_voices = 16;
-
-		for (int c = 0; c < active_voices; c++) {
+		// All 16 voices, not only as many as the clock has now: saving while the clock cable is unplugged
+		// (or has fewer channels for a moment) would else lose the phrases of the other voices.
+		for (int c = 0; c < 16; c++) {
 			json_t *voiceRoot = json_object();
 
 			//json_object_set_new(voiceRoot, JSON_IDX_PHRASE, json_integer(phrase_index[c]));
@@ -370,7 +368,7 @@ struct Melody : Module {
                 if (curr) resting[c] = json_integer_value(curr);
 				*/
                 curr = json_object_get(voiceRoot, JSON_REST_AMOUNT);
-                if (curr) rest_amount[c] = json_integer_value(curr);
+                if (curr) rest_amount[c] = clamp((int) json_integer_value(curr), 0, REST_MAX);// below 0 the rest would never end
 
                 curr = json_object_get(voiceRoot, JSON_GAP);
                 if (curr) gap[c] = json_real_value(curr);
@@ -408,8 +406,10 @@ struct Melody : Module {
 
 				if (phraseDurations[c].size() != phrase[c].size() || phraseAccents[c].size() != phrase[c].size()
 					|| phraseGlides[c].size() != phrase[c].size() || phrase[c].size() < PHRASE_LENGTH_MIN) {
-					// Illegal Json, we generate new phrase instead
+					// Illegal Json, we generate new phrase instead. generateMelody() only makes the next phrase,
+					// so also switch to it: process() would else read past the end of the broken one.
 					this->generateMelody(c);
+					switch_to_next_phrase(c);
 				} else {
 					resting[c] = 0;
 					nextPhrase[c].clear();// else it will switch to constructor generated one, right after loading json.
@@ -474,13 +474,14 @@ struct Melody : Module {
 
 			json_t *ext2 = json_object_get(root, JSON_REST_AMOUNT);
 			if (ext2) {
-				rest_amount[0] = json_integer_value(ext2);
+				rest_amount[0] = clamp((int) json_integer_value(ext2), 0, REST_MAX);// below 0 the rest would never end
 			}
 
 			if (phraseDurations[0].size() != phrase[0].size() || phraseAccents[0].size() != phrase[0].size()
 				|| phraseGlides[0].size() != phrase[0].size() || phrase[0].size() < PHRASE_LENGTH_MIN) {
-				// Illegal Json, we generate new phrase instead
+				// Illegal Json, we generate new phrase instead, and switch to it (see the voices branch above).
 				this->generateMelody(0);
+				switch_to_next_phrase(0);
 			} else {
 				nextPhrase[0].resize(0);// else it will switch to constructor generated one, right after loading json.
 				nextPhraseDurations[0].resize(0);
