@@ -4,7 +4,7 @@ All Autinn modules are either dual or polyphony, except for:
 * Mera
 * Flopper
 * Sjip
-* Scope
+* Aliasmeter
 
 ## Download
 
@@ -24,7 +24,7 @@ Post on the [Autinn issue tracker](https://github.com/NikolaiVChr/Autinn/issues)
 
 Unless stated otherwise:
 * When turned fully anti-clockwise they are closed.
-* When turned fully counter-clockwise it takes 5V to span the entire range.
+* When turned fully clockwise it takes 5V to span the entire range.
 
 Example 1:
 Input to CV is 0-10V, and I want that to span the entire modulation range.

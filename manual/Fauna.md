@@ -5,8 +5,8 @@ It attenuate 24dB/octave.
 It tries to recreate the classic warm sound of the original analog transistor-ladder filter.
 
 **Fauna vs. Flora**
-* Fauna uses ZDF and has more accurate cutoff frequency. Flora's cutoff might diverge a small bit from the knob setting.
-* Fauna use x2 oversampling, Flora use x2 to x8 depending on Rack framerate. At low/mid sample-rates, Flora uses more CPU.
+* Fauna uses ZDF. Flora with Cutoff tuning v2 is as accurate, with v1 (older patches) its cutoff might diverge a small bit from the knob setting.
+* Fauna use x2 oversampling, Flora use x1 to x8 depending on Rack sample-rate. At low/mid sample-rates, Flora uses more CPU.
 * Flora; the resonance peak remains strong and screaming even when the drive is pushed hard.
 * Fauna; applying heavy drive will squash the resonance peak, preventing clean self-oscillation while distorted.
 * Flora cutoff max is 18K Hz, while Fauna is 20K Hz.
@@ -25,7 +25,15 @@ When input is unplugged, go silent or drive is turned fully counter-clockwise at
 
 The self resonance is a sine wave, not programmed that way, but just appears as a consequence of how the way the filter replicates the analog circuit.
 
+**STEREO AND POLYPHONY**
+
+Left and right are filtered independently. Both are polyphonic.
+
+**CONTEXT MENU**
+
+* Auto level: see below.
+* Polyphony: Whether the number of voices follows the audio inputs only, or also the CV inputs.
+
 **AUTO-LEVEL**
 
-Right-clicking on the module and bringing up the context menu will bring up option to toggle auto-level.
 Auto-level will apply gain to output in inverse proportion to the drive. So if you have input gain around +/- 5V for example, and then turn up drive alot, then you wont end up with some ridiculous output voltage like +/- 20V.

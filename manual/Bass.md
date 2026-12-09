@@ -24,15 +24,9 @@ If the GATE input is set to gate the note output will end when the GATE is off. 
 
 ### Context menu
 
-Some settings have versions. A patch saved before a setting existed loads as v1, so it keeps the sound it was made with. New modules, and modules reset with Initialize, use v2. You can switch an old patch to v2 at any time.
+Some settings have versions. Older patches use v1, so they keep their sound. New modules use v2.
 
-* **Oversample x2 / x4:** How much the filter is oversampled. x2 is the default. x4 has less aliasing at high cutoffs, but uses more CPU.
-* **ENVMOD:**
-  * v1: The env mod knob sets the sweep range in Hz. Same sweep in Hz at every cutoff, so it is relatively wider at low cutoffs.
-  * v2: The env mod knob sets the sweep range in octaves, so the sweep sounds alike at every cutoff.
-* **Late accent:** In VCV Rack every cable delays the signal by one sample, so an accent that passes through one more module than the gate (a random or probability gate for example) arrives after the note has started.
-  * v1: An accent 1 sample late still counts, and gives the strongest sweep, as if several accents came in a row. Later than that, no accent.
-  * v2: An accent that arrives during the attack (the first few milliseconds of the note) counts, and sounds the same as if it had arrived on time.
-* **Cutoff tuning:**
-  * v1: Low cutoff settings sound brighter with x4 oversampling and at higher engine sample rates, more so the lower the cutoff.
-  * v2: The filter sounds the same at every sample rate and oversampling setting. Compared to v1 at 48 kHz, low cutoff settings sound a bit darker. Turn the cutoff up a little to get closer to the old sound.
+* Oversample x2 / x4: x4 has less aliasing at high cutoffs, but uses more CPU.
+* ENVMOD: v1 sweeps in Hz, v2 in octaves.
+* Late accent: v2 also accepts an accent that arrives a little after the note started.
+* Cutoff tuning: v2 sounds the same at every sample rate and oversampling. Low cutoffs sound a bit darker than in v1.

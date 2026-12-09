@@ -14,7 +14,9 @@ These knobs go linear from -70dB to +7.5dB, where 5V is 0dB. Except limiter, its
 **Limiter:** Above this peak detection, signal level will be reduced down to this threshold. If compression is turned up, the level gets reduced even lower provided the compressor threshold is lower than the limiter.
 
 ## Second knob row
-**Average:** RMS average time. The time used for RMS detection of input level. The output signal is also delayed by this amount of time. From 1ms to 350ms linear.
+**Average:** RMS average time. The time used for RMS detection of input level. From 1ms to 350ms linear.
+
+The output signal is delayed by 4ms, to let the limiter look ahead.
 
 **Attack:** Used for smoothing a rise in the gain applied by Expander, Unity and Compressor. From 1ms to 2.6s logarithmic.
 

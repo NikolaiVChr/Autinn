@@ -25,7 +25,7 @@ Note that negative frequency from modulation is possible and will result in slav
 * Cross modulation CV is divided by 5 and then added to knob setting.
 * Gain CV is 10V to reach 0 dB if knob is turned fully counter-clockwise.
 * Ext. sync CV will sync master oscillator.
-* The shape CV inputs is: 0V=sine, 1V=Triangle, 2V=Saw, 3V=Square, 3-5V PWM Square
+* The shape CV inputs are added to the shape knob, 1V per shape: 0=sine, 1=Triangle, 2=Saw, 3=Square, 3-5 PWM Square. Negative values give the same shapes inverted.
 
 **CPU usage**
 * This is not a cheap module to run, especially in polyphonic mode.
