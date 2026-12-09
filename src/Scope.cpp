@@ -244,7 +244,8 @@ struct Scope : Module {
 	int dspFrame = 1001; // 1000 of these and we do lights and controls.
 	std::atomic<float> autoTimeFrequency_hz = {0.0f};
 	float blinkPhase = 0.0f;
-	float autoTimeKnob = AUTO_TIME_KNOB_OFF;
+	float autoTimeKnob = AUTO_TIME_KNOB_OFF;// what getTimeDiv() uses. Follows autoTimeTarget, but not while recording, see process()
+	float autoTimeTarget = AUTO_TIME_KNOB_OFF;// what autoTime() last calculated from the measured frequency
 	float trigFoundTimer = 0.0f; // Remaining time for trigger light and stats TRIGGER to be shown.
 	bool trigSourceConnected = false; // the trigger source has a cable (set by triggerDetect, used by updateLights)
 	float startupTimer = 0.1f;   // Swallow false triggers when Rack first starts
@@ -254,8 +255,15 @@ struct Scope : Module {
 	// for detecting freq:
 	float prevTrigSignal = 0.0f;
 	float prevFraction = 0.0f;
-	double periodHistory[16] = {};
-	int periodHistoryIndex = 0;
+	static constexpr int PERIOD_HISTORY_SIZE = 16;
+	double periodHistory[PERIOD_HISTORY_SIZE] = {};// the newest measured periods, a ring
+	int periodHistoryIndex = 0;   // where the next period goes
+	int periodHistoryCount = 0;   // how many are stored, up to PERIOD_HISTORY_SIZE
+	bool periodHistoryChanged = false;// new periods since updateFrequency() last ran
+	// false until an edge has been seen after a gap in the measurement (start, freeze, or changing source,
+	// mode or edge): the time before that edge reaches back to an edge from before the gap, so it is not a
+	// period of the signal.
+	bool periodStartValid = false;
 
 	std::atomic<int> polyCount[4]{};// Number of poly channels
     std::atomic<int> polyTrig[4]{};// Which poly channel is the trigger?
@@ -411,6 +419,7 @@ struct Scope : Module {
 		autoTimeFrequency_hz = 0.0f;
 		blinkPhase = 0.0f;
 		autoTimeKnob = AUTO_TIME_KNOB_OFF;
+		autoTimeTarget = AUTO_TIME_KNOB_OFF;
 		trigFoundTimer = 0.0f;
 
 		startupTimer = 0.1f;
@@ -430,6 +439,7 @@ struct Scope : Module {
 		prevTrigSignal = 0.0f;
 		prevFraction = 0.0f;
 		clearFreqHistory();
+		periodStartValid = false;
 
 		Module::onReset(e);
 	}
@@ -652,6 +662,13 @@ struct Scope : Module {
 
 		const bool edgeFound = triggerDetect(args, in, inConnected);
 
+		// Auto time: take the newest time/div only between sweeps. A change during a sweep rescaled what was
+		// already drawn and moved where the sweep ends, 2-3 times per sweep while the measurement settled.
+		// Turning auto time off takes effect at once.
+		if (!recording.load(std::memory_order_relaxed) || autoTimeTarget > AUTO_TIME_KNOB_OFF - 1.0f) {
+			autoTimeKnob = autoTimeTarget;
+		}
+
 		if (!frozen) {
 			triggerResponse(args, edgeFound);
 		}
@@ -681,6 +698,7 @@ struct Scope : Module {
 			readPolyphony();
 			updateLights();
 			readControls();
+			updateFrequency();
 			autoTime();
 		}
 
@@ -755,41 +773,28 @@ struct Scope : Module {
 			edgeFound = false;
 		}
 
+		if (frozen) {
+			// period_s does not count while frozen, so the first period after unfreezing would leave out
+			// the frozen time: start measuring at the next edge instead.
+			periodStartValid = false;
+		}
+
 		if (edgeFound) {
 			if (!frozen) {
+				// calculate trigger fractional index. Also in holdoff: every edge restarts period_s, so the
+				// next period is measured from this edge, and must use this edge's fraction.
+				float fraction = 0.0f;
+				const float vDiff = signal - prevTrigSignal;
+				if (std::abs(vDiff) > 0.0001f) {
+					fraction = ((threshold + hysteresis) - prevTrigSignal) / vDiff;
+					fraction = clamp(fraction, 0.0f, 1.0f);
+				}
+				const double exactPeriod_s = period_s - (1.0 - fraction) * args.sampleTime + (1.0 - prevFraction) * args.sampleTime;
+				prevFraction = fraction;
 				if (!holdoff_active) {
-					// calculate trigger fractional index:
-					float fraction = 0.0f;
-					const float vDiff = signal - prevTrigSignal;
-					if (std::abs(vDiff) > 0.0001f) {
-						fraction = ((threshold + hysteresis) - prevTrigSignal) / vDiff;
-						fraction = clamp(fraction, 0.0f, 1.0f);
-					}
-					const double exactPeriod_s = period_s - (1.0 - fraction) * args.sampleTime + (1.0 - prevFraction) * args.sampleTime;
-					prevFraction = fraction;
-					const bool periodValid = exactPeriod_s < AUTO_TIME_PERIOD_MAX && exactPeriod_s > AUTO_TIME_PERIOD_MIN;
+					const bool periodValid = periodStartValid && exactPeriod_s < AUTO_TIME_PERIOD_MAX && exactPeriod_s > AUTO_TIME_PERIOD_MIN;
 					if (periodValid) {
-						// Rolling average buffer
-						periodHistory[periodHistoryIndex] = exactPeriod_s;
-						periodHistoryIndex = (periodHistoryIndex + 1) % 16;
-
-						int historyDepth = 16;
-						if (exactPeriod_s > 0.2) historyDepth = 1;       // Slower than 5 Hz: Instant readout
-						else if (exactPeriod_s > 0.05) historyDepth = 4; // Slower than 20 Hz: Fast average
-
-						double sumPeriod = 0.0;
-						int validCounts = 0;
-						for (int i = 0; i < historyDepth; i++) {
-							int idx = (periodHistoryIndex - 1 - i + 16) % 16;
-							if (periodHistory[idx] > 0.0) {
-								sumPeriod += periodHistory[idx];
-								validCounts++;
-							}
-						}
-
-						if (validCounts > 0) {
-							autoTimeFrequency_hz = float(validCounts / sumPeriod);
-						}
+						addPeriod(exactPeriod_s);
 					} else {
 						//autoTimeFrequency_hz = 0.0f;
 					}
@@ -803,6 +808,7 @@ struct Scope : Module {
 					trigFoundTimer = TRIG_FOUND_TIMER;
 				}
 				period_s = 0.0;
+				periodStartValid = true;// the next period starts at this edge
 			}
 			trigOutPulse.trigger();
 		}
@@ -901,7 +907,9 @@ struct Scope : Module {
 
 				if (autoTrigTimer_s > timeout) {
 
-					clearFreqHistory();
+					// The frequency history is kept: a signal slower than the screen times out between its
+					// edges, and clearing here made it never get measured. A pause in the signal can't
+					// spoil the readout either, see updateFrequency().
 
 					if (trigMode == TRIG_MODE_AUTO || trigMode == TRIG_MODE_XY) {
 						// Force rolling trigger
@@ -930,8 +938,68 @@ struct Scope : Module {
 	}
 
 	void clearFreqHistory() {
-		for (int i = 0; i < 16; i++) periodHistory[i] = 0.0;
+		for (int i = 0; i < PERIOD_HISTORY_SIZE; i++) periodHistory[i] = 0.0;
 		periodHistoryIndex = 0;
+		periodHistoryCount = 0;
+		periodHistoryChanged = false;
+	}
+
+	/// A measured period between two edges: store it. The frequency readout is worked out from the stored
+	/// periods in updateFrequency(), every 1000 samples, as that sorts.
+	void addPeriod(const double p) {
+		periodHistory[periodHistoryIndex] = p;
+		periodHistoryIndex = (periodHistoryIndex + 1) % PERIOD_HISTORY_SIZE;
+		if (periodHistoryCount < PERIOD_HISTORY_SIZE) periodHistoryCount++;
+		periodHistoryChanged = true;
+	}
+
+	/// How many of the newest periods the frequency readout looks at, for a signal of this period.
+	/// Fewer for slow signals, so the readout still follows them within a few periods.
+	static int historyDepthFor(double period_s) {
+		if (period_s > 0.2) return 3;   // Slower than 5 Hz: the newest three
+		if (period_s > 0.05) return 4;  // Slower than 20 Hz: fast average
+		return PERIOD_HISTORY_SIZE;
+	}
+
+	/// Median of the newest n stored periods (n <= periodHistoryCount). With an even n, the mean of the middle two.
+	double medianOfNewest(const int n) const {
+		double sorted[PERIOD_HISTORY_SIZE];
+		for (int i = 0; i < n; i++) {
+			// insertion sort, n is at most 16
+			const double p = periodHistory[(periodHistoryIndex - 1 - i + PERIOD_HISTORY_SIZE) % PERIOD_HISTORY_SIZE];
+			int j = i;
+			while (j > 0 && sorted[j - 1] > p) {
+				sorted[j] = sorted[j - 1];
+				j--;
+			}
+			sorted[j] = p;
+		}
+		return (n % 2) ? sorted[n / 2] : 0.5 * (sorted[n / 2 - 1] + sorted[n / 2]);
+	}
+
+	/// Works out autoTimeFrequency_hz from the stored periods, if new ones came in.
+	/// It averages the periods close to their median, not all of them: a single odd period (a missed or extra
+	/// edge, or the time across a pause in the signal) then has no effect at all, and when the frequency
+	/// changes, the readout switches in one step once most periods are new, instead of walking there.
+	/// A signal whose periods vary a lot (a rhythm) reads as its median period, which stays put.
+	void updateFrequency() {
+		if (!periodHistoryChanged || periodHistoryCount == 0) return;
+		periodHistoryChanged = false;
+		// Which depth to use: decided by the median of the newest three, so one odd period can't decide it.
+		const int depth = std::min(historyDepthFor(medianOfNewest(std::min(3, periodHistoryCount))), periodHistoryCount);
+		const double median = medianOfNewest(depth);
+		double sumPeriod = 0.0;
+		int validCounts = 0;
+		for (int i = 0; i < depth; i++) {
+			const double p = periodHistory[(periodHistoryIndex - 1 - i + PERIOD_HISTORY_SIZE) % PERIOD_HISTORY_SIZE];
+			if (std::abs(p / median - 1.0) <= 0.2) {// within 20 % of the median
+				sumPeriod += p;
+				validCounts++;
+			}
+		}
+		// No period near the median: the periods fall in two far apart groups (a rhythm). Use the median.
+		const double period = validCounts > 0 ? sumPeriod / validCounts : median;
+		autoTimeFrequency_hz = float(1.0 / period);
 	}
 
 	void autoTime() {
@@ -945,9 +1013,9 @@ struct Scope : Module {
 
 			// clamp to prevent log(0)
 			if (targetTimePerDiv_s < 1e-5) targetTimePerDiv_s = 1e-5;
-			autoTimeKnob = std::log10((float)targetTimePerDiv_s);
+			autoTimeTarget = std::log10((float)targetTimePerDiv_s);
 		} else {
-			autoTimeKnob = AUTO_TIME_KNOB_OFF;
+			autoTimeTarget = AUTO_TIME_KNOB_OFF;
 		}
 	}
 
@@ -1046,6 +1114,7 @@ struct Scope : Module {
 			holdoffTime_s = 0.0f;// stop holdoff when switching source.
 			recording = false;
 			clearFreqHistory();
+			periodStartValid = false;// the last edge was on the other source
 		}
 		if (trigModeKnob != trigMode) {
 			trigMode = trigModeKnob;
@@ -1055,10 +1124,12 @@ struct Scope : Module {
 			holdoffTime_s = 0.0f;// stop holdoff when switching mode.
 			recording = false;
 			clearFreqHistory();
+			periodStartValid = false;
 		}
 		if ((trigEdgeBtn == 0 && trigEdge == TRIG_EDGE_FALL) || (trigEdgeBtn == 1 && trigEdge == TRIG_EDGE_RISE)) {
 			trigEdge = trigEdgeBtn == 1?TRIG_EDGE_FALL:TRIG_EDGE_RISE;
 			clearFreqHistory();
+			periodStartValid = false;// the last edge was the other polarity, half a period off
 		}
 		if (autoTimeBtnTrig.process(autotimeBtn)) {
 			autoTimeMode = !autoTimeMode;
@@ -1746,7 +1817,7 @@ struct ScopeDisplay : OpaqueWidget {
 		bool startOfScan = sSinceTrig < (samplesPerPixel * 2.0);
 		bool shouldUpdate = !recording || startOfScan;
 
-		// Only update the cached step if the zoom changed by > 1%
+		// Only update the cached step if the zoom changed by > 0.1%
 		// This filters out floating point jitter and keeps the peaks from flickering due to varying decimation.
 		auto changeRatio = 1.0f;
 		if (lastSamplesPerPixel > 0.0) {
