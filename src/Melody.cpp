@@ -156,6 +156,10 @@ struct Melody : Module {
 	/// @brief Pulse generator for the "New Phrase" trigger output.
 	/// Generates a 1ms pulse only when a *newly generated* phrase begins playing.
 	dsp::PulseGenerator newPhrasePulse[16];
+	// Set when switching phrase, so the pulses above are sent when the phrase actually starts: after the
+	// rest between phrases, together with the first note's gate.
+	bool pendingStartPulse[16] = {};
+	bool pendingNewPhrasePulse[16] = {};
 	/// @brief State tracking for the "Generate" button/input to detect rising edges.
 	/// Prevents the generator from triggering continuously while the button is held.
 	//bool generate_prev = false;
@@ -541,12 +545,12 @@ struct Melody : Module {
 
 void Melody::switch_to_next_phrase(int c) {
 	//start = 10.0f;
-	startPulse[c].trigger(); // 1ms pulse
+	pendingStartPulse[c] = true;// sent in process() when the rest is over
 	phrase_index[c] = 0;
 	bool newPhraseStarted = false;
 	if(!nextPhrase[c].empty()) {
 		//newStart = 10.0f;
-		newPhrasePulse[c].trigger(); // 1ms pulse
+		pendingNewPhrasePulse[c] = true;// sent in process() when the rest is over
 		// Switching to next phrase
 		// Safely copy data without triggering reallocation, so we can save json at same time this happens wihtout issues
 		phrase[c].resize(nextPhrase[c].size());
@@ -670,6 +674,14 @@ void Melody::process(const ProcessArgs &args) {
 			}
 		}
 
+		// The phrase starts when its first note does, which is after the rest between phrases. Sending the
+		// pulses already in switch_to_next_phrase() made them arrive Rest clocks early.
+		if (pendingStartPulse[c] && resting[c] == 0) {
+			startPulse[c].trigger(); // 1ms pulse
+			if (pendingNewPhrasePulse[c]) newPhrasePulse[c].trigger(); // 1ms pulse
+			pendingStartPulse[c] = false;
+			pendingNewPhrasePulse[c] = false;
+		}
 		bool startSignal = startPulse[c].process(args.sampleTime);
 		bool startNewSignal = newPhrasePulse[c].process(args.sampleTime);
 
