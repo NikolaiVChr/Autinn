@@ -50,6 +50,12 @@ constexpr int TRIG_MODE_SOLO = 2; // freeze when finding trigger
 constexpr int TRIG_MODE_XY   = 3; // Lissajous
 constexpr bool TRIG_EDGE_RISE = true;
 constexpr bool TRIG_EDGE_FALL = false;
+// Where on the screen the trigger is: how much of the screen shows what came before it (pre-trigger).
+// Not in X-Y, which has no time axis. Saved as these numbers, so never renumber them.
+constexpr int TRIG_POS_LEFT = 0;   // at the left edge: nothing before the trigger (as before this setting existed)
+constexpr int TRIG_POS_2DIV = 1;   // 2 divisions in
+constexpr int TRIG_POS_HALF = 2;   // in the middle
+constexpr int NUM_TRIG_POS = 3;
 constexpr int STATS_OFF = 0;
 constexpr int STATS_ONE = 1;
 constexpr int STATS_ALL = 2;
@@ -145,7 +151,7 @@ struct TimeDivQuantity : ParamQuantity {
 };
 
 // Holdoff knob. At its lowest setting there is no holdoff at all (see HOLDOFF_ZERO_S),
-// so the tooltip shows 0 there instead of 0.0001 s.
+// so the tooltip shows Off there instead of 0.0001 s.
 struct HoldoffQuantity : ParamQuantity {
 	std::string getDisplayValueString() override {
 		if (getDisplayValue() <= HOLDOFF_ZERO_S) return "Off";
@@ -285,7 +291,16 @@ struct Scope : Module {
 	// 0 for a fake trigger (Auto timeout) and the rolled view.
 	std::atomic<float> triggerShift = {0.0f};
 	std::atomic<float> lastTriggerShift = {0.0f};// the same for lastTriggerCount
+	// Auto mode has fake triggers, which are not triggers at all as far as the user is concerned: they only
+	// mark where the rolled view starts (one screen back from the write head), when Auto has rolled after
+	// a timeout. triggerCount is fake while triggerValid is false (it is only used to freeze the rolled
+	// view). lastTriggerCount is fake when this is true: the rolled view became the previous trace when a
+	// real trigger came. A fake trigger has no pre-trigger part and no marker: it is the start of the view.
+	std::atomic<bool> lastTriggerFake = {false};
 	float edgeShift = 0.0f;// audio thread: the same for the last edge triggerDetect() found
+	// Audio thread: pre-trigger bookkeeping, see triggerResponse().
+	uint32_t captureEndCount = 0;     // writeCount when the last capture ended: its first sample after the capture
+	bool preTriggerFilled = false;    // enough samples since then to fill the part of the screen before a trigger
 	static constexpr int PERIOD_HISTORY_SIZE = 16;
 	double periodHistory[PERIOD_HISTORY_SIZE] = {};// the newest measured periods, a ring
 	int periodHistoryIndex = 0;   // where the next period goes
@@ -315,6 +330,7 @@ struct Scope : Module {
 	int showStats = STATS_ONE;
 	std::atomic<int> trigSource = {0}; // 0-3: Channel, 4: Ext
 	std::atomic<int> autoTimePeriods = {3};
+	std::atomic<int> triggerPosition = {TRIG_POS_LEFT};// see TRIG_POS_LEFT. Set from the UI thread, read by process() and the display
 	bool cvMode[4] = {false, false, false, false};
 	std::atomic<bool> acCoupled[4]{};
 	std::vector<int> xySourceX = {0, 2};
@@ -472,12 +488,16 @@ struct Scope : Module {
 		grid = GRID_8X20;
 		showStats = STATS_ONE;
 		autoTimePeriods = 3;
+		triggerPosition = TRIG_POS_LEFT;
+		captureEndCount = writeCount.load();
+		preTriggerFilled = false;
 
 		prevTrigSignal = 0.0f;
 		prevFraction = 0.0f;
 		edgeShift = 0.0f;
 		triggerShift = 0.0f;
 		lastTriggerShift = 0.0f;
+		lastTriggerFake = false;
 		clearFreqHistory();
 		periodStartValid = false;
 
@@ -494,6 +514,7 @@ struct Scope : Module {
 		json_object_set_new(rootJ, "showScanline", json_boolean(showScanline));
 		json_object_set_new(rootJ, "grid", json_integer(grid.load()));
 		json_object_set_new(rootJ, "autoTimePeriods", json_integer(autoTimePeriods));
+		json_object_set_new(rootJ, "triggerPosition", json_integer(triggerPosition.load()));
 
 		json_t* acdcJ = json_array();
 		for (int i = 0; i < 4; i++) {
@@ -585,6 +606,11 @@ struct Scope : Module {
 
 		json_t* pJ = json_object_get(rootJ, "autoTimePeriods");
 		if (pJ) autoTimePeriods = int(json_integer_value(pJ));
+
+		json_t* tpJ = json_object_get(rootJ, "triggerPosition");
+		// absent in old patches: at the left edge, which is all they had. Unknown (newer) values fall back to that too.
+		const int posLoaded = tpJ ? int(json_integer_value(tpJ)) : TRIG_POS_LEFT;
+		triggerPosition = (posLoaded >= 0 && posLoaded < NUM_TRIG_POS) ? posLoaded : TRIG_POS_LEFT;
 
 		json_t* acJ = json_object_get(rootJ, "acCoupled");
 		if (acJ) {
@@ -863,12 +889,13 @@ struct Scope : Module {
 	void triggerResponse(const ProcessArgs& args, bool edgeFound) {
 
 		float timePerDiv = getTimeDiv();
-		// We want to record all horiz divisions after the trigger to fill the screen
 		float totalScreenTime = gridLayout().divsHoriz * timePerDiv;
-		int samplesToRecord = int(totalScreenTime * sampleRate);
-
-		if (samplesToRecord > BUFFER_SIZE) samplesToRecord = BUFFER_SIZE;
-		if (samplesToRecord < 32) samplesToRecord = 32;
+		// One screen of samples. The part before the trigger (pre-trigger, see TRIG_POS_LEFT) is in the buffer
+		// already when the trigger comes, so a sweep records only the rest: from the trigger to the right edge.
+		// But at least 32, as always: on a screen of very few samples, sweeps would come very often.
+		const int screen = screenSamples(timePerDiv);
+		const int pre = preTriggerSamples(screen);
+		const int samplesToRecord = std::max(screen - pre, 32);
 
 		bool holdoff_active = holdoffTime_s > 0.0f;
 
@@ -880,6 +907,9 @@ struct Scope : Module {
 			if (samplesSinceTrigger >= samplesToRecord) {
 				// buffer full
 				recording.store(false);
+				// The next capture's pre-trigger part must start after this capture, see below.
+				captureEndCount = writeCount.load(std::memory_order_relaxed);
+				preTriggerFilled = false;
 
 				// Set holdoff
 				float hKnob = holdoffKnob.load(std::memory_order_relaxed);
@@ -892,24 +922,35 @@ struct Scope : Module {
 			}
 		} else {
 			// scanning for trigger
+			// Pre-trigger: the part of the screen before a trigger shows the samples before it. They must
+			// all be from after the previous capture: that capture is still drawn right of the scanline
+			// during the next sweep, and the two would overlap (the previous one cut short at the new one's
+			// start). So, as hardware scopes do, accept a trigger only once that many samples have come in
+			// since the capture ended. With the trigger at the left edge (pre is 0) that is at once.
+			// Latched, so it can't flip back when the counts wrap (after 25 hours at 48 kHz).
+			if (!preTriggerFilled && uint32_t(writeCount.load(std::memory_order_relaxed) - captureEndCount) >= uint32_t(pre)) {
+				preTriggerFilled = true;
+			}
 			if (!holdoff_active) {
-				if (edgeFound) {
+				if (edgeFound && preTriggerFilled) {
 					// switch to recording
 					// What is on screen now becomes the previous capture: the display keeps drawing it
 					// right of the scanline while the new sweep fills in from the left.
 					if (triggerValid.load(std::memory_order_relaxed)) {
 						// A capture is on screen: it starts at the current trigger.
-						// (each shift is stored before its count, see triggerShift.store() below)
+						// (each shift and fake flag is stored before its count, see triggerShift.store() below)
 						lastTriggerShift.store(triggerShift.load(std::memory_order_relaxed));
+						lastTriggerFake.store(false);
 						lastTriggerIndex.store(triggerIndex.load(std::memory_order_relaxed));
 						lastTriggerCount.store(triggerCount.load(std::memory_order_relaxed));
 						prev_triggerValid.store(true);
 					} else if (trigMode == TRIG_MODE_AUTO) {
 						// Auto was rolling: the screen shows the last screen-length of samples, ending at the
-						// write head. So that view starts samplesToRecord samples back. Using that as a fake
-						// previous trigger keeps the rolled view right of the scanline, instead of going blank.
-						const uint32_t rollStart = writeCount.load(std::memory_order_relaxed) - uint32_t(samplesToRecord);
+						// write head. So that view starts one screen back. Using that as a fake previous trigger
+						// (see lastTriggerFake) keeps the rolled view right of the scanline, instead of going blank.
+						const uint32_t rollStart = writeCount.load(std::memory_order_relaxed) - uint32_t(screen);
 						lastTriggerShift.store(0.0f);// the rolled view is drawn on the sample grid
+						lastTriggerFake.store(true);
 						lastTriggerIndex.store(int(rollStart & BUFFER_MASK));
 						lastTriggerCount.store(rollStart);
 						prev_triggerValid.store(true);
@@ -964,10 +1005,11 @@ struct Scope : Module {
 						lastTriggerIndex.store(triggerIndex.load(std::memory_order_relaxed));
 						lastTriggerCount.store(triggerCount.load(std::memory_order_relaxed));
 						triggerShift.store(0.0f);
-						// Fake trigger at the start of the rolled view (one screen back from the write head).
-						// Index and count must always be set together, so they describe the same sample.
-						triggerIndex.store((writeIndex.load(std::memory_order_relaxed) - samplesToRecord) & BUFFER_MASK);//only used for freezing.
-						triggerCount.store(writeCount.load(std::memory_order_relaxed) - uint32_t(samplesToRecord));
+						// Fake trigger at the start of the rolled view (one screen back from the write head), see
+						// lastTriggerFake. Index and count must always be set together, so they describe the same sample.
+						const uint32_t fakeTrigger = writeCount.load(std::memory_order_relaxed) - uint32_t(screen);
+						triggerIndex.store(int(fakeTrigger & BUFFER_MASK));//only used for freezing.
+						triggerCount.store(fakeTrigger);
 						recording.store(false);
 						triggerValid.store(false);
 						prev_triggerValid.store(false);
@@ -1108,6 +1150,25 @@ struct Scope : Module {
 
 	const GridLayout& gridLayout() const {
 		return gridLayouts[clamp(grid.load(std::memory_order_relaxed), 0, NUM_GRIDS - 1)];
+	}
+
+	/// How many samples one screen holds at this time/div: what a sweep covers.
+	/// Both threads use this, so process() and the display agree on it to the sample.
+	/// (Can be very few: Auto time on a 9 kHz signal makes it 16. The display draws nothing below 2.)
+	int screenSamples(const float timePerDiv) const {
+		const float totalScreenTime = gridLayout().divsHoriz * timePerDiv;
+		return clamp(int(totalScreenTime * sampleRate.load(std::memory_order_relaxed)), 2, BUFFER_SIZE);
+	}
+
+	/// How many of a screen's samples come before the trigger (see TRIG_POS_LEFT). Both threads use this.
+	/// Whole samples: the trigger then sits that many samples into the screen, plus its shift (see triggerShift).
+	int preTriggerSamples(const int screen) const {
+		if (trigMode.load(std::memory_order_relaxed) == TRIG_MODE_XY) return 0;
+		switch (triggerPosition.load(std::memory_order_relaxed)) {
+			case TRIG_POS_2DIV: return int(int64_t(screen) * 2 / int64_t(gridLayout().divsHoriz));
+			case TRIG_POS_HALF: return screen / 2;
+			default: return 0;
+		}
 	}
 
 	void readPolyphony() {
@@ -1856,8 +1917,6 @@ struct ScopeDisplay : OpaqueWidget {
 		const uint32_t countTrigger = module->triggerCount.load();
 		const uint32_t countLastTrig = module->lastTriggerCount.load();
 		const bool filled = module->bufferFilled.load();
-		int idxTrigger = int(countTrigger & BUFFER_MASK);
-		int idxLastTrig = int(countLastTrig & BUFFER_MASK);
 		int sSinceTrig = module->samplesSinceTrigger.load();
 		bool idxValid = module->triggerValid.load();
 		bool idxLastValid = module->prev_triggerValid.load();
@@ -1893,10 +1952,22 @@ struct ScopeDisplay : OpaqueWidget {
 			return -100.0f;
 		}
 
-		// Where the new data starts (left part of the screen): the trigger, or the start of the rolled view.
-		// The old data (right of the scanline) starts at idxLastTrig / countLastTrig.
-		int idxAnchor = idxTrigger;
-		uint32_t countAnchor = countTrigger;
+		// Pre-trigger (see TRIG_POS_LEFT): a capture is drawn from 'pre' samples before its trigger, so the
+		// trigger sits that far into the screen. Both captures use the current time/div, like the rest of the
+		// drawing. While recording, those first pre samples were all there when the sweep started.
+		// Not for a fake trigger (see Scope::lastTriggerFake): that is where the rolled view starts, so it is
+		// drawn from there. The current trigger is fake when it is not valid (frozen rolled view).
+		const int64_t pre = module->preTriggerSamples(module->screenSamples(timePerDiv_s));
+		const int64_t preNew = idxValid ? pre : 0;
+		const int64_t preOld = module->lastTriggerFake.load() ? 0 : pre;
+		// Where the new data starts (left part of the screen): preNew samples before the trigger, or the start
+		// of the rolled view. The old data (right of the scanline) starts preOld samples before the previous trigger.
+		int idxAnchor = int((countTrigger - uint32_t(preNew)) & BUFFER_MASK);
+		uint32_t countAnchor = countTrigger - uint32_t(preNew);
+		const uint32_t countOldAnchor = countLastTrig - uint32_t(preOld);
+		const int idxOldAnchor = int(countOldAnchor & BUFFER_MASK);
+		// How much of the new data there is while recording, counted from its start.
+		const int64_t newRecorded = preNew + int64_t(sSinceTrig);
 		// How many samples each part's first sample is right of where its trigger really was (see
 		// Scope::triggerShift). The trace is drawn that much to the right. 0 when rolling.
 		const double shiftNew = isRolling ? 0.0 : double(module->triggerShift.load());
@@ -1920,15 +1991,16 @@ struct ScopeDisplay : OpaqueWidget {
 		// the scanline too would show the same samples twice.
 		// With time/div unchanged, one screen is exactly the capture (samplesToRecord in triggerResponse()).
 		// The counts are subtracted as uint32 (see Scope::writeCount), so this also works when they wrapped.
+		// Lengths count from each part's start (countAnchor / countOldAnchor), which includes the pre-trigger part.
 		const int64_t screenSamples = int64_t(samplesToDraw);
-		const int64_t lengthNew = recording ? int64_t(sSinceTrig)
+		const int64_t lengthNew = recording ? newRecorded
 		                        : isRolling ? int64_t(rollingLookback)
-		                        : std::min(int64_t(uint32_t(countWrite - countTrigger)), screenSamples);
-		const int64_t lengthOld = std::min(int64_t(uint32_t(countTrigger - countLastTrig)), screenSamples);
+		                        : std::min(int64_t(uint32_t(countWrite - countAnchor)), screenSamples);
+		const int64_t lengthOld = std::min(int64_t(uint32_t(countAnchor - countOldAnchor)), screenSamples);
 
 		if (recording) { //  || holdoffActive is not needed, as all data is new when holdoff is active
-			// we only draw enough pixels to reach writeIndex from trigger
-			double validPixels = (double)sSinceTrig / samplesPerPixel;
+			// we only draw enough pixels to reach writeIndex from the start (the pre-trigger part is there at once)
+			double validPixels = (double)newRecorded / samplesPerPixel;
 			drawLimit_px = (int)validPixels;
 
 			if (drawLimit_px > int(width_px)+1) drawLimit_px = int(width_px)+1;
@@ -1990,8 +2062,8 @@ struct ScopeDisplay : OpaqueWidget {
 
 				// If we drawing past writeIndex, then we draw old data from previous trigger.
 				// else we draw from current trigger.
-				const int startIdx = isNewData ? idxAnchor : idxLastTrig;
-				const uint32_t startCount = isNewData ? countAnchor : countLastTrig;// same sample as startIdx
+				const int startIdx = isNewData ? idxAnchor : idxOldAnchor;
+				const uint32_t startCount = isNewData ? countAnchor : countOldAnchor;// same sample as startIdx
 
 				if (!isNewData && !idxLastValid) {
 					// We are asked to draw history, but we have no history yet.
@@ -2137,7 +2209,7 @@ struct ScopeDisplay : OpaqueWidget {
 				// extreme right: ahead of bufferhead
 				bool isNewData = true;
 				if (recording) {
-					if (sampleOffset >= sSinceTrig) {
+					if (sampleOffset >= newRecorded) {
 						isNewData = false;
 						// the nearest sample of the old data, which has its own shift
 						if (!perSample) sampleOffset = (int)std::round(pos - shiftOld);
@@ -2146,8 +2218,8 @@ struct ScopeDisplay : OpaqueWidget {
 
 				// If we drawing past writeIndex, then we draw old data from previous trigger.
 				// else we draw from current trigger.
-				const int startIdx = isNewData ? idxAnchor : idxLastTrig;
-				const uint32_t startCount = isNewData ? countAnchor : countLastTrig;
+				const int startIdx = isNewData ? idxAnchor : idxOldAnchor;
+				const uint32_t startCount = isNewData ? countAnchor : countOldAnchor;
 
 				if (!isNewData && !idxLastValid) {
 					// We are asked to draw history, but we have no history yet.
@@ -2386,6 +2458,7 @@ struct ScopeDisplay : OpaqueWidget {
 						for (int c = 0; c < 4; c++) {
 							drawWaveforms(args, c);
 						}
+						drawTriggerPosition(args);
 					}
 					drawStats(args);
 					drawTrigger(args);
@@ -2443,23 +2516,27 @@ struct ScopeDisplay : OpaqueWidget {
 			const uint32_t countLastTrig = module->lastTriggerCount.load();
 			bool bufferFilled = module->bufferFilled.load();
 			int idxWrite = int(countWrite & BUFFER_MASK);
-			int idxTrigger = int(countTrigger & BUFFER_MASK);
-			int idxLastTrig = int(countLastTrig & BUFFER_MASK);
 			bool idxValid = module->triggerValid.load();
 			bool idxLastValid = module->prev_triggerValid.load();
 
 			// start index
-			// Stats measure one whole window, so a capture can only be used when all its samples are
-			// written and none are overwritten yet: its first and last sample are both in the buffer.
+			// Stats measure one whole window: what the screen shows, so from the pre-trigger part on (see
+			// TRIG_POS_LEFT). A capture can only be used when all its samples are written and none are
+			// overwritten yet: its first and last sample are both in the buffer.
 			// Otherwise we measure the newest screen-length of samples instead.
-			bool enough = idxValid && Scope::sampleInBuffer(countTrigger, countWrite, bufferFilled) && Scope::sampleInBuffer(countTrigger + uint32_t(samplesToScan - 1), countWrite, bufferFilled);
-			bool enoughOld = idxLastValid && Scope::sampleInBuffer(countLastTrig, countWrite, bufferFilled) && Scope::sampleInBuffer(countLastTrig + uint32_t(samplesToScan - 1), countWrite, bufferFilled);
+			// (Only real triggers have a pre-trigger part, see Scope::lastTriggerFake. countTrigger is only used
+			// when it is valid, so real.)
+			const uint32_t pre = uint32_t(module->preTriggerSamples(module->screenSamples(timePerDiv_s)));
+			const uint32_t countStart = countTrigger - pre;
+			const uint32_t countLastStart = countLastTrig - (module->lastTriggerFake.load() ? 0u : pre);
+			bool enough = idxValid && Scope::sampleInBuffer(countStart, countWrite, bufferFilled) && Scope::sampleInBuffer(countStart + uint32_t(samplesToScan - 1), countWrite, bufferFilled);
+			bool enoughOld = idxLastValid && Scope::sampleInBuffer(countLastStart, countWrite, bufferFilled) && Scope::sampleInBuffer(countLastStart + uint32_t(samplesToScan - 1), countWrite, bufferFilled);
 
 			int startIndex;
 			if (enough) {
-				startIndex = idxTrigger;
+				startIndex = int(countStart & BUFFER_MASK);
 			} else if (enoughOld) {
-				startIndex = idxLastTrig;
+				startIndex = int(countLastStart & BUFFER_MASK);
 			} else {
 				// Scanning / Rolling
 				int available = bufferFilled ? BUFFER_SIZE - BUFFER_GUARD : idxWrite;
@@ -2558,6 +2635,29 @@ struct ScopeDisplay : OpaqueWidget {
 			case 3: return height - textBoxHeight * 2.0f + margin;
 			default: return height * 0.5f;
 		}
+	}
+
+	/// A small marker on the top edge where the trigger is, when it is not at the left edge (see TRIG_POS_LEFT),
+	/// so the part before it is not taken for the start of the sweep. Only while a capture is on screen.
+	void drawTriggerPosition(const DrawArgs& args) const {
+		if (!module->triggerValid.load()) return;// rolling, a fake trigger (Scope::lastTriggerFake), or nothing captured yet
+		const float timePerDiv_s = module->getTimeDiv();
+		const int pre = module->preTriggerSamples(module->screenSamples(timePerDiv_s));
+		if (pre <= 0) return;
+		const float samplesToDraw = module->gridLayout().divsHoriz * timePerDiv_s * module->sampleRate;
+		if (samplesToDraw < 2.0f) return;
+		// Where the threshold was crossed: pre samples in. (drawWaveform draws the trigger sample at pre + its
+		// shift, and the crossing was that shift before it.) So the marker stands still, also between sweeps.
+		const float x = float(pre) / samplesToDraw * box.size.x + WAVE_PX_OFFSET;
+		NVGcolor color = getColor(module->trigSource);
+		color.a *= STROKE_TRIGGER_ALPHA;
+		nvgBeginPath(args.vg);
+		nvgMoveTo(args.vg, x - 4.0f, 0.0f);
+		nvgLineTo(args.vg, x + 4.0f, 0.0f);
+		nvgLineTo(args.vg, x, 6.0f);
+		nvgClosePath(args.vg);
+		nvgFillColor(args.vg, color);
+		nvgFill(args.vg);
 	}
 
 	void drawTrigger(const DrawArgs& args) {
@@ -2925,11 +3025,24 @@ struct ScopeWidget : ModuleWidget {
 
 		menu->addChild(new MenuLabel());
 
-		for (int periods : {1, 3, 10, 25, 50}) {
-			menu->addChild(createCheckMenuItem(string::f("Auto-time periods %2d", periods), "",
-				[=]() { return a->autoTimePeriods == periods; },
-				[=]() { a->autoTimePeriods = periods; }));
-		}
+		// Where the trigger is on the screen: how much shows from before it.
+		static const char* const positionNames[NUM_TRIG_POS] = {"Left", "2 div", "50%"};
+		const int position = clamp(a->triggerPosition.load(), 0, NUM_TRIG_POS - 1);
+		menu->addChild(createSubmenuItem("Trigger position", positionNames[position], [=](Menu* posMenu) {
+			for (int pos = 0; pos < NUM_TRIG_POS; pos++) {
+				posMenu->addChild(createCheckMenuItem(positionNames[pos], "",
+					[=]() { return a->triggerPosition.load() == pos; },
+					[=]() { a->triggerPosition.store(pos); }));
+			}
+		}));
+
+		menu->addChild(createSubmenuItem("Auto-time periods", string::f("%d", a->autoTimePeriods.load()), [=](Menu* periodsMenu) {
+			for (int periods : {1, 3, 10, 25, 50}) {
+				periodsMenu->addChild(createCheckMenuItem(string::f("%d", periods), "",
+					[=]() { return a->autoTimePeriods == periods; },
+					[=]() { a->autoTimePeriods = periods; }));
+			}
+		}));
 
 		menu->addChild(new MenuLabel());
 

@@ -262,6 +262,25 @@ Display snapshot
     derives the indices from the counts, so the whole frame agrees on where everything is.
     Then it reads triggerShift and lastTriggerShift.
 
+Trigger position (pre-trigger): triggerPosition, preTriggerSamples(), screenSamples()
+    Left, 2 div or 50%: that much of the screen shows the samples before the trigger. Not in X-Y.
+    Both threads work it out the same way, from the current time/div: pre = preTriggerSamples(screenSamples()).
+    - Recording: those pre samples are in the buffer already at the trigger, so a sweep records only
+      screen - pre samples (at least 32, as before).
+    - Arming: after a capture ends (captureEndCount), a trigger is accepted only once pre samples have come
+      in since (preTriggerFilled, latched). So a capture's pre part never overlaps the previous capture,
+      which is still drawn right of the scanline. With Left, pre is 0 and that is at once.
+    - Drawing: each capture is drawn from pre samples before its trigger (countAnchor, countOldAnchor).
+      While recording, the new part already has pre + samplesSinceTrigger samples, so the scanline starts
+      at the trigger. The threshold crossing lands exactly pre samples in; a marker on the top edge shows it.
+    - Fake triggers are not triggers to the user: they only mark where Auto's rolled view starts, one
+      screen back from the write head. They get no pre-trigger part and no marker. The current trigger is
+      fake while triggerValid is false (it is only used to freeze the rolled view); the previous one is
+      fake when lastTriggerFake is set (the rolled view became the previous trace at a real trigger).
+      That rolled view then stops where the new capture's pre-trigger part starts, so for that one sweep
+      its last pre samples are not shown right of the scanline: they are on the left, in the new capture.
+    - Stats measure what the screen shows, so from pre before a real trigger.
+
 triggerShift, lastTriggerShift
     The threshold crossing comes between two samples; the trigger sample is the first one past it.
     The shift (0 to 1 samples) is how far the crossing was before the trigger sample. The display draws
