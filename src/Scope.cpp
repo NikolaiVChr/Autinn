@@ -214,7 +214,27 @@ struct Scope : Module {
 	dsp::PulseGenerator trigOutPulse;
 
 	// transient
-	float* buffer[4][16]{};
+	// The sample buffers, one per input and poly channel: [input][poly channel].
+	// Who owns what (see manageBuffers() and readPolyphony()):
+	// - Only the UI thread allocates and frees them, never the audio thread. Allocating and zeroing
+	//   4 MB per poly channel inside process() made the audio drop out when a poly cable was plugged in.
+	// - buffer[][] holds what the UI thread has published. The display reads it (it runs on the UI thread too).
+	// - bufferAudio[][] is the audio thread's own copy, the one process() writes into. readPolyphony()
+	//   refreshes it from buffer[][] every 1000 samples and then counts up bufferEpoch.
+	// - To free a buffer, the UI thread first unpublishes it (sets buffer[][] to nullptr), then waits until
+	//   bufferEpoch has counted up twice more: by then the audio thread has refreshed its copy since, and no
+	//   longer writes into it.
+	// Poly channel 1 of each input is allocated in the constructor and always kept, so a mono cable is
+	// recorded from the start, also when there is no UI (headless, or on MetaModule while the Scope is not
+	// on screen).
+	std::atomic<float*> buffer[4][16]{};
+	float* bufferAudio[4][16]{};
+	std::atomic<uint32_t> bufferEpoch = {0};
+	// UI thread only, see manageBuffers():
+	float* bufferRetired[4][16]{};        // unpublished, waiting to be freed
+	uint32_t bufferRetiredEpoch[4][16]{}; // bufferEpoch right after it was unpublished
+	bool bufferUnused[4][16]{};           // the cable has not had this poly channel since bufferUnusedSince
+	uint32_t bufferUnusedSince[4][16]{};  // bufferEpoch when that started
 	std::atomic<int> writeIndex = {0};
 	std::atomic<int> triggerIndex = {0}; // last valid trigger
 	std::atomic<int> lastTriggerIndex = {0};
@@ -257,6 +277,15 @@ struct Scope : Module {
 	// for detecting freq:
 	float prevTrigSignal = 0.0f;
 	float prevFraction = 0.0f;
+	// Where the trigger really was, between two samples. The trigger sample (triggerCount) is the first sample
+	// past the threshold; the signal crossed it up to one sample earlier. triggerShift is how much earlier
+	// (0 to 1 samples). The display moves the trace right by it, so the crossing is at the left edge in every
+	// sweep. Without that, a high frequency trace, where a sample is many pixels wide, moved sideways by up to
+	// a sample from sweep to sweep: the crossing falls at a different place between the samples each time.
+	// 0 for a fake trigger (Auto timeout) and the rolled view.
+	std::atomic<float> triggerShift = {0.0f};
+	std::atomic<float> lastTriggerShift = {0.0f};// the same for lastTriggerCount
+	float edgeShift = 0.0f;// audio thread: the same for the last edge triggerDetect() found
 	static constexpr int PERIOD_HISTORY_SIZE = 16;
 	double periodHistory[PERIOD_HISTORY_SIZE] = {};// the newest measured periods, a ring
 	int periodHistoryIndex = 0;   // where the next period goes
@@ -373,10 +402,14 @@ struct Scope : Module {
 			polyTrig[ch].store(0);
 			polyViewMask[ch].store(0xFFFF);
 
-			// Pre-allocate only poly-voice 1. Leave the rest empty.
-			buffer[ch][0] = new float[BUFFER_SIZE]{};
+			// Allocate only poly channel 1 here. The UI thread allocates the others when a cable brings them,
+			// see manageBuffers().
+			float* first = new float[BUFFER_SIZE]{};
+			buffer[ch][0].store(first);
+			bufferAudio[ch][0] = first;
 			for (int poly = 1; poly < 16; poly++) {
-				buffer[ch][poly] = nullptr;
+				buffer[ch][poly].store(nullptr);
+				bufferAudio[ch][poly] = nullptr;
 			}
 
 			scale[ch].store(getScale(SCALE_DEFAULT_KNOB));
@@ -386,7 +419,9 @@ struct Scope : Module {
 	~Scope() override {
 		for (int ch = 0; ch < 4; ch++) {
 			for (int poly = 0; poly < 16; poly++) {
-				delete[] buffer[ch][poly];
+				// The engine no longer runs process() for us here, so nothing else uses them.
+				delete[] buffer[ch][poly].load();
+				delete[] bufferRetired[ch][poly];
 			}
 		}
 	}
@@ -440,6 +475,9 @@ struct Scope : Module {
 
 		prevTrigSignal = 0.0f;
 		prevFraction = 0.0f;
+		edgeShift = 0.0f;
+		triggerShift = 0.0f;
+		lastTriggerShift = 0.0f;
 		clearFreqHistory();
 		periodStartValid = false;
 
@@ -649,8 +687,9 @@ struct Scope : Module {
 				}
 
 				if (!isFrozen) {
-					if (buffer[c][polyCh] != nullptr) {
-						buffer[c][polyCh][writeIndex.load(std::memory_order_relaxed)] = val;
+					// bufferAudio, not buffer: see buffer for why
+					if (bufferAudio[c][polyCh] != nullptr) {
+						bufferAudio[c][polyCh][writeIndex.load(std::memory_order_relaxed)] = val;
 					}
 				}
 
@@ -793,6 +832,9 @@ struct Scope : Module {
 				}
 				const double exactPeriod_s = period_s - (1.0 - fraction) * args.sampleTime + (1.0 - prevFraction) * args.sampleTime;
 				prevFraction = fraction;
+				// fraction is where between the previous and this sample the threshold was crossed,
+				// so the crossing was 1 - fraction samples before this sample. See triggerShift.
+				edgeShift = 1.0f - fraction;
 				if (!holdoff_active) {
 					const bool periodValid = periodStartValid && exactPeriod_s < AUTO_TIME_PERIOD_MAX && exactPeriod_s > AUTO_TIME_PERIOD_MIN;
 					if (periodValid) {
@@ -857,6 +899,8 @@ struct Scope : Module {
 					// right of the scanline while the new sweep fills in from the left.
 					if (triggerValid.load(std::memory_order_relaxed)) {
 						// A capture is on screen: it starts at the current trigger.
+						// (each shift is stored before its count, see triggerShift.store() below)
+						lastTriggerShift.store(triggerShift.load(std::memory_order_relaxed));
 						lastTriggerIndex.store(triggerIndex.load(std::memory_order_relaxed));
 						lastTriggerCount.store(triggerCount.load(std::memory_order_relaxed));
 						prev_triggerValid.store(true);
@@ -865,6 +909,7 @@ struct Scope : Module {
 						// write head. So that view starts samplesToRecord samples back. Using that as a fake
 						// previous trigger keeps the rolled view right of the scanline, instead of going blank.
 						const uint32_t rollStart = writeCount.load(std::memory_order_relaxed) - uint32_t(samplesToRecord);
+						lastTriggerShift.store(0.0f);// the rolled view is drawn on the sample grid
 						lastTriggerIndex.store(int(rollStart & BUFFER_MASK));
 						lastTriggerCount.store(rollStart);
 						prev_triggerValid.store(true);
@@ -873,6 +918,10 @@ struct Scope : Module {
 						prev_triggerValid.store(false);
 					}
 					// The new trigger is the sample written in this process() call, at writeIndex / writeCount.
+					// The shift before the count: the display reads the counts first and the shifts after, so it
+					// can't get a new count with an old shift. (The other way round it can, for one frame, if a
+					// trigger comes in between: then the trace is less than a sample off for that frame.)
+					triggerShift.store(edgeShift);
 					triggerIndex.store(writeIndex.load(std::memory_order_relaxed));
 					triggerCount.store(writeCount.load(std::memory_order_relaxed));
 					triggerValid.store(true);
@@ -910,8 +959,11 @@ struct Scope : Module {
 
 					if (trigMode == TRIG_MODE_AUTO || trigMode == TRIG_MODE_XY) {
 						// Force rolling trigger
+						// (each shift is stored before its count, see triggerShift in the trigger code above)
+						lastTriggerShift.store(triggerShift.load(std::memory_order_relaxed));
 						lastTriggerIndex.store(triggerIndex.load(std::memory_order_relaxed));
 						lastTriggerCount.store(triggerCount.load(std::memory_order_relaxed));
+						triggerShift.store(0.0f);
 						// Fake trigger at the start of the rolled view (one screen back from the write head).
 						// Index and count must always be set together, so they describe the same sample.
 						triggerIndex.store((writeIndex.load(std::memory_order_relaxed) - samplesToRecord) & BUFFER_MASK);//only used for freezing.
@@ -1065,13 +1117,75 @@ struct Scope : Module {
 			if (chCount > 0 && polyTrig[ch].load() >= chCount) {
 				polyTrig[ch].store(0);
 			}
-			// Lazy allocation: Only create buffers if the cable demands it
-			for (int poly = 0; poly < chCount; poly++) {
-				if (buffer[ch][poly] == nullptr) {
-					buffer[ch][poly] = new float[BUFFER_SIZE]{};
+		}
+		// Take over the buffers the UI thread has published (see buffer). The UI thread allocates a buffer
+		// for each poly channel a cable brings, see manageBuffers(). Until it has, that channel is not recorded.
+		// The atomics use the default (sequentially consistent) order: the UI thread relies on this load
+		// coming after the count up before it, see manageBuffers(). That is 64 loads every 1000 samples.
+		for (int ch = 0; ch < 4; ch++) {
+			for (int poly = 0; poly < 16; poly++) {
+				bufferAudio[ch][poly] = buffer[ch][poly].load();
+			}
+		}
+		// From now on we no longer write into any buffer the UI thread unpublished before the loads above.
+		bufferEpoch.fetch_add(1);
+	}
+
+	/// UI thread only: called every frame by the display (ScopeDisplay::step()). See buffer for who owns what.
+	/// Allocates a buffer for each poly channel a cable brings, and frees the buffers of poly channels no
+	/// cable has brought for a while. Poly channel 1 is never freed.
+	void manageBuffers() {
+		// Zeroing a new buffer takes a moment (4 MB, 1 MB on MetaModule), so a 16 channel cable gets its
+		// buffers over a few frames instead of in one long frame.
+		static constexpr int ALLOCATIONS_PER_FRAME = 4;
+		// A poly channel the cable no longer has keeps its buffer about 2 s, so a cable that drops channels for
+		// a moment does not lose their history. Timed in audio time, by bufferEpoch (one count per 1000
+		// samples), not in UI frames: the frame rate is a user setting in Rack.
+		const uint32_t keepEpochs = uint32_t(2.0f * sampleRate.load(std::memory_order_relaxed) / 1000.0f);
+		const uint32_t epochNow = bufferEpoch.load();
+
+		int allocations = 0;
+		for (int ch = 0; ch < 4; ch++) {
+			const int channels = polyCount[ch].load(std::memory_order_relaxed);
+			for (int poly = 0; poly < 16; poly++) {
+				// Free a buffer unpublished earlier, once the audio thread has let go of it: bufferEpoch has
+				// counted up twice since. The first count up may belong to a refresh that loaded the pointer
+				// before we unpublished it; the second refresh started after, so it loaded nullptr.
+				if (bufferRetired[ch][poly] != nullptr && uint32_t(bufferEpoch.load() - bufferRetiredEpoch[ch][poly]) >= 2u) {
+					delete[] bufferRetired[ch][poly];
+					bufferRetired[ch][poly] = nullptr;
+				}
+
+				float* b = buffer[ch][poly].load(std::memory_order_relaxed);// only this thread stores it
+				if (poly < channels) {
+					bufferUnused[ch][poly] = false;
+					if (b == nullptr && allocations < ALLOCATIONS_PER_FRAME) {
+						// Zeroed, so the part of the screen from before this channel existed shows 0 V.
+						buffer[ch][poly].store(new float[BUFFER_SIZE]{});
+						allocations++;
+					}
+				} else if (b != nullptr && poly > 0 && bufferRetired[ch][poly] == nullptr && !frozen.load(std::memory_order_relaxed)) {
+					// Not while frozen: what is frozen must stay, also if the cable comes back with more channels.
+					if (!bufferUnused[ch][poly]) {
+						bufferUnused[ch][poly] = true;
+						bufferUnusedSince[ch][poly] = epochNow;
+					} else if (uint32_t(epochNow - bufferUnusedSince[ch][poly]) >= keepEpochs) {
+						// Unpublish, then note bufferEpoch. Both are sequentially consistent, so the load can't
+						// happen before the store (see readPolyphony()). Not epochNow: that was read before.
+						buffer[ch][poly].store(nullptr);
+						bufferRetired[ch][poly] = b;
+						bufferRetiredEpoch[ch][poly] = bufferEpoch.load();
+						bufferUnused[ch][poly] = false;
+					}
 				}
 			}
 		}
+	}
+
+	/// The buffer of an input's poly channel for drawing, or nullptr if it has none (yet).
+	/// UI thread only: buffers are only freed on that thread, so it stays valid for the whole frame.
+	const float* displayBuffer(int ch, int poly) const {
+		return buffer[ch][poly].load(std::memory_order_relaxed);
 	}
 
 	void readControls() {
@@ -1290,6 +1404,13 @@ struct ScopeDisplay : OpaqueWidget {
 	const float column5 = 0.975f*5.0f/6.0f;
 
 	ScopeDisplay() = default;
+
+	void step() override {
+		// The buffers are allocated and freed on the UI thread, see Scope::buffer. Rack steps every widget each
+		// frame, also off screen. (MetaModule steps it only while the Scope is on screen.)
+		if (module) module->manageBuffers();
+		OpaqueWidget::step();
+	}
 
 	static void drawText(const DrawArgs& args, const std::vector<std::string>& text, const float fontSize, const float y, const std::vector<float>& x, const NVGcolor color) {
 		if (text[0].empty()) return;
@@ -1688,14 +1809,14 @@ struct ScopeDisplay : OpaqueWidget {
 
 		for (int p = 0; p < activePoly; p++) {
 			if (p != trigP && (viewMask & (1 << p))) {
-				if (module->buffer[ch][p] == nullptr) continue;
+				if (module->displayBuffer(ch, p) == nullptr) continue;
 				float sx = drawWaveform(args, ch, ghostColor, STROKE_WAVE_POLY, p, PX_WAVE_POLY);
 				if (sx > scanline_x) scanline_x = sx;
 			}
 		}
 
 		if (viewMask & (1 << trigP)) {
-			if (module->buffer[ch][trigP] != nullptr) {
+			if (module->displayBuffer(ch, trigP) != nullptr) {
 				float sx = drawWaveform(args, ch, color, STROKE_WAVE, trigP, PX_WAVE);
 				if (sx > scanline_x) scanline_x = sx;
 			}
@@ -1715,6 +1836,8 @@ struct ScopeDisplay : OpaqueWidget {
 	float drawWaveform(const DrawArgs& args, int ch, NVGcolor color, float strokeWidth, int poly, float px_step) const {
 		float scale = module->scale[ch];
 		if (scale < -0.5f) return -100.0f;
+		const float* buf = module->displayBuffer(ch, poly);
+		if (buf == nullptr) return -100.0f;
 		float offset = module->offset[ch];
 		float timePerDiv_s = module->getTimeDiv();
 
@@ -1774,6 +1897,10 @@ struct ScopeDisplay : OpaqueWidget {
 		// The old data (right of the scanline) starts at idxLastTrig / countLastTrig.
 		int idxAnchor = idxTrigger;
 		uint32_t countAnchor = countTrigger;
+		// How many samples each part's first sample is right of where its trigger really was (see
+		// Scope::triggerShift). The trace is drawn that much to the right. 0 when rolling.
+		const double shiftNew = isRolling ? 0.0 : double(module->triggerShift.load());
+		const double shiftOld = double(module->lastTriggerShift.load());
 
 		int drawLimit_px = int(width_px)+1;
 		const bool holdoffActive = module->holdoffTime_s > 0.0f;
@@ -1928,7 +2055,7 @@ struct ScopeDisplay : OpaqueWidget {
 						continue;
 					}
 					int readIndexRaw = (startIdx + readIndexOffset) & BUFFER_MASK;
-					const float v = module->buffer[ch][poly][readIndexRaw];
+					const float v = buf[readIndexRaw];
 					if (v < minV) minV = v;
 					if (v > maxV) maxV = v;
 					found = true;
@@ -1941,7 +2068,10 @@ struct ScopeDisplay : OpaqueWidget {
 					yTop = clamp(yTop, -10000.0f, box.size.y+10000.0f);
 					yBottom = clamp(yBottom, -10000.0f, box.size.y+10000.0f);
 
-					auto px = float(curr_px)*px_step+WAVE_PX_OFFSET;
+					// A bar sits where its samples really are: moved right by the trigger's shift (see shiftNew).
+					// Less than a pixel at this zoom, but it keeps the trace still from sweep to sweep.
+					const double shiftPx = (isNewData ? shiftNew : shiftOld) / samplesPerPixel;
+					auto px = float(double(curr_px) + shiftPx)*px_step+WAVE_PX_OFFSET;
 					// Each pixel is a vertical bar from min to max, and one line zig-zags through all bars.
 					// Which end a bar starts at is decided by the pixel position alone: even pixels top to
 					// bottom, odd pixels bottom to top. So consecutive bars are joined bottom-to-bottom, then
@@ -1986,7 +2116,14 @@ struct ScopeDisplay : OpaqueWidget {
 
 			for (float curr_px = WAVE_START_PX*stepWidth; curr_px <= width_px + stepWidth; curr_px += stepWidth) {
 
-				int sampleOffset = (int)std::round(curr_px * samplesPerPixel);
+				// Which sample this point shows, counted from the start of its part of the screen. A part's samples
+				// sit 'shift' samples right of the sample grid (see shiftNew), so sample k is drawn at k + shift.
+				// Under 1 sample per pixel the loop steps from sample to sample (curr_px * samplesPerPixel is a
+				// whole number), and only the position moves. From 1 sample per pixel it picks, per pixel, the
+				// sample nearest to it.
+				const double pos = double(curr_px) * samplesPerPixel;// in samples from the left edge
+				const bool perSample = samplesPerPixel < 1.0;
+				int sampleOffset = (int)std::round(perSample ? pos : pos - shiftNew);
 				// Thread-safe bounds check based on our snapshot
 				if (!recording && trigMode == TRIG_MODE_AUTO) {
 					if (sampleOffset >= rollingLookback) break;
@@ -2002,6 +2139,8 @@ struct ScopeDisplay : OpaqueWidget {
 				if (recording) {
 					if (sampleOffset >= sSinceTrig) {
 						isNewData = false;
+						// the nearest sample of the old data, which has its own shift
+						if (!perSample) sampleOffset = (int)std::round(pos - shiftOld);
 					}
 				}
 
@@ -2049,13 +2188,15 @@ struct ScopeDisplay : OpaqueWidget {
 				}
 				*/
 
-				const float v = module->buffer[ch][poly][readIndex];
+				const float v = buf[readIndex];
 				float y = volt2PxVert(v, offset, scale);
 
 				// clamp unseen.
 				y = clamp(y, -10000.0f, box.size.y+10000.0f);
 
-				float px = float(curr_px)*px_step+WAVE_PX_OFFSET;
+				// Where this sample really is (see sampleOffset above).
+				const double shift = isNewData ? shiftNew : shiftOld;
+				const float px = float((double(sampleOffset) + shift) / samplesPerPixel)*px_step+WAVE_PX_OFFSET;
 				if (first || gap) {
 					nvgMoveTo(args.vg, px, y);
 					first = false;
@@ -2097,7 +2238,7 @@ struct ScopeDisplay : OpaqueWidget {
 
 			// X is the trigger source
 			const int polyX = module->polyTrig[chX].load();
-			if (module->buffer[chX][polyX] == nullptr) continue;
+			if (module->displayBuffer(chX, polyX) == nullptr) continue;
 
 			// Y uses the context mask (4x4 Grid)
 			const uint16_t maskY = module->polyViewMask[chY].load();
@@ -2106,7 +2247,7 @@ struct ScopeDisplay : OpaqueWidget {
 			// Draw Lissajous pair for every Y the user enabled in the grid
 			for (int polyY = 0; polyY < activeY; polyY++) {
 				if (maskY & (1 << polyY)) {
-					if (module->buffer[chY][polyY] == nullptr) continue;
+					if (module->displayBuffer(chY, polyY) == nullptr) continue;
 					if (chX == chY && polyY == polyX) continue;
 					drawXY(args, chX, chY, polyX, polyY, color);
 				}
@@ -2127,8 +2268,8 @@ struct ScopeDisplay : OpaqueWidget {
 		bool idxValid = module->triggerValid.load();
 		bool idxLastValid = module->prev_triggerValid.load();
 
-		const float* signalX = module->buffer[chX][polyX]; // Channel A
-		const float* signalY = module->buffer[chY][polyY]; // Channel B
+		const float* signalX = module->displayBuffer(chX, polyX); // Channel A
+		const float* signalY = module->displayBuffer(chY, polyY); // Channel B
 
 		const float timePerDiv = module->getTimeDiv();
 
@@ -2341,11 +2482,12 @@ struct ScopeDisplay : OpaqueWidget {
 			if (samplesToScan > STATS_DECIMATION_THRESHOLD) step = (int)std::ceil(float(samplesToScan) / STATS_DECIMATION_THRESHOLD);
 
 			int poly = module->polyTrig[ch].load();
-			if (module->buffer[ch][poly] == nullptr) continue;
+			const float* buf = module->displayBuffer(ch, poly);
+			if (buf == nullptr) continue;
 
 			for (int i = 0; i < samplesToScan; i += step) {
 				const int idx = (startIndex + i) & BUFFER_MASK;
-				const float v = module->buffer[ch][poly][idx];
+				const float v = buf[idx];
 				if (v < minV) minV = v;
 				if (v > maxV) maxV = v;
 				sum += v;

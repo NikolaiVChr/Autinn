@@ -221,6 +221,19 @@ How far a capture is drawn
     (There used to be triggerLength / lastTriggerLength, which stopped a capture at its own end. That
     left an empty band at the right after Auto time turned time/div up.)
 
+Buffer memory: buffer[input][poly channel]
+    Only the UI thread allocates and frees buffers (Scope::manageBuffers(), called by ScopeDisplay::step()),
+    never the audio thread. A new poly channel on a cable gets a buffer within a few frames (4 per frame);
+    one no cable has had for about 2 s is freed, but not while frozen. Those 2 s are audio time (counted
+    with bufferEpoch), as the UI frame rate is a setting. Poly channel 1 of each input is allocated in the
+    constructor and never freed.
+    The audio thread writes into its own copy, bufferAudio, which readPolyphony() refreshes every 1000
+    samples and then counts up bufferEpoch. The UI thread frees a buffer only after unpublishing it and
+    seeing bufferEpoch count up twice: the first count up can belong to a refresh that started before.
+    Until a new channel's buffer is there, that channel is not recorded; its zeroed buffer shows 0 V.
+    Without a UI (headless), and on MetaModule while the Scope is not on screen, the display is not stepped:
+    then poly channels 2-16 are not recorded.
+
 bufferFilled
     The ring has wrapped at least once, so every position holds real samples.
 
@@ -247,6 +260,16 @@ Time cap
 Display snapshot
     Each frame the UI thread reads writeCount, triggerCount, lastTriggerCount and bufferFilled once, and
     derives the indices from the counts, so the whole frame agrees on where everything is.
+    Then it reads triggerShift and lastTriggerShift.
+
+triggerShift, lastTriggerShift
+    The threshold crossing comes between two samples; the trigger sample is the first one past it.
+    The shift (0 to 1 samples) is how far the crossing was before the trigger sample. The display draws
+    each capture that much to the right, so the crossing is at the left edge in every sweep and a high
+    frequency trace stands still. 0 for fake triggers and the rolled view.
+    The audio thread stores each shift before its count, and the display reads the counts first, so a
+    frame never pairs a new count with an old shift. The other way round can happen for one frame when a
+    trigger comes in between: then that frame is less than a sample off.
 
 Grid
     divsHoriz (20 or 30) decides how many samples a screen is (samplesToRecord), and with that the cap.
