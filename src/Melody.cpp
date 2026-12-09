@@ -187,8 +187,8 @@ struct Melody : Module {
 		/// Each note is 1 or 2 clocks at random, as Fluencerator always did. A phrase plus its rest can have
 		/// any length, so a looping phrase drifts against the rest of the patch.
 		RHYTHM_FLOATY,
-		/// Beats of 2 clocks and bars of 8, and the last note held so the phrase plus its rest fills whole
-		/// bars (see rhythmStructured()).
+		/// Beats of 2 clocks and bars of 8: notes fill whole beats, and the last note starts on a strong beat
+		/// (see rhythmStructured()).
 		RHYTHM_STRUCTURED,
 		NUM_RHYTHMS
 	};
@@ -518,7 +518,7 @@ struct Melody : Module {
 	int startStepV2 (int step, const std::vector<int>& mode);
 	int pickStepV2 (int lo, int hi, int lastIndex, int prevSemis, const std::vector<int>& mode);
 	void rhythmFloaty (int c, int length);
-	void rhythmStructured (int c, int length, int rest);
+	void rhythmStructured (int c, int length);
 	void attenuvertInt(int CV, int KNOB, int min_result, int max_result);
 	void attenuvertFloat(int CV, int KNOB, float min_result, float max_result);
 
@@ -876,7 +876,7 @@ void Melody::generateMelody (int c) {
 			nextPhraseGlides[c].push_back(i==0?false:(rack::random::uniform() * 100.0f) < chance_g);//the first note does never glide
 		}
 		if (rhythm == RHYTHM_STRUCTURED) {
-			rhythmStructured(c, next_phrase_length, int(std::round(params[REST_PARAM].getValue())));
+			rhythmStructured(c, next_phrase_length);
 		} else {
 			rhythmFloaty(c, next_phrase_length);
 		}
@@ -975,7 +975,7 @@ void Melody::rhythmFloaty (int c, int length) {
 	}
 }
 
-/// Structured rhythm: note durations for a phrase of `length` notes, followed by `rest` clocks of rest.
+/// Structured rhythm: note durations for a phrase of `length` notes.
 /// Time is counted in beats of 2 clocks, and bars of 4 beats (8 clocks). With a 16th-note clock a beat is an
 /// 8th note, with an 8th-note clock a beat is a quarter note and a bar is 4/4.
 ///  - All notes but the last fill whole beats: a beat holds one 2-clock note, or two 1-clock notes. So every
@@ -983,11 +983,12 @@ void Melody::rhythmFloaty (int c, int length) {
 ///  - They fill whole half bars, so the last note starts on a strong beat (1st or 3rd beat of the bar).
 ///    Allowing half bars, not only whole bars, gives more rhythms: 7 notes can then fill 3 beats in 4
 ///    (3 split beats and 1 not) or 6 beats (1 split beat), not only the first.
-///  - The last note is held (at least 2 beats), until the phrase plus its rest fills whole bars. So when the
-///    phrase repeats, it starts on a bar line again.
+///  - The last note is one beat. A longer ending is up to the Rest knob, so the last note is not held long.
+///    The phrase plus its rest is then whole half bars when Rest is 2 (the default), 6 or 10, so when the
+///    phrase repeats it starts on a strong beat again.
 /// With "Only 1-step before glides", the note before a glide gets 1 clock and the gliding note the rest of the
 /// time, so the bar lines stay where they are.
-void Melody::rhythmStructured (int c, int length, int rest) {
+void Melody::rhythmStructured (int c, int length) {
 	const int before = length - 1;// notes before the last
 	// "splits" = beats with two 1-clock notes. The notes before the last then use (before - splits) beats,
 	// and splits can't be more than half the notes.
@@ -1021,12 +1022,8 @@ void Melody::rhythmStructured (int c, int length, int rest) {
 			nextPhraseDurations[c].push_back(2);
 		}
 	}
-	// The last note: until the next bar line, counting the rest after the phrase. At least 2 beats (4 clocks),
-	// so the phrase ends on a held note. Up to 11 clocks.
-	const int used = 2 * beats;
-	int last = (8 - (used + rest) % 8) % 8;
-	if (last < 4) last += 8;
-	nextPhraseDurations[c].push_back(last);
+	// The last note: one beat.
+	nextPhraseDurations[c].push_back(2);
 
 	if (only1step) {
 		for (int i = 1; i < length; i++) {
