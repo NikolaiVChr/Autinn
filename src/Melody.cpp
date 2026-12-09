@@ -1181,65 +1181,14 @@ struct MelodyWidget : ModuleWidget {
 		addOutput(createOutput<OutPortAutinn>(Vec(16 * RACK_GRID_WIDTH*0.75-HALF_PORT, 320), module, Melody::GATE_OUTPUT));
 	}
 
-	struct GlideGateItem : MenuItem {
-		Melody* _module;
-
-		GlideGateItem(Melody* module, const char* label)
-		: _module(module) {
-			this->text = label;
-		}
-
-		void onAction(const event::Action& e) override {
-			_module->gateOnWhenGliding = !_module->gateOnWhenGliding;
-		}
-		void step() override {
-			rightText = (_module->gateOnWhenGliding) ? "✔" : "";
-			MenuItem::step();
-		}
-	};
-
-	struct GlideOldItem : MenuItem {
-		Melody* _module;
-
-		GlideOldItem(Melody* module, const char* label)
-		: _module(module) {
-			this->text = label;
-		}
-
-		void onAction(const event::Action& e) override {
-			_module->only1step = !_module->only1step;
-		}
-		void step() override {
-			rightText = (_module->only1step) ? "✔" : "";
-			MenuItem::step();
-		}
-	};
-
-	struct ImmediateItem : MenuItem {
-		Melody* _module;
-
-		ImmediateItem(Melody* module, const char* label)
-		: _module(module) {
-			this->text = label;
-		}
-
-		void onAction(const event::Action& e) override {
-			_module->immediate = !_module->immediate;
-		}
-		void step() override {
-			rightText = (_module->immediate) ? "✔" : "";
-			MenuItem::step();
-		}
-	};
-
 	void appendContextMenu(Menu* menu) override {
 		auto* a = dynamic_cast<Melody*>(module);
 		assert(a);
 
 		menu->addChild(new MenuLabel());
-		menu->addChild(new GlideGateItem(a, "Glides keeps gate open"));
-		menu->addChild(new GlideOldItem(a, "Only 1-step before glides"));
-		menu->addChild(new ImmediateItem(a, "Generate is immediately"));
+		menu->addChild(createBoolPtrMenuItem("Glides keeps gate open", "", &a->gateOnWhenGliding));
+		menu->addChild(createBoolPtrMenuItem("Only 1-step before glides", "", &a->only1step));
+		menu->addChild(createBoolPtrMenuItem("Generate is immediately", "", &a->immediate));
 		menu->addChild(createIndexPtrSubmenuItem("Generator", {"v1: Capriccio (older patches)", "v2: Cantabile"}, &a->generator));
 		menu->addChild(createIndexPtrSubmenuItem("Rhythm", {"Floaty", "Structured"}, &a->rhythm));
 	}

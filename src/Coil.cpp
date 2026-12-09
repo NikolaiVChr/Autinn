@@ -387,27 +387,6 @@ struct Coil : Module {
 };
 
 
-struct CoilsNumberMenuItem : MenuItem {
-    Coil* _module;
-    int _os;
-
-    CoilsNumberMenuItem(Coil* module, const char* label, int os)
-    : _module(module), _os(os)
-    {
-        this->text = label;
-    }
-
-    void onAction(const event::Action &e) override {
-        _module->curr_coils = _os;
-        _module->tankL.setCoils(_os);
-        _module->tankR.setCoils(_os);
-    }
-
-    void step() override {
-        rightText = _module->curr_coils == _os ? "✔" : "";
-    }
-};
-
 struct CoilWidget : ModuleWidget {
     CoilWidget(Coil* module) {
         setModule(module);
@@ -504,10 +483,17 @@ struct CoilWidget : ModuleWidget {
         assert(a);
 
         menu->addChild(new MenuLabel());
-        menu->addChild(new CoilsNumberMenuItem(a, "Few coils", 6));
-        menu->addChild(new CoilsNumberMenuItem(a, "Mid coils", 9));
-        menu->addChild(new CoilsNumberMenuItem(a, "More coils", 12));
-        menu->addChild(new CoilsNumberMenuItem(a, "Many coils", 24));
+        const std::pair<const char*, int> coilChoices[] = {{"Few coils", 6}, {"Mid coils", 9}, {"More coils", 12}, {"Many coils", 24}};
+        for (const auto& choice : coilChoices) {
+            const int coils = choice.second;
+            menu->addChild(createCheckMenuItem(choice.first, "",
+                [=]() { return a->curr_coils == coils; },
+                [=]() {
+                    a->curr_coils = coils;
+                    a->tankL.setCoils(coils);
+                    a->tankR.setCoils(coils);
+                }));
+        }
         menu->addChild(new MenuLabel());
         menu->addChild(createBoolPtrMenuItem("Legacy Mode (Delay)", "", &a->legacyMode));
     }

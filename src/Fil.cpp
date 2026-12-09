@@ -66,7 +66,8 @@ struct Fil : Module {
 		}
 	}
 
-	int current_oversample = 4;
+	int current_oversample = 4;// set by the menu (UI thread)
+	int oversampleUsed = 4;// what process() last ran with, see process()
 	float th=1.0f/3.0f;
 
 	DCBlocker dcBlocker[16];
@@ -121,6 +122,22 @@ void Fil::process(const ProcessArgs &args) {
 	}
 	lastSampleTime = args.sampleTime;
 
+	// The menu changes current_oversample from the UI thread. Read it once, so all of this sample uses one
+	// factor, and reset the resamplers here when it changes: resetting them from the menu raced with this
+	// function, which may be using them at that moment.
+	const int oversample = current_oversample;
+	if (oversample != oversampleUsed) {
+		for (int c = 0; c < 16; c++) {
+			upsampler2[c].reset();
+			decimator2[c].reset();
+			upsampler4[c].reset();
+			decimator4[c].reset();
+			upsampler8[c].reset();
+			decimator8[c].reset();
+		}
+		oversampleUsed = oversample;
+	}
+
 	int channels = std::max(1, inputs[FIL_INPUT].getChannels());
 	outputs[FIL_OUTPUT].setChannels(channels);
 
@@ -132,15 +149,15 @@ void Fil::process(const ProcessArgs &args) {
 
 		float inInter [8];// max oversample size
 		float outBuf  [8];
-		if (current_oversample == oversample2) {
+		if (oversample == oversample2) {
 			upsampler2[c].process(in, inInter);
-		} else if (current_oversample == oversample4) {
+		} else if (oversample == oversample4) {
 			upsampler4[c].process(in, inInter);
 		} else {
 			upsampler8[c].process(in, inInter);
 		}
 
-		for (int i = 0; i < current_oversample; i++) {
+		for (int i = 0; i < oversample; i++) {
 			float x = inInter[i];
 			if (std::abs(x) < 1e-15f) x = 0.0f; // Denormal protection
 
@@ -182,9 +199,9 @@ void Fil::process(const ProcessArgs &args) {
 			}
 		}
 
-		if (current_oversample == oversample2) {
+		if (oversample == oversample2) {
 			out = decimator2[c].process(outBuf);
-		} else if (current_oversample == oversample4) {
+		} else if (oversample == oversample4) {
 			out = decimator4[c].process(outBuf);
 		} else {
 			out = decimator8[c].process(outBuf);
@@ -193,34 +210,6 @@ void Fil::process(const ProcessArgs &args) {
 		outputs[FIL_OUTPUT].setVoltage(out*5.0f, c);
 	}
 }
-
-struct OversampleFilMenuItem : MenuItem {
-	Fil* _module;
-	int _os;
-
-	OversampleFilMenuItem(Fil* module, const char* label, int os)
-	: _module(module), _os(os)
-	{
-		this->text = label;
-	}
-
-	void onAction(const event::Action &e) override {
-		_module->current_oversample = _os;
-
-		for (int c = 0; c < 16; c++) {
-			_module->upsampler2[c].reset();
-			_module->decimator2[c].reset();
-			_module->upsampler4[c].reset();
-			_module->decimator4[c].reset();
-			_module->upsampler8[c].reset();
-			_module->decimator8[c].reset();
-		}
-	}
-
-	void step() override {
-		rightText = _module->current_oversample == _os ? "✔" : "";
-	}
-};
 
 struct FilWidget : ModuleWidget {
 	FilWidget(Fil *module) {
@@ -247,9 +236,12 @@ struct FilWidget : ModuleWidget {
 		assert(a);
 		
 		menu->addChild(new MenuLabel());
-		menu->addChild(new OversampleFilMenuItem(a, "Oversample x2", 2));
-		menu->addChild(new OversampleFilMenuItem(a, "Oversample x4", 4));
-		menu->addChild(new OversampleFilMenuItem(a, "Oversample x8", 8));
+		// process() resets the resamplers when it sees the change (see Fil::oversampleUsed).
+		for (int os : {2, 4, 8}) {
+			menu->addChild(createCheckMenuItem(string::f("Oversample x%d", os), "",
+				[=]() { return a->current_oversample == os; },
+				[=]() { a->current_oversample = os; }));
+		}
 	}
 };
 

@@ -633,24 +633,6 @@ double Non::toVolt(double dB) {
 	return 5.0 * pow(10.0, (dB / 20.0));
 }
 
-struct MaximizerMenuItem : MenuItem {
-	Non* _module;
-
-	MaximizerMenuItem(Non* module, const char* label)
-	: _module(module)
-	{
-		this->text = label;
-	}
-
-	void onAction(const event::Action &e) override {
-		_module->maximizer = !_module->maximizer;
-	}
-
-	void step() override {
-		rightText = _module->maximizer == true ? "✔" : "";
-	}
-};
-
 struct NonWidget : ModuleWidget {
 	NonWidget(Non *module) {
 		setModule(module);
@@ -725,7 +707,7 @@ struct NonWidget : ModuleWidget {
 		assert(a);
 
 		menu->addChild(new MenuLabel());
-		menu->addChild(new MaximizerMenuItem(a, "Maximizer"));
+		menu->addChild(createBoolPtrMenuItem("Maximizer", "", &a->maximizer));
 	}
 };
 

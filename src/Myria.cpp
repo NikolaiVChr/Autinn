@@ -304,18 +304,6 @@ struct BigDisplay : TransparentWidget {
     }
 };
 
-struct ScrambleItem : MenuItem {
-    Myria* module;
-    void onAction(const event::Action& e) override {
-        module->scrambleChannels = !module->scrambleChannels;
-        module->reShuffle();
-    }
-    void step() override {
-        rightText = module->scrambleChannels ? "✔" : "";
-        MenuItem::step();
-    }
-};
-
 struct BigWidget : ModuleWidget {
     explicit BigWidget(Myria* module) {
         setModule(module);
@@ -362,10 +350,12 @@ struct BigWidget : ModuleWidget {
         if (!module) return;
 
         menu->addChild(new MenuEntry);
-        ScrambleItem* item = new ScrambleItem;
-        item->text = "Scramble Channel Routing";
-        item->module = module;
-        menu->addChild(item);
+        menu->addChild(createBoolMenuItem("Scramble Channel Routing", "",
+            [=]() { return module->scrambleChannels; },
+            [=](bool on) {
+                module->scrambleChannels = on;
+                module->reShuffle();
+            }));
     }
 };
 

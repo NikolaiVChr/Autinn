@@ -331,7 +331,7 @@ struct Scope : Module {
 		configInput(CV_TRIG_EXT_INPUT, "Ext. trigger");
 
 		// outputs
-		configInput(CV_TRIG_OUTPUT, "Trigger (ignore freezes and holdoff)");
+		configOutput(CV_TRIG_OUTPUT, "Trigger (ignore freezes and holdoff)");
 
 		// lights
 		configLight(TRIG_SOURCE_LIGHT_RGB, "Trigger source");
@@ -2508,24 +2508,6 @@ struct ScopeDisplay : OpaqueWidget {
 
 
 
-struct XYSourceItem : MenuItem {
-	Scope* module{};
-	int plotIndex{};  // 0 for Plot 1, 1 for Plot 2
-	int axis{};       // 0 for X, 1 for Y
-	int channel{};    // 0=A, 1=B, 2=C, 3=D, 4=Off
-
-	void onAction(const event::Action& e) override {
-		if (axis == 0) module->xySourceX[plotIndex] = channel;
-		else           module->xySourceY[plotIndex] = channel;
-	}
-
-	void step() override {
-		int current = (axis == 0) ? module->xySourceX[plotIndex] : module->xySourceY[plotIndex];
-		rightText = (current == channel) ? "✔" : "";
-		MenuItem::step();
-	}
-};
-
 struct XYPlotMenu : MenuItem {
 	Scope* module{};
 	int plotIndex{};
@@ -2557,258 +2539,16 @@ struct XYPlotMenu : MenuItem {
 			menu->addChild(label);
 
 			for (int c = 0; c < 5; c++) {
-				auto item = new XYSourceItem();
-				item->text = channels[c];
-				item->module = module;
-				item->plotIndex = plotIndex;
-				item->axis = a;
-				item->channel = c;
-				menu->addChild(item);
+				Scope* m = module;
+				const int plot = plotIndex;
+				const int axis = a;// 0 = X, 1 = Y
+				menu->addChild(createCheckMenuItem(channels[c], "",
+					[=]() { return (axis == 0 ? m->xySourceX : m->xySourceY)[plot] == c; },
+					[=]() { (axis == 0 ? m->xySourceX : m->xySourceY)[plot] = c; }));
 			}
 			if (a == 0) menu->addChild(new MenuSeparator());
 		}
 		return menu;
-	}
-};
-
-struct PolyViewItem : MenuItem {
-	Scope* module{};
-	int channel{};
-	int polyChannel{};
-
-	void onAction(const event::Action& e) override {
-		uint16_t mask = module->polyViewMask[channel].load();
-		mask ^= (1 << polyChannel);
-		module->polyViewMask[channel].store(mask);
-	}
-
-	void step() override {
-		uint16_t mask = module->polyViewMask[channel].load();
-		rightText = (mask & (1 << polyChannel)) ? "✔" : "";
-		MenuItem::step();
-	}
-};
-
-struct PolyTrigItem : MenuItem {
-	Scope* module{};
-	int channel{};
-	int polyChannel{};
-
-	void onAction(const event::Action& e) override {
-		module->polyTrig[channel].store(polyChannel);
-	}
-
-	void step() override {
-		rightText = (module->polyTrig[channel].load() == polyChannel) ? "✔" : "";
-		MenuItem::step();
-	}
-};
-
-struct PolyChannelMenu : MenuItem {
-	Scope* module{};
-	int channel{};
-
-	Menu* createChildMenu() override {
-		Menu* menu = new Menu();
-
-		auto viewLabel = new MenuLabel();
-		viewLabel->text = "View Channels";
-		menu->addChild(viewLabel);
-
-		for (int p = 0; p < 16; p++) {
-			auto item = new PolyViewItem();
-			item->text = string::f("Poly %d", p + 1);
-			item->module = module;
-			item->channel = channel;
-			item->polyChannel = p;
-			menu->addChild(item);
-		}
-
-		menu->addChild(new MenuSeparator());
-
-		auto trigLabel = new MenuLabel();
-		trigLabel->text = "Trigger Source";
-		menu->addChild(trigLabel);
-
-		for (int p = 0; p < 16; p++) {
-			auto item = new PolyTrigItem();
-			item->text = string::f("Poly %d", p + 1);
-			item->module = module;
-			item->channel = channel;
-			item->polyChannel = p;
-			menu->addChild(item);
-		}
-
-		return menu;
-	}
-};
-
-struct ShowCenterItem : MenuItem {
-	Scope* _module;
-
-	ShowCenterItem(Scope* module, const char* label)
-	: _module(module)
-	{
-		this->text = label;
-	}
-
-	void onAction(const event::Action &e) override {
-		_module->showCenterline = !_module->showCenterline;
-	}
-
-	void step() override {
-		rightText = _module->showCenterline == true ? "✔" : "";
-		MenuItem::step();
-	}
-};
-
-struct ShowBaseItem : MenuItem {
-	Scope* _module;
-
-	ShowBaseItem(Scope* module, const char* label)
-	: _module(module)
-	{
-		this->text = label;
-	}
-
-	void onAction(const event::Action &e) override {
-		_module->showBaselines = !_module->showBaselines;
-	}
-
-	void step() override {
-		rightText = _module->showBaselines == true ? "✔" : "";
-		MenuItem::step();
-	}
-};
-
-struct ShowGridItem : MenuItem {
-	Scope* _module;
-
-	ShowGridItem(Scope* module, const char* label)
-	: _module(module)
-	{
-		this->text = label;
-	}
-
-	void onAction(const event::Action &e) override {
-		_module->showGrid = !_module->showGrid;
-	}
-
-	void step() override {
-		rightText = _module->showGrid == true ? "✔" : "";
-		MenuItem::step();
-	}
-};
-
-struct ShowScanlineItem : MenuItem {
-	Scope* _module;
-
-	ShowScanlineItem(Scope* module, const char* label)
-	: _module(module)
-	{
-		this->text = label;
-	}
-
-	void onAction(const event::Action &e) override {
-		_module->showScanline = !_module->showScanline;
-	}
-
-	void step() override {
-		rightText = _module->showScanline == true ? "✔" : "";
-		MenuItem::step();
-	}
-};
-
-struct GridItem : MenuItem {
-	Scope* _module;
-	int _grid;
-
-	GridItem(Scope* module, const char* label, int grid)
-	: _module(module), _grid(grid)
-	{
-		// The slowest setting depends on the grid and the sample rate, so show it, with the sample rate
-		// it is for. Without the rate, "1 s/div" on 8 x 20 at 44.1/48 kHz reads as if that grid is never
-		// capped, but at 96 kHz and up it is.
-		const float slowest = std::min(std::pow(10.f, TIME_KNOB_MAX), module->maxTimeDiv(grid));
-		const float rate_kHz = module->sampleRate.load(std::memory_order_relaxed) / 1000.0f;
-		this->text = string::f("%s (slowest %.2g s/div at %g kHz)", label, slowest, rate_kHz);
-	}
-
-	void onAction(const event::Action &e) override {
-		_module->grid = _grid;
-	}
-
-	void step() override {
-		rightText = _module->grid == _grid ? "✔" : "";
-		MenuItem::step();
-	}
-};
-
-struct PeriodsMenuItem : MenuItem {
-	Scope* _module;
-	int _os;
-
-	PeriodsMenuItem(Scope* module, const char* label, int os)
-	: _module(module), _os(os)
-	{
-		this->text = label;
-	}
-
-	void onAction(const event::Action &e) override {
-		_module->autoTimePeriods = _os;
-	}
-
-	void step() override {
-		rightText = _module->autoTimePeriods == _os ? "✔" : "";
-		MenuItem::step();
-	}
-};
-
-struct ACItem : MenuItem {
-	Scope* _module;
-	int _os;
-
-	ACItem(Scope* module, const char* label, int os)
-	: _module(module), _os(os)
-	{
-		this->text = label;
-	}
-
-	void onAction(const event::Action& e) override {
-		_module->acCoupled[_os].store(!_module->acCoupled[_os].load());
-	}
-
-	void step() override {
-		rightText = _module->acCoupled[_os].load() ? "AC" : "DC";
-		MenuItem::step();
-	}
-};
-
-struct ACCouplingMenu : MenuItem {
-	Scope* module{};
-
-	Menu* createChildMenu() override {
-		Menu* menu = new Menu();
-		menu->addChild(new ACItem(module, "Channel A", 0));
-		menu->addChild(new ACItem(module, "Channel B", 1));
-		menu->addChild(new ACItem(module, "Channel C", 2));
-		menu->addChild(new ACItem(module, "Channel D", 3));
-		return menu;
-	}
-};
-
-struct RenderModeItem : MenuItem {
-	Scope* module{};
-	int channel{};
-
-	void onAction(const event::Action& e) override {
-		module->cvMode[channel] = !module->cvMode[channel];
-	}
-
-	void step() override {
-		// Label shows current state
-		rightText = module->cvMode[channel] ? "CV" : "Audio";
-		MenuItem::step();
 	}
 };
 
@@ -2945,44 +2685,68 @@ struct ScopeWidget : ModuleWidget {
 		assert(a);
 
 		menu->addChild(new MenuSeparator());
-		menu->addChild(new ShowGridItem(a, "Show grid"));
-		menu->addChild(new ShowBaseItem(a, "Show baselines"));
-		menu->addChild(new ShowCenterItem(a, "Show centerline"));
-		menu->addChild(new ShowScanlineItem(a, "Show scanline"));
+		menu->addChild(createBoolPtrMenuItem("Show grid", "", &a->showGrid));
+		menu->addChild(createBoolPtrMenuItem("Show baselines", "", &a->showBaselines));
+		menu->addChild(createBoolPtrMenuItem("Show centerline", "", &a->showCenterline));
+		menu->addChild(createBoolPtrMenuItem("Show scanline", "", &a->showScanline));
 
 		menu->addChild(new MenuLabel());
 
-		menu->addChild(new GridItem(a, "Grid  8 x 20 divisions", GRID_8X20));
-		menu->addChild(new GridItem(a, "Grid 12 x 30 divisions", GRID_12X30));
+		// The slowest setting depends on the grid and the sample rate, so show it, with the sample rate
+		// it is for. Without the rate, "1 s/div" on 8 x 20 at 44.1/48 kHz reads as if that grid is never
+		// capped, but at 96 kHz and up it is.
+		const std::pair<const char*, int> gridChoices[] = {{"Grid  8 x 20 divisions", GRID_8X20}, {"Grid 12 x 30 divisions", GRID_12X30}};
+		for (const auto& choice : gridChoices) {
+			const int grid = choice.second;
+			const float slowest = std::min(std::pow(10.f, TIME_KNOB_MAX), a->maxTimeDiv(grid));
+			const float rate_kHz = a->sampleRate.load(std::memory_order_relaxed) / 1000.0f;
+			menu->addChild(createCheckMenuItem(string::f("%s (slowest %.2g s/div at %g kHz)", choice.first, slowest, rate_kHz), "",
+				[=]() { return a->grid == grid; },
+				[=]() { a->grid = grid; }));
+		}
 
 		menu->addChild(new MenuLabel());
 
-		menu->addChild(new PeriodsMenuItem(a, "Auto-time periods  1", 1));
-		menu->addChild(new PeriodsMenuItem(a, "Auto-time periods  3", 3));
-		menu->addChild(new PeriodsMenuItem(a, "Auto-time periods 10", 10));
-		menu->addChild(new PeriodsMenuItem(a, "Auto-time periods 25", 25));
-		menu->addChild(new PeriodsMenuItem(a, "Auto-time periods 50", 50));
+		for (int periods : {1, 3, 10, 25, 50}) {
+			menu->addChild(createCheckMenuItem(string::f("Auto-time periods %2d", periods), "",
+				[=]() { return a->autoTimePeriods == periods; },
+				[=]() { a->autoTimePeriods = periods; }));
+		}
 
 		menu->addChild(new MenuLabel());
 
-		auto acMenu = new ACCouplingMenu();
-		acMenu->text = "AC Coupling (Block DC)";
-		acMenu->rightText = RIGHT_ARROW;
-		acMenu->module = a;
-		menu->addChild(acMenu);
+		// Checked = AC coupled (DC blocked).
+		menu->addChild(createSubmenuItem("AC Coupling (Block DC)", "", [=](Menu* acMenu) {
+			for (int ch = 0; ch < 4; ch++) {
+				acMenu->addChild(createBoolMenuItem(string::f("Channel %c", 'A' + ch), "",
+					[=]() { return a->acCoupled[ch].load(); },
+					[=](bool on) { a->acCoupled[ch].store(on); }));
+			}
+		}));
 
 		menu->addChild(new MenuLabel());
 
-		auto polyLabel = new MenuLabel();
-		polyLabel->text = "Polyphony";
-		menu->addChild(polyLabel);
-		for (int c = 0; c < 4; c++) {
-			auto item = new PolyChannelMenu();
-			item->text = string::f("Channel %c", 'A' + c);
-			item->rightText = RIGHT_ARROW;
-			item->module = a;
-			item->channel = c;
-			menu->addChild(item);
+		menu->addChild(createMenuLabel("Polyphony"));
+		for (int ch = 0; ch < 4; ch++) {
+			menu->addChild(createSubmenuItem(string::f("Channel %c", 'A' + ch), "", [=](Menu* polyMenu) {
+				polyMenu->addChild(createMenuLabel("View Channels"));
+				for (int p = 0; p < 16; p++) {
+					polyMenu->addChild(createBoolMenuItem(string::f("Poly %d", p + 1), "",
+						[=]() { return (a->polyViewMask[ch].load() & (1 << p)) != 0; },
+						[=](bool on) {
+							uint16_t mask = a->polyViewMask[ch].load();
+							mask = on ? (mask | (1 << p)) : (mask & ~(1 << p));
+							a->polyViewMask[ch].store(mask);
+						}));
+				}
+				polyMenu->addChild(new MenuSeparator());
+				polyMenu->addChild(createMenuLabel("Trigger Source"));
+				for (int p = 0; p < 16; p++) {
+					polyMenu->addChild(createCheckMenuItem(string::f("Poly %d", p + 1), "",
+						[=]() { return a->polyTrig[ch].load() == p; },
+						[=]() { a->polyTrig[ch].store(p); }));
+				}
+			}));
 		}
 
 		menu->addChild(new MenuSeparator());

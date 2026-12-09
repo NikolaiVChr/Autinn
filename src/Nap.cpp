@@ -75,7 +75,9 @@ struct Nap : Module {
 
 	float out_prev[16] = {0.1f};
 
-	int current_oversample = 2;
+	static constexpr int OVERSAMPLE_DEFAULT = 2;// new modules, Initialize, and invalid saved values
+	int current_oversample = OVERSAMPLE_DEFAULT;// set by the menu (UI thread)
+	int oversampleUsed = OVERSAMPLE_DEFAULT;// what process() last ran with, see process()
 
 	dsp::Upsampler<oversample2, 10> upsampler2[16];
 	dsp::Decimator<oversample2, 10> decimator2[16];
@@ -93,13 +95,13 @@ struct Nap : Module {
 		if (ext3) {
 			current_oversample = json_integer_value(ext3);
 			if (current_oversample != 2 and current_oversample != 4) {
-				current_oversample = 4;
+				current_oversample = OVERSAMPLE_DEFAULT;// was 4, unlike new modules and Initialize
 			}
 		}
 	}
 
 	void onReset(const ResetEvent& e) override {
-		current_oversample = 2;
+		current_oversample = OVERSAMPLE_DEFAULT;
 		Module::onReset(e);
 	}
 
@@ -116,6 +118,20 @@ void Nap::process(const ProcessArgs &args) {
 		return;
 	}
 
+	// The menu changes current_oversample from the UI thread. Read it once, so all of this sample uses one
+	// factor. When it changes, start the resamplers from silence, instead of from whatever they held when
+	// that factor was last used.
+	const int oversample = current_oversample;
+	if (oversample != oversampleUsed) {
+		for (int c = 0; c < 16; c++) {
+			upsampler2[c].reset();
+			decimator2[c].reset();
+			upsampler4[c].reset();
+			decimator4[c].reset();
+		}
+		oversampleUsed = oversample;
+	}
+
 	int channels = std::max(1, inputs[NAP_INPUT].getChannels());
 	outputs[NAP_OUTPUT].setChannels(channels);
 
@@ -125,17 +141,17 @@ void Nap::process(const ProcessArgs &args) {
 		float inInter [4];
 		float outBuf  [4];
 
-		if (current_oversample == oversample2) {
+		if (oversample == oversample2) {
 			upsampler2[c].process(pre, inInter);
-		} else if (current_oversample == oversample4) {
+		} else if (oversample == oversample4) {
 			upsampler4[c].process(pre, inInter);
 		}
 
-		for (int i = 0; i < current_oversample; i++) {
+		for (int i = 0; i < oversample; i++) {
 
 			// Distortion
 
-			float out = this->fwdEuler(out_prev[c], inInter[i], current_oversample);
+			float out = this->fwdEuler(out_prev[c], inInter[i], oversample);
 
 			if (!std::isfinite(out)) {
 				out = 0.0f;
@@ -149,7 +165,7 @@ void Nap::process(const ProcessArgs &args) {
 			outBuf[i] = x;
 		}
 		float final;
-		if (current_oversample == oversample2) {
+		if (oversample == oversample2) {
 			final = decimator2[c].process(outBuf);
 		} else {
 			final = decimator4[c].process(outBuf);
@@ -174,25 +190,6 @@ float Nap::fwdEuler(float out_prv, float in, int oversample) {
 float Nap::distort(float out_prv, float in) {
     return (in - out_prv) / 22.0f - 0.504f * sinh_fast_low(out_prv / 45.3f);
 }
-
-struct OversampleNapMenuItem : MenuItem {
-	Nap* _module;
-	int _os;
-
-	OversampleNapMenuItem(Nap* module, const char* label, int os)
-	: _module(module), _os(os)
-	{
-		this->text = label;
-	}
-
-	void onAction(const event::Action &e) override {
-		_module->current_oversample = _os;
-	}
-
-	void step() override {
-		rightText = _module->current_oversample == _os ? "✔" : "";
-	}
-};
 
 struct NapWidget : ModuleWidget {
 	NapWidget(Nap *module) {
@@ -220,8 +217,12 @@ struct NapWidget : ModuleWidget {
 		assert(a);
 		
 		menu->addChild(new MenuLabel());
-		menu->addChild(new OversampleNapMenuItem(a, "Oversample x2", 2));
-		menu->addChild(new OversampleNapMenuItem(a, "Oversample x4", 4));		
+		// process() resets the resamplers when it sees the change (see Nap::oversampleUsed).
+		for (int os : {2, 4}) {
+			menu->addChild(createCheckMenuItem(string::f("Oversample x%d", os), "",
+				[=]() { return a->current_oversample == os; },
+				[=]() { a->current_oversample = os; }));
+		}
 	}
 };
 
