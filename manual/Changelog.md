@@ -1,5 +1,6 @@
 ## Changelog
-2.6.39
+2.6.40
+* Lissajous: Fix that it used api calls that do not exist in metamodule.
 * Fluencerator: Context menu option Generator v2: melodies move mostly as sung melodies. Old patches keep v1.
 * Fluencerator: Context menu option rhythm: Floaty (default) or Structured, where phrases follow beats and bars and end on a held note.
 * Fluencerator: Fixed that the smallest limit on upward steps far above the tonic was never used.
