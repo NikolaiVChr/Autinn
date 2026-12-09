@@ -4,7 +4,10 @@
 * Fluencerator: Context menu option Generator v2: melodies move mostly as sung melodies. Old patches keep v1.
 * Fluencerator: Context menu option rhythm: Floaty (default) or Structured, where phrases follow beats and bars and end on a held note.
 * Fluencerator: Fixed that the smallest limit on upward steps far above the tonic was never used.
-* Myria: Fixed wrong notes when the root input is beyond about ±12.9 V or not a number.
+* Fluencerator: Fix that the new phrase and start of phrase output pulses could be timed wrongly.
+* Scope: More stable auto-time.
+* Scope: Added context menu option to choose trigger position on display.
+* Scope: Stop allocate buffers on audio thread.
 
 2.6.38
 * Make github's automated release builds include changelog automatically. 
