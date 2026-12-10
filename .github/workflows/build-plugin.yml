@@ -24,7 +24,7 @@ jobs:
           - { name: Linux,       os: ubuntu-latest,  postfix: lin-x64 }
           # macos-15-intel is GitHub's last Intel macOS runner (supported until fall 2027).
           - { name: MacOS-Intel, os: macos-15-intel, postfix: mac-x64 }
-          - { name: MacOS-ARM,   os: macos-latest,   postfix: mac-arm64 }
+          - { name: MacOS-ARM,   os: macos-15,   postfix: mac-arm64 }
     steps:
       - uses: actions/checkout@v6
         with:
