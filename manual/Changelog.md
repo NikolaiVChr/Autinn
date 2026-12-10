@@ -6,7 +6,6 @@
 * Fluencerator: Fixed that the smallest limit on upward steps far above the tonic was never used.
 * Fluencerator: Fix that the new phrase and start of phrase output pulses could be timed wrongly.
 * Scope: More stable auto-time.
-* Scope: Added context menu option to choose trigger position on display.
 * Scope: Stop allocate buffers on audio thread.
 * Scope: Added option to choose trigger position on display.
 * Scope: Plugging a cable into a channel input now picks CV or audio from what the cable comes from (context menu option, default to off for old patches).
