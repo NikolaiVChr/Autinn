@@ -335,13 +335,15 @@ Grid
 CV or audio drawing picked from the cable's source: cvModeAuto (not on MetaModule)
     When a cable is plugged into a channel input, onPortChange() (engine, any thread) sets
     inputCableChanged[ch]. ScopeWidget::step() (UI thread) clears it, finds the output at the other end
-    (getCompleteCablesOnPort()) and, if that is another output than last time (cableSourceModule/Port, kept
-    when the cable is pulled), asks outputSignalKind(): first the words of the output's name (GATE, CLOCK,
+    (getCompleteCablesOnPort()) and asks outputSignalKind(): first the words of the output's name (GATE, CLOCK,
     ENV, V/OCT... or AUDIO, WET, DRY), then the source module's tags (LFO, Sequencer... or Oscillator,
     Filter, Reverb...). CV or audio sets cvMode[ch]; unknown keeps it. Then cvAutoBlinkRequest[ch]
     (CV_AUTO_PICKED or CV_AUTO_UNKNOWN) makes updateLights() blink the CV light fast for CV_AUTO_BLINK_S,
     green or red; pressing the CV button ends the blinking. The CV light is an RGB light: white (all three)
     for CV, dark for audio.
-    The first step() only notes the sources: cables that exist then come from the patch (Rack adds them
+    This happens on every plug-in, also when the same cable goes back in (so it replaces a choice made
+    with the CV button since). An earlier version skipped an output the input had had before, which made
+    the blinking look random when moving a cable back and forth.
+    The first step() only clears the flags: cables that exist then come from the patch (Rack adds them
     after dataFromJson() and before the first step), so a saved choice never changes on load.
     cvModeAuto is saved; absent (old patches) means off. New modules and reset: on.

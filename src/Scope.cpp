@@ -3391,13 +3391,9 @@ static SignalKind outputSignalKind(Module* m, const int portId) {
 
 struct ScopeWidget : ModuleWidget {
 #ifndef METAMODULE
-	// For picking CV or audio from a cable's source (see step()): per channel input, the output its cable came
-	// from last (module id and output id). Kept when the cable is pulled, so plugging the same output back in
-	// (or Ctrl+Z putting a pulled cable back) picks nothing, and the user's own choice stays.
-	int64_t cableSourceModule[4] = {-1, -1, -1, -1};
-	int cableSourcePort[4] = {-1, -1, -1, -1};
-	// False until the first step(). The cables found then were already there (from the patch, or from a
-	// duplicate with cables, which Rack all adds before the first step), so their saved CV/audio stays.
+	// False until the first step(). For picking CV or audio from a cable's source (see step()): the cables
+	// that are there at the first step come from the patch (or from a duplicate with cables, which Rack all
+	// adds before the first step), so their saved CV/audio stays.
 	bool cableSourcesKnown = false;
 #endif
 
@@ -3530,19 +3526,20 @@ struct ScopeWidget : ModuleWidget {
 	}
 
 #ifndef METAMODULE
-	/// UI thread. When a cable from another output than before is plugged into a channel input, picks CV or
-	/// audio drawing for that channel from that output (see outputSignalKind()), if Scope::cvModeAuto. If it
-	/// can't tell, the channel keeps what it had. Either way the CV light then blinks for a moment: green when
-	/// picked, red when it couldn't tell.
+	/// UI thread. Every time a cable is plugged into a channel input, picks CV or audio drawing for that
+	/// channel from the output the cable comes from (see outputSignalKind()), if Scope::cvModeAuto. If it can't
+	/// tell, the channel keeps what it had. Either way the CV light then blinks for a moment: green when picked,
+	/// red when it couldn't tell. So every plug-in blinks, also when the same cable goes back in: that also
+	/// replaces a choice made with the CV button since (simpler to follow than remembering past sources).
 	void step() override {
 		ModuleWidget::step();
 		auto* a = dynamic_cast<Scope*>(module);
 		if (!a) return;// in the module browser
 		for (int ch = 0; ch < 4; ch++) {
-			// Only look at the cables after one of this input changed (see Scope::onPortChange()), and on the
-			// first step, so we don't search all cables in the rack every frame.
+			// Only after this input's cable changed (see Scope::onPortChange()), so we don't search all cables
+			// in the rack every frame. On the first step the flags are only cleared (see cableSourcesKnown).
 			const bool changed = a->inputCableChanged[ch].exchange(false);
-			if (!changed && cableSourcesKnown) continue;
+			if (!changed || !cableSourcesKnown || !a->cvModeAuto) continue;
 
 			// The output at the other end of the input's cable, if it has one.
 			Module* source = nullptr;
@@ -3557,12 +3554,8 @@ struct ScopeWidget : ModuleWidget {
 					}
 				}
 			}
-			if (!source) continue;// pulled: keep the last source, see cableSourceModule
-			if (source->id == cableSourceModule[ch] && sourcePort == cableSourcePort[ch]) continue;// same output as before
-			cableSourceModule[ch] = source->id;
-			cableSourcePort[ch] = sourcePort;
+			if (!source) continue;// pulled: nothing to pick from, the channel keeps what it had
 
-			if (!cableSourcesKnown || !a->cvModeAuto) continue;
 			const SignalKind kind = outputSignalKind(source, sourcePort);
 			if (kind != SIGNAL_UNKNOWN) a->cvMode[ch] = (kind == SIGNAL_CV);
 			a->cvAutoBlinkRequest[ch] = (kind != SIGNAL_UNKNOWN) ? CV_AUTO_PICKED : CV_AUTO_UNKNOWN;
