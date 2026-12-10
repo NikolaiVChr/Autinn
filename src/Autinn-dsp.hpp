@@ -25,16 +25,26 @@ using namespace rack::dsp;
 
 **/
 
-/** 1st order all-pass filter for dispersion */
+/**
+ * All-pass filter for dispersion: H(z) = (-c + z^-D) / (1 - c z^-D), D the (fractional) delay.
+ *
+ * Built as a normalized lattice: each sample, the input x and the delayed state s are turned by a rotation,
+ *     y = -c x + k s
+ *     w =  k x + c s      (w goes into the delay line, s comes out of it D samples later)
+ * with k = sqrt(1 - c^2). This has the same response as the textbook form y = -c x + x[n-D] + c y[n-D] when c
+ * stays put. But a rotation keeps the energy of (x, s) whatever c is, so changing c (tension modulation) can't
+ * make the filter ring up. The textbook form could: with c modulated at audio rate, Coil's chain of up to 24 of
+ * them gave spikes 30 times the input level. It also needs one delay line instead of two.
+ */
 struct AllPassFilter {
 private:
     // 8192 is plenty for spring reverb scatters (typically 1ms - 15ms)
     static constexpr int MAX_BUFFER = 8192;
-    float x_hist[MAX_BUFFER] = {};
-    float y_hist[MAX_BUFFER] = {};
+    float w_hist[MAX_BUFFER] = {};
     int writeHead = 0;
     float currentLength = 1.0f;
     float c = 0.0f; // Coefficient (tension)
+    float k = 1.0f; // sqrt(1 - c^2), see above
 public:
 
     /**
@@ -59,12 +69,12 @@ public:
     void setTension(const float tension) {
         // For springs, 0.1 to 0.8 is the sweet spot.
         c = clamp(tension, -0.999f, 0.999f);
+        k = std::sqrt(1.0f - c * c);
     }
 
     void reset() {
         for(int i = 0; i < MAX_BUFFER; i++) {
-            x_hist[i] = 0.0f;
-            y_hist[i] = 0.0f;
+            w_hist[i] = 0.0f;
         }
         writeHead = 0;
     }
@@ -82,20 +92,17 @@ public:
 
     float process(const float x) {
         // Calculate read head position
-        float readPos = (float)writeHead - currentLength;
+        const float readPos = (float)writeHead - currentLength;
 
-        float x_delayed = readSmooth(x_hist, readPos);
-        float y_delayed = readSmooth(y_hist, readPos);
+        // The state that went into the delay line currentLength samples ago
+        const float s = readSmooth(w_hist, readPos);
 
-        // y[n] = -c * x[n] + x[n-1] - c * y[n-1]
-        float y = x_delayed + c * (y_delayed - x);
-
+        // The rotation (see above)
+        const float y = -c * x + k * s;
         // Denormal protection
-        y += 1e-18f;
+        const float w = k * x + c * s + 1e-18f;
 
-        // Write to buffers
-        x_hist[writeHead] = x;
-        y_hist[writeHead] = y;
+        w_hist[writeHead] = w;
 
         writeHead++;
         if (writeHead >= MAX_BUFFER) writeHead = 0;

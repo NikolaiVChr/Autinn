@@ -98,6 +98,11 @@ struct SpringTank {
         for (auto & coil : ap) {
             coil.reset();
         }
+        // The spring's own delay line too: before, a reset kept it, so a NaN in it stayed even then.
+        for (float& b : buffer) {
+            b = 0.0f;
+        }
+        writeHead = 0;
     }
 
     float process(float input, float feedbackAmt, float inertia, float dampFreq, float sampleRate) {
@@ -128,7 +133,7 @@ struct SpringTank {
         // Write to Buffer
         // Add new input + feedback
         buffer[writeHead] = input + loopSignal;
-        
+
         // Increment head
         writeHead++;
         if (writeHead >= MAX_BUFFER_SIZE) writeHead = 0;
@@ -191,7 +196,7 @@ struct Coil : Module {
     SpringTank tankL;
     SpringTank tankR;
     dsp::SchmittTrigger pluckTrigger;
-    
+
     // For the noise burst
     int pluckTimer = 0;
     int curr_coils = 9;
@@ -199,10 +204,10 @@ struct Coil : Module {
     float lastSampleRate = 0.0f;
     bool legacyMode = false;
     int stepCounter = 0;
-    
+
     Coil() {
         config(NUM_PARAMS, NUM_INPUTS, NUM_OUTPUTS, NUM_LIGHTS);
-        
+
         configParam<Param3Digits>(DRIVE_PARAM, 0.f, 2.f, 1.f, "Drive");
         configParam<Param3Digits>(FEEDBACK_PARAM, 0.f, 1.2f, 0.85f, "Reflection"); // Goes > 1.0 for self oscillation
         configParam<Param3Digits>(MIX_PARAM, 0.f, 1.f, 1.f, "Mix");
@@ -281,6 +286,13 @@ struct Coil : Module {
         tankR.setCoils(curr_coils);
     }
 
+    /// A port's voltage, or 0 when it is not finite. NaN from a misbehaving module would otherwise get into the
+    /// springs' delay lines and stay there for good: the outputs would be NaN until the module is reset.
+    float finiteVoltage(const int id) {
+        const float v = inputs[id].getVoltage();
+        return std::isfinite(v) ? v : 0.f;
+    }
+
     static float toExp(float x) {
         // 0 to 1 to exp range
         return FREQ_MIN * std::exp2f( x*LOG2_FREQ_RANGE );
@@ -301,28 +313,28 @@ struct Coil : Module {
         }
 
 
-        float drive = params[DRIVE_PARAM].getValue() + (inputs[DRIVE_CV].getVoltage() * 0.3f);
+        float drive = params[DRIVE_PARAM].getValue() + (finiteVoltage(DRIVE_CV) * 0.3f);
         drive = clamp(drive, 0.f, 3.f);
 
-        float feedback = params[FEEDBACK_PARAM].getValue() + (inputs[FEEDBACK_CV].getVoltage() * 0.12f);
+        float feedback = params[FEEDBACK_PARAM].getValue() + (finiteVoltage(FEEDBACK_CV) * 0.12f);
         feedback = clamp(feedback, 0.f, 1.2f);
 
-        float mix = params[MIX_PARAM].getValue() + (inputs[MIX_CV].getVoltage() * 0.1f);
+        float mix = params[MIX_PARAM].getValue() + (finiteVoltage(MIX_CV) * 0.1f);
         mix = clamp(mix, 0.f, 1.f);
 
-        float inertiaMS = params[INERTIA_PARAM].getValue() + (inputs[INERTIA_CV].getVoltage() * 15.f);
+        float inertiaMS = params[INERTIA_PARAM].getValue() + (finiteVoltage(INERTIA_CV) * 15.f);
         inertiaMS = clamp(inertiaMS, 10.f, 160.f); // Allow a wider range via CV
         float inertiaSeconds = inertiaMS / 1000.0f;
 
-        float cv_damp =  std::exp2f(inputs[DAMP_CV].getVoltage());
+        float cv_damp =  std::exp2f(finiteVoltage(DAMP_CV));
         float dampFreq = clamp(Coil::toExp(params[DAMP_PARAM].getValue())*cv_damp, 20.f, 10000.f);
 
         if (++stepCounter >= 32) {
             stepCounter = 0;
 
-            float spacing = params[SCATTER_PARAM].getValue() + (inputs[SCATTER_CV].getVoltage() * 0.4f);
+            float spacing = params[SCATTER_PARAM].getValue() + (finiteVoltage(SCATTER_CV) * 0.4f);
             spacing = clamp(spacing, 0.05f, 4.0f);
-            float tension = params[TENSION_PARAM].getValue() + (inputs[TENSION_CV].getVoltage() * 0.1f);
+            float tension = params[TENSION_PARAM].getValue() + (finiteVoltage(TENSION_CV) * 0.1f);
             tension = clamp(tension, 0.05f, 0.95f);
 
             tankL.setSpacing(spacing, args.sampleRate);
@@ -332,8 +344,8 @@ struct Coil : Module {
         }
 
         // --- Audio Input Processing ---
-        float inL = inputs[SIGNAL_LEFT_INPUT].isConnected() ? inputs[SIGNAL_LEFT_INPUT].getVoltage() : inputs[SIGNAL_RIGHT_INPUT].getVoltage();
-        float inR = inputs[SIGNAL_RIGHT_INPUT].isConnected() ? inputs[SIGNAL_RIGHT_INPUT].getVoltage() : inputs[SIGNAL_LEFT_INPUT].getVoltage();
+        float inL = inputs[SIGNAL_LEFT_INPUT].isConnected() ? finiteVoltage(SIGNAL_LEFT_INPUT) : finiteVoltage(SIGNAL_RIGHT_INPUT);
+        float inR = inputs[SIGNAL_RIGHT_INPUT].isConnected() ? finiteVoltage(SIGNAL_RIGHT_INPUT) : finiteVoltage(SIGNAL_LEFT_INPUT);
 
         // Apply Drive
         float inL_scaled = inL * drive * 0.2f;
@@ -373,6 +385,16 @@ struct Coil : Module {
         // --- Process tank models ---
         float wetL = tankL.process(inL_scaled, feedback, inertiaSeconds, dampFreq, args.sampleRate);
         float wetR = tankR.process(inR_scaled, feedback, inertiaSeconds, dampFreq, args.sampleRate);
+
+        // Last resort, should the springs ever hold a non-finite value anyway: empty them, or it stays forever.
+        if (!std::isfinite(wetL)) {
+            tankL.reset();
+            wetL = 0.f;
+        }
+        if (!std::isfinite(wetR)) {
+            tankR.reset();
+            wetR = 0.f;
+        }
 
         wetL *= 5.0f;
         wetR *= 5.0f;

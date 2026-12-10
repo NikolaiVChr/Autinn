@@ -9,7 +9,7 @@
 * Scope: Added context menu option to choose trigger position on display.
 * Scope: Stop allocate buffers on audio thread.
 * Scope: Added option to choose trigger position on display.
-* Scope: Plugging a cable into a channel input now picks CV or audio from what the cable comes from (context menu option).
+* Scope: Plugging a cable into a channel input now picks CV or audio from what the cable comes from (context menu option, default to off for old patches).
 * Scope: A bunch of small misc. improvements.
 
 2.6.38
