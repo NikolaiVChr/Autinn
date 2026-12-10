@@ -438,6 +438,14 @@ struct Scope : Module {
 	// view). lastTriggerCount is fake when this is true: the rolled view became the previous trace when a
 	// real trigger came. A fake trigger has no pre-trigger part and no marker: it is the start of the view.
 	std::atomic<bool> lastTriggerFake = {false};
+	// Nothing is written while frozen, so after an unfreeze the samples from before the freeze are followed
+	// directly by the newer ones, as if the signal had gone on. Whatever shows the newest samples, rather than
+	// a capture (Auto's rolled view, and X-Y and the stats when they have no capture), only shows those from
+	// freshCount on, while freshActive is set: so it starts empty and fills with fresh samples, instead of
+	// rolling on with the old ones and joining them to the new. Set by unfreeze(); cleared once a whole buffer
+	// has been written since, so the count can't come round into it. See freshSamples().
+	std::atomic<uint32_t> freshCount = {0};
+	std::atomic<bool> freshActive = {false};
 	float edgeShift = 0.0f;// audio thread: the same for the last edge triggerDetect() found
 	// Audio thread: pre-trigger bookkeeping, see triggerResponse().
 	uint32_t captureEndCount = 0;     // writeCount when the last capture ended: its first sample after the capture
@@ -603,7 +611,7 @@ struct Scope : Module {
 
 		triggerValid = false;
 		prev_triggerValid = false;
-		frozen = false;
+		unfreeze();
 		freezePending = false;
 		period_s = 0.0;
 		samplesSinceTrigger = 0;
@@ -909,6 +917,9 @@ struct Scope : Module {
 		if (dspFrame > 1000) {
 			dspFrame = 0;
 			if (period_s > 3600.0) period_s = 0.0;
+			if (freshActive && writeCount.load(std::memory_order_relaxed) - freshCount.load(std::memory_order_relaxed) >= uint32_t(BUFFER_SIZE)) {
+				freshActive = false;// all samples in the buffer are from after the unfreeze now
+			}
 			readPolyphony();
 			updateLights();
 			readControls();
@@ -1183,6 +1194,26 @@ struct Scope : Module {
 		const uint32_t fakeTrigger = writeCount.load(std::memory_order_relaxed) - uint32_t(screen);
 		triggerIndex.store(int(fakeTrigger & BUFFER_MASK));//only used for freezing.
 		triggerCount.store(fakeTrigger);
+	}
+
+	/// Audio thread (or with the engine stopped): ends a freeze, if frozen. See freshCount.
+	void unfreeze() {
+		if (!frozen) return;
+		frozen = false;
+		const uint32_t now = writeCount.load(std::memory_order_relaxed);
+		freshCount.store(now);
+		freshActive.store(true);// after the count, so whoever sees it set sees the count too
+		// The next capture's pre-trigger part must be fresh as well (see preTriggerFilled).
+		captureEndCount = now;
+		preTriggerFilled = false;
+	}
+
+	/// UI thread: how many of the newest samples (up to the write count countWriteNow, read at the start of the
+	/// frame) may be shown together, as they are all from after the last unfreeze. See freshCount.
+	uint32_t freshSamples(const uint32_t countWriteNow) const {
+		if (!freshActive.load()) return uint32_t(BUFFER_SIZE);
+		const int32_t n = int32_t(countWriteNow - freshCount.load());
+		return n <= 0 ? 0u : std::min(uint32_t(n), uint32_t(BUFFER_SIZE));
 	}
 
 	void clearFreqHistory() {
@@ -1535,7 +1566,7 @@ struct Scope : Module {
 		}
 		if (trigModeKnob != trigMode) {
 			trigMode = trigModeKnob;
-			if (trigMode == TRIG_MODE_XY) frozen = false;
+			if (trigMode == TRIG_MODE_XY) unfreeze();
 			prev_triggerValid = false;
 			triggerValid = false;
 			holdoffTime_s = 0.0f;// stop holdoff when switching mode.
@@ -1566,7 +1597,7 @@ struct Scope : Module {
 		if (freezeBtnTrig.process(freezeBtn)) {
 			if (freezePending || frozen) {
 				if (frozen) holdoffTime_s = 0.0f;
-				frozen = false;
+				unfreeze();
 				freezePending = false;
 			} else if (trigMode == TRIG_MODE_XY) {
 				// In lissajous we freeze instantly
@@ -2277,6 +2308,7 @@ struct ScopeDisplay : OpaqueWidget {
 
 		int drawLimit_px = int(width_px)+1;
 		const bool holdoffActive = module->holdoffTime_s > 0.0f;
+		int64_t minOffsetNew = 0;// the new data's first sample offset that may be drawn (see the rolling part below)
 
 		// Snapshot the exact amount of safe data we can draw this frame
 		int rollingLookback = (int)samplesToDraw;
@@ -2316,6 +2348,9 @@ struct ScopeDisplay : OpaqueWidget {
 			// Scope::maxTimeDiv() keeps a screen within that, so the view always fills the width.
 			countAnchor = countWrite - uint32_t(rollingLookback);
 			idxAnchor = int(countAnchor & BUFFER_MASK);
+			// Right after an unfreeze, only the samples since (see Scope::freshCount): the left part stays empty
+			// until they fill the view.
+			minOffsetNew = std::max(int64_t(0), int64_t(rollingLookback) - int64_t(module->freshSamples(countWrite)));
 		}
 
 		// (There used to be a decimation step here, reading only every n-th sample of a pixel when it covered
@@ -2397,8 +2432,10 @@ struct ScopeDisplay : OpaqueWidget {
 				// but not past what this part may show (while recording: we bumped into old data).
 				// iterStart can be negative (the pixel left of the screen edge): the counts then wrap, which still
 				// gives the right samples.
+				// Not before minOffsetNew either (rolling right after an unfreeze).
 				MinMax mm;
-				Scope::scanMinMax(*sb, startCount, iterStart, int(std::min(int64_t(iterEnd), lengthHere)), countWrite, filled, mm);
+				const int64_t scanFrom = isNewData ? std::max(int64_t(iterStart), minOffsetNew) : int64_t(iterStart);
+				Scope::scanMinMax(*sb, startCount, int(scanFrom), int(std::min(int64_t(iterEnd), lengthHere)), countWrite, filled, mm);
 				const bool found = mm.found;
 				const float minV = mm.minV;
 				const float maxV = mm.maxV;
@@ -2524,6 +2561,12 @@ struct ScopeDisplay : OpaqueWidget {
 				// Past what this part may show (see lengthNew / lengthOld): nothing more to draw.
 				// Points only move right, and new data is always left of old data, so we can stop.
 				if (sampleOffset >= (isNewData ? lengthNew : lengthOld)) break;
+				// Rolling right after an unfreeze: not before the fresh samples (see minOffsetNew).
+				if (isNewData && sampleOffset < minOffsetNew) {
+					gap = true;
+					wasNewData = isNewData;
+					continue;
+				}
 
 				int readIndex = (startIdx + sampleOffset) & BUFFER_MASK;
 
@@ -2670,8 +2713,10 @@ struct ScopeDisplay : OpaqueWidget {
 			// Just draw latest data, ignoring triggers
 
 			// If buffer hasn't wrapped yet, we only have 'writeIndex' amount of data.
-			// Don't draw past what we have recorded.
+			// Don't draw past what we have recorded. Right after an unfreeze, only the samples since (see
+			// Scope::freshCount), or the line would join the old and the new.
 			int available = filled ? BUFFER_SIZE - BUFFER_GUARD : idxWrite;
+			available = std::min(available, int(module->freshSamples(countWrite)));
 
 			if (countMax > available) countMax = available;
 
@@ -2838,8 +2883,9 @@ struct ScopeDisplay : OpaqueWidget {
 				startIndex = int(countLastStart & BUFFER_MASK);
 				startCount = countLastStart;
 			} else {
-				// Scanning / Rolling
+				// Scanning / Rolling. Right after an unfreeze, only the samples since (see Scope::freshCount).
 				int available = bufferFilled ? BUFFER_SIZE - BUFFER_GUARD : idxWrite;
+				available = std::min(available, int(module->freshSamples(countWrite)));
 
 				if (samplesToScan > available) samplesToScan = available;
 

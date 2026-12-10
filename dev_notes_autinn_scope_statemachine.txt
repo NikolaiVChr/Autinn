@@ -183,6 +183,14 @@ autoTrigTimer_s = garbage
 triggerValid = maybe
 prev_triggerValid = maybe
 triggerCount = what is drawn (the capture, or the fake trigger in Auto). Not used by X-Y.
+How it is entered: at the end of a capture when a freeze is pending (Norm, Auto, Single), at once in X-Y,
+and at once while Auto is rolling: there is no sweep to finish there, so the fake trigger is put where
+the rolled view starts (setFakeTriggerAtRolledView()) and that view is frozen.
+Leaving it (unfreeze()): as nothing was written meanwhile, the samples from before the freeze are followed
+directly by the newer ones. Whatever shows the newest samples rather than a capture (Auto's rolled view,
+X-Y and the stats without a capture) shows only those from freshCount (the unfreeze) on, while
+freshActive: it starts empty and fills with fresh samples. And the next capture's pre-trigger part must be
+fresh too (captureEndCount, preTriggerFilled). A held capture stays on screen until the next trigger.
 
 
 Changing trigger mode or source: triggerValid, prev_triggerValid, recording = false, holdoffTime_s = 0.0f.
