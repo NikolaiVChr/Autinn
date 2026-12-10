@@ -1158,12 +1158,7 @@ struct Scope : Module {
 						lastTriggerShift.store(triggerShift.load(std::memory_order_relaxed));
 						lastTriggerIndex.store(triggerIndex.load(std::memory_order_relaxed));
 						lastTriggerCount.store(triggerCount.load(std::memory_order_relaxed));
-						triggerShift.store(0.0f);
-						// Fake trigger at the start of the rolled view (one screen back from the write head), see
-						// lastTriggerFake. Index and count must always be set together, so they describe the same sample.
-						const uint32_t fakeTrigger = writeCount.load(std::memory_order_relaxed) - uint32_t(screen);
-						triggerIndex.store(int(fakeTrigger & BUFFER_MASK));//only used for freezing.
-						triggerCount.store(fakeTrigger);
+						setFakeTriggerAtRolledView(screen);
 						recording.store(false);
 						triggerValid.store(false);
 						prev_triggerValid.store(false);
@@ -1178,6 +1173,16 @@ struct Scope : Module {
 				}
 			}
 		}
+	}
+
+	/// Makes the current trigger a fake one (see lastTriggerFake) at the start of Auto's rolled view: one
+	/// screen back from the write head, which is where the display draws it from. A freeze then shows what was
+	/// on screen. Index and count are set together, so they describe the same sample.
+	void setFakeTriggerAtRolledView(const int screen) {
+		triggerShift.store(0.0f);// before the count, see triggerShift
+		const uint32_t fakeTrigger = writeCount.load(std::memory_order_relaxed) - uint32_t(screen);
+		triggerIndex.store(int(fakeTrigger & BUFFER_MASK));//only used for freezing.
+		triggerCount.store(fakeTrigger);
 	}
 
 	void clearFreqHistory() {
@@ -1565,6 +1570,13 @@ struct Scope : Module {
 				freezePending = false;
 			} else if (trigMode == TRIG_MODE_XY) {
 				// In lissajous we freeze instantly
+				freezePending = false;
+				frozen = true;
+			} else if (trigMode == TRIG_MODE_AUTO && !triggerValid && !recording) {
+				// Auto is rolling: there is no sweep to finish, the screen just shows the newest samples. So freeze
+				// that at once. (Pending, it waited for the next Auto timeout, so it kept rolling for up to a screen.)
+				// The frozen display is drawn from the fake trigger, so put that where the rolled view starts now.
+				setFakeTriggerAtRolledView(screenSamples(getTimeDiv()));
 				freezePending = false;
 				frozen = true;
 			} else {
