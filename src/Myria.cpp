@@ -72,8 +72,17 @@ struct Myria : Module {
 
     int currentType = 0;
     float outputPitches[16] = {};
-    bool scrambleChannels = false;
+    // Read by the context menu (UI thread), changed only by process() and while the engine is locked
+    // (dataFromJson(), onReset()), hence atomic.
+    std::atomic<bool> scrambleChannels = {false};
+    // Which output channel each chord note goes to. Only changed by process() (see scrambleRequest) and while
+    // the engine is locked.
     int channelMap[16];
+    // Set by the context menu (UI thread): 0 to turn scrambling off, 1 to turn it on (with a new shuffle).
+    // process() applies it. Not done by the menu itself, as process() reads channelMap meanwhile: half way
+    // through a shuffle the map can send two notes to one channel, and the chord would then keep a wrong
+    // note until the next change. -1: nothing asked.
+    std::atomic<int> scrambleRequest = {-1};
 
     float lastRootPitch = -1000.f;
     int lastType = -1;
@@ -122,9 +131,11 @@ struct Myria : Module {
     }
     void onReset(const ResetEvent& e) override {
         scrambleChannels = false;
+        scrambleRequest = -1;
         Module::onReset(e);
     }
 
+    /// Audio thread (see scrambleRequest), or with the engine locked.
     void reShuffle() {
         for (int i = 0; i < 16; i++) channelMap[i] = i;
         if (scrambleChannels) {
@@ -137,7 +148,7 @@ struct Myria : Module {
 
     json_t* dataToJson() override {
         json_t* rootJ = json_object();
-        json_object_set_new(rootJ, "scrambleChannels", json_boolean(scrambleChannels));
+        json_object_set_new(rootJ, "scrambleChannels", json_boolean(scrambleChannels.load()));
 
         json_t* mapJ = json_array();
         for (int i = 0; i < 16; i++) {
@@ -162,6 +173,14 @@ struct Myria : Module {
     }
 
     void process(const ProcessArgs& args) override {
+        // Scrambling turned on or off from the context menu: apply it here, see scrambleRequest.
+        const int request = scrambleRequest.exchange(-1);
+        if (request >= 0) {
+            scrambleChannels = (request == 1);
+            reShuffle();
+            lastType = -1;// work the chord out again below, with the new map
+        }
+
         float rootPitch = inputs[ROOT_INPUT].getVoltage();
         // The note pool below only keeps notes within -4..5 V, reaching them by shifting the root up to
         // 8 octaves. A root beyond about +-12.9 V, or NaN from a misbehaving source, leaves the pool empty,
@@ -351,10 +370,10 @@ struct BigWidget : ModuleWidget {
 
         menu->addChild(new MenuEntry);
         menu->addChild(createBoolMenuItem("Scramble Channel Routing", "",
-            [=]() { return module->scrambleChannels; },
+            [=]() { return module->scrambleChannels.load(); },
             [=](bool on) {
-                module->scrambleChannels = on;
-                module->reShuffle();
+                // Applied by process(), see Myria::scrambleRequest.
+                module->scrambleRequest = on ? 1 : 0;
             }));
     }
 };
