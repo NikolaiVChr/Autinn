@@ -224,6 +224,7 @@ How far a capture is drawn
     left an empty band at the right after Auto time turned time/div up.)
 
 Buffer memory: buffer[input][poly channel]
+    Each is a ScopeBuffer: the samples, plus block summaries (see below).
     Only the UI thread allocates and frees buffers (Scope::manageBuffers(), called by ScopeDisplay::step()),
     never the audio thread. A new poly channel on a cable gets a buffer within a few frames (4 per frame);
     one no cable has had for about 2 s is freed, but not while frozen. Those 2 s are audio time (counted
@@ -235,6 +236,23 @@ Buffer memory: buffer[input][poly channel]
     Until a new channel's buffer is there, that channel is not recorded; its zeroed buffer shows 0 V.
     Without a UI (headless), and on MetaModule while the Scope is not on screen, the display is not stepped:
     then poly channels 2-16 are not recorded.
+
+Block summaries: ScopeBuffer::block(), bigBlock(), Scope::scanMinMax()
+    For every block of 16 samples, and every big block of 256, the lowest and highest sample and where in
+    the block each first is. Blocks are aligned to the sample counts, not to the screen.
+    They belong to the UI thread: the audio thread only writes samples. ScopeBuffer::block() works a
+    summary out from the samples the first time it is needed and keeps it, stamped with the count of the
+    block's first sample; when the ring has come round, the stamp no longer matches and it is worked out
+    again. So the UI thread does the blocks written since the last frame, plus a whole screen once when it
+    is first drawn. A block is only worked out when it is wholly in the buffer (sampleInBuffer() on its
+    first and last sample), so from complete samples: a block the write head is in never is (its rest is a
+    lap old, within BUFFER_GUARD of being overwritten; BUFFER_GUARD >= the big block size).
+    writeCount is stored with release, and the display loads it with acquire, so the samples behind it are
+    visible: on ARM a stale sample would otherwise stay in a kept summary, not just for one frame.
+    When a pixel covers many samples, scanMinMax() reads the single samples at the two ends of its range,
+    then blocks, then big blocks in the middle. So every sample is counted once, in its own pixel, and a
+    pulse shorter than a pixel is never missed (reading every n-th sample, as before, missed them).
+    Used by the zoomed out drawing (bars in audio mode, the min/max line in CV mode) and the stats' min/max.
 
 bufferFilled
     The ring has wrapped at least once, so every position holds real samples.

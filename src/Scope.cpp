@@ -83,8 +83,6 @@ static constexpr float TRIG_FOUND_TIMER = 0.1f;
 // display
 static constexpr float WAVE_PX_OFFSET = 0.5f;
 static constexpr float WAVE_START_PX = -1.0;
-static constexpr float WAVEFORM_SAMPLES_PER_PX = 64.0f;
-static constexpr float WAVEFORM_PX_PER_SAMPLE = 1.0f/WAVEFORM_SAMPLES_PER_PX;
 static constexpr int XY_SAMPLE_DECIMATION = 6000;// 6000 points is enough to look like a smooth curve on a 1080p screen.
 static constexpr int STATS_DECIMATION_THRESHOLD = 24000;//   scanning up to 16,000 before we bother optimizing.
 static constexpr float STROKE_WAVE = 0.8f;
@@ -162,6 +160,125 @@ struct TimeDivQuantity : ParamQuantity {
 
 // Holdoff knob. At its lowest setting there is no holdoff at all (see HOLDOFF_ZERO_S),
 // so the tooltip shows Off there instead of 0.0001 s.
+// Samples per block in a ScopeBuffer's summaries. Blocks are aligned to the sample counts (and so to the
+// buffer indices): block n holds the samples counted 16n to 16n + 15, wherever the screen or a trigger is.
+// Big blocks are the same with 256 samples (16 blocks), so a pixel covering many samples needs few reads.
+static constexpr int BLOCK_SHIFT = 4;
+static constexpr int BLOCK_SIZE = 1 << BLOCK_SHIFT;// 16
+static constexpr int BLOCK_MASK = BLOCK_SIZE - 1;
+static constexpr int BIG_BLOCK_SHIFT = 8;
+static constexpr int BIG_BLOCK_SIZE = 1 << BIG_BLOCK_SHIFT;// 256
+static constexpr int BIG_BLOCK_MASK = BIG_BLOCK_SIZE - 1;
+// A (big) block the write head is in is never wholly in the buffer, as its samples past the head are a
+// lap old and so within BUFFER_GUARD of being overwritten (see Scope::sampleInBuffer()). So a summary is
+// only ever worked out from a complete block, never one that mixes this lap with the last.
+static_assert(BUFFER_GUARD >= BIG_BLOCK_SIZE, "a block summary must never be worked out while its block is being written");
+
+// The lowest and highest sample of one block, and where in the block each first is (0 to its size - 1).
+struct BlockSummary {
+	float minV = 0.0f;
+	float maxV = 0.0f;
+	uint8_t minPos = 0;
+	uint8_t maxPos = 0;
+	// Which samples this summary is of: the count of the block's first sample, with bit 0 set (block starts
+	// are multiples of 16, so that bit is free). 0, as when allocated, is then never a match.
+	uint32_t stamp = 0;
+
+	/// Add the block's next sample, at pos. < and >, not <= and >=: keep where each is the first time.
+	void add(const float v, const uint8_t pos) {
+		if (v < minV) {
+			minV = v;
+			minPos = pos;
+		}
+		if (v > maxV) {
+			maxV = v;
+			maxPos = pos;
+		}
+	}
+};
+
+// The recorded samples of one input's poly channel, plus a summary of each block of them.
+// When a pixel covers many samples, the display reads the summaries of the blocks that lie wholly inside the
+// pixel, and only the single samples at its two ends, so it finds the true lowest and highest sample without
+// reading them all (see Scope::scanMinMax()). Reading every n-th sample instead could miss short pulses.
+// The audio thread only writes the samples. The summaries are the UI thread's: it works one out from the
+// samples the first time it needs it, and keeps it (see block()). The audio thread so pays nothing for them,
+// and the UI thread only for the blocks written since the last frame, plus once for a whole screen when it
+// is first drawn (when time/div changes, the blocks stay the same: they are aligned to the counts).
+struct ScopeBuffer {
+	float samples[BUFFER_SIZE] = {};
+	mutable BlockSummary blocks[BUFFER_SIZE / BLOCK_SIZE] = {};// UI thread only
+	mutable BlockSummary bigBlocks[BUFFER_SIZE / BIG_BLOCK_SIZE] = {};// UI thread only
+
+	/// UI thread: the summary of the block whose first sample has this count. The whole block must be in the
+	/// buffer (see Scope::sampleInBuffer()): then its samples are all written and none is being overwritten,
+	/// so the summary is right, and stays right for as long as the block is in the buffer. When the ring has
+	/// come round and the block holds newer samples, their count differs from the stamp, so it is worked out again.
+	const BlockSummary& block(const uint32_t count) const {
+		const int index = int(count & BUFFER_MASK);
+		BlockSummary& s = blocks[index >> BLOCK_SHIFT];
+		const uint32_t stamp = count | 1u;
+		if (s.stamp != stamp) {
+			s.minV = s.maxV = samples[index];
+			s.minPos = s.maxPos = 0;
+			for (int pos = 1; pos < BLOCK_SIZE; pos++) {
+				s.add(samples[index + pos], uint8_t(pos));// a block never crosses the buffer's end
+			}
+			s.stamp = stamp;
+		}
+		return s;
+	}
+
+	/// UI thread: the same for a big block, worked out from its blocks.
+	const BlockSummary& bigBlock(const uint32_t count) const {
+		BlockSummary& s = bigBlocks[(count & BUFFER_MASK) >> BIG_BLOCK_SHIFT];
+		const uint32_t stamp = count | 1u;
+		if (s.stamp != stamp) {
+			const BlockSummary& first = block(count);
+			s.minV = first.minV;
+			s.maxV = first.maxV;
+			s.minPos = first.minPos;
+			s.maxPos = first.maxPos;
+			for (int i = 1; i < BIG_BLOCK_SIZE / BLOCK_SIZE; i++) {
+				// a later block only wins when it is lower or higher, so the first time is kept
+				const BlockSummary& b = block(count + uint32_t(i * BLOCK_SIZE));
+				if (b.minV < s.minV) {
+					s.minV = b.minV;
+					s.minPos = uint8_t(i * BLOCK_SIZE + b.minPos);
+				}
+				if (b.maxV > s.maxV) {
+					s.maxV = b.maxV;
+					s.maxPos = uint8_t(i * BLOCK_SIZE + b.maxPos);
+				}
+			}
+			s.stamp = stamp;
+		}
+		return s;
+	}
+};
+
+// Lowest and highest of a set of samples, and where (an offset) each first is. See Scope::scanMinMax().
+struct MinMax {
+	float minV = 100.0f;
+	float maxV = -100.0f;
+	int minOffset = 0;
+	int maxOffset = 0;
+	bool found = false;
+
+	/// Add samples in the order they came.
+	void add(const float v, const int sampleOffset) {
+		if (v < minV) {
+			minV = v;
+			minOffset = sampleOffset;
+		}
+		if (v > maxV) {
+			maxV = v;
+			maxOffset = sampleOffset;
+		}
+		found = true;
+	}
+};
+
 // Tooltip of the trigger source light: says what the trigger is doing (see TRIG_STATUS_SCANNING).
 struct TriggerStatusLightInfo : LightInfo {
 	std::string getDescription() override;
@@ -256,11 +373,11 @@ struct Scope : Module {
 	// Poly channel 1 of each input is allocated in the constructor and always kept, so a mono cable is
 	// recorded from the start, also when there is no UI (headless, or on MetaModule while the Scope is not
 	// on screen).
-	std::atomic<float*> buffer[4][16]{};
-	float* bufferAudio[4][16]{};
+	std::atomic<ScopeBuffer*> buffer[4][16]{};
+	ScopeBuffer* bufferAudio[4][16]{};
 	std::atomic<uint32_t> bufferEpoch = {0};
 	// UI thread only, see manageBuffers():
-	float* bufferRetired[4][16]{};        // unpublished, waiting to be freed
+	ScopeBuffer* bufferRetired[4][16]{};  // unpublished, waiting to be freed
 	uint32_t bufferRetiredEpoch[4][16]{}; // bufferEpoch right after it was unpublished
 	bool bufferUnused[4][16]{};           // the cable has not had this poly channel since bufferUnusedSince
 	uint32_t bufferUnusedSince[4][16]{};  // bufferEpoch when that started
@@ -444,7 +561,7 @@ struct Scope : Module {
 
 			// Allocate only poly channel 1 here. The UI thread allocates the others when a cable brings them,
 			// see manageBuffers().
-			float* first = new float[BUFFER_SIZE]{};
+			ScopeBuffer* first = new ScopeBuffer();
 			buffer[ch][0].store(first);
 			bufferAudio[ch][0] = first;
 			for (int poly = 1; poly < 16; poly++) {
@@ -460,8 +577,8 @@ struct Scope : Module {
 		for (int ch = 0; ch < 4; ch++) {
 			for (int poly = 0; poly < 16; poly++) {
 				// The engine no longer runs process() for us here, so nothing else uses them.
-				delete[] buffer[ch][poly].load();
-				delete[] bufferRetired[ch][poly];
+				delete buffer[ch][poly].load();
+				delete bufferRetired[ch][poly];
 			}
 		}
 	}
@@ -739,7 +856,7 @@ struct Scope : Module {
 				if (!isFrozen) {
 					// bufferAudio, not buffer: see buffer for why
 					if (bufferAudio[c][polyCh] != nullptr) {
-						bufferAudio[c][polyCh][writeIndex.load(std::memory_order_relaxed)] = val;
+						bufferAudio[c][polyCh]->samples[writeIndex.load(std::memory_order_relaxed)] = val;
 					}
 				}
 
@@ -771,7 +888,11 @@ struct Scope : Module {
 			const int currentWrite = (writeIndex.load(std::memory_order_relaxed)+1) & BUFFER_MASK;
 			writeIndex.store(currentWrite,std::memory_order_relaxed);
 			// Advance the running count together with the index, so writeIndex == writeCount & BUFFER_MASK.
-			writeCount.store(writeCount.load(std::memory_order_relaxed) + 1u, std::memory_order_relaxed);
+			// Release: the samples written above are visible to the UI thread before the count that says they
+			// are there. The display keeps block summaries worked out from them (see ScopeBuffer::block()), so
+			// on a CPU that may reorder stores (ARM: MetaModule, Apple silicon) a stale sample would otherwise
+			// stay in a summary for as long as the block is on screen, not just for one frame.
+			writeCount.store(writeCount.load(std::memory_order_relaxed) + 1u, std::memory_order_release);
 			if (currentWrite == 0) bufferFilled.store(true);
 
 			// Here we used to set triggerValid / prev_triggerValid to false when the write head reached
@@ -1182,6 +1303,68 @@ struct Scope : Module {
 		return age >= 1 && age <= oldest;
 	}
 
+	/// UI thread: adds to mm the samples of buffer b with sample offsets from 'from' up to (not including) 'to',
+	/// counted from the sample with count firstCount. Only samples still in the buffer (see sampleInBuffer()).
+	/// Exact and cheap: a block or big block (see BLOCK_SIZE) that lies wholly in the range and is wholly in
+	/// the buffer is read from its summary (ScopeBuffer::block()); the rest (the ends of the range, or a block
+	/// the write head is in or that is partly overwritten) sample by sample. Each sample is so counted once,
+	/// and only in its range.
+	static void scanMinMax(const ScopeBuffer& b, const uint32_t firstCount, const int from, const int to,
+	                       const uint32_t countWriteNow, const bool filled, MinMax& mm) {
+		if (to <= from) return;
+		if (sampleInBuffer(firstCount + uint32_t(from), countWriteNow, filled) && sampleInBuffer(firstCount + uint32_t(to - 1), countWriteNow, filled)) {
+			// The usual case: the whole range is in the buffer (its first and last sample are, and it is one
+			// run of samples), so every block in it is complete, and nothing needs checking one by one.
+			// From both ends inward: single samples up to a block boundary, blocks up to a big block boundary,
+			// and big blocks in the middle.
+			int o = from;
+			uint32_t count = firstCount + uint32_t(from);// wraps right for a negative from too
+			for (; o < to && (count & BLOCK_MASK) != 0; o++, count++) {
+				mm.add(b.samples[count & BUFFER_MASK], o);
+			}
+			for (; to - o >= BLOCK_SIZE && (count & BIG_BLOCK_MASK) != 0; o += BLOCK_SIZE, count += BLOCK_SIZE) {
+				addBlock(b.block(count), o, mm);
+			}
+			for (; to - o >= BIG_BLOCK_SIZE; o += BIG_BLOCK_SIZE, count += BIG_BLOCK_SIZE) {
+				addBlock(b.bigBlock(count), o, mm);
+			}
+			for (; to - o >= BLOCK_SIZE; o += BLOCK_SIZE, count += BLOCK_SIZE) {
+				addBlock(b.block(count), o, mm);
+			}
+			for (; o < to; o++, count++) {
+				mm.add(b.samples[count & BUFFER_MASK], o);
+			}
+			return;
+		}
+		// Part of the range is not in the buffer (overwritten, or not written yet): check as we go.
+		int o = from;
+		while (o < to) {
+			const uint32_t count = firstCount + uint32_t(o);
+			if ((count & BLOCK_MASK) == 0 && to - o >= BLOCK_SIZE
+			    && sampleInBuffer(count, countWriteNow, filled) && sampleInBuffer(count + BLOCK_MASK, countWriteNow, filled)) {
+				addBlock(b.block(count), o, mm);
+				o += BLOCK_SIZE;
+			} else {
+				if (sampleInBuffer(count, countWriteNow, filled)) {
+					mm.add(b.samples[count & BUFFER_MASK], o);
+				}
+				o++;
+			}
+		}
+	}
+
+	/// Adds a block's summary to mm, the block starting at sample offset o.
+	static void addBlock(const BlockSummary& block, const int o, MinMax& mm) {
+		// in the order they came, so mm keeps where each is the first time
+		if (block.minPos <= block.maxPos) {
+			mm.add(block.minV, o + block.minPos);
+			mm.add(block.maxV, o + block.maxPos);
+		} else {
+			mm.add(block.maxV, o + block.maxPos);
+			mm.add(block.minV, o + block.minPos);
+		}
+	}
+
 	float maxTimeDiv() const {
 		return maxTimeDiv(grid.load(std::memory_order_relaxed));
 	}
@@ -1272,16 +1455,16 @@ struct Scope : Module {
 				// counted up twice since. The first count up may belong to a refresh that loaded the pointer
 				// before we unpublished it; the second refresh started after, so it loaded nullptr.
 				if (bufferRetired[ch][poly] != nullptr && uint32_t(bufferEpoch.load() - bufferRetiredEpoch[ch][poly]) >= 2u) {
-					delete[] bufferRetired[ch][poly];
+					delete bufferRetired[ch][poly];
 					bufferRetired[ch][poly] = nullptr;
 				}
 
-				float* b = buffer[ch][poly].load(std::memory_order_relaxed);// only this thread stores it
+				ScopeBuffer* b = buffer[ch][poly].load(std::memory_order_relaxed);// only this thread stores it
 				if (poly < channels) {
 					bufferUnused[ch][poly] = false;
 					if (b == nullptr && allocations < ALLOCATIONS_PER_FRAME) {
 						// Zeroed, so the part of the screen from before this channel existed shows 0 V.
-						buffer[ch][poly].store(new float[BUFFER_SIZE]{});
+						buffer[ch][poly].store(new ScopeBuffer());
 						allocations++;
 					}
 				} else if (b != nullptr && poly > 0 && bufferRetired[ch][poly] == nullptr && !frozen.load(std::memory_order_relaxed)) {
@@ -1304,7 +1487,7 @@ struct Scope : Module {
 
 	/// The buffer of an input's poly channel for drawing, or nullptr if it has none (yet).
 	/// UI thread only: buffers are only freed on that thread, so it stays valid for the whole frame.
-	const float* displayBuffer(int ch, int poly) const {
+	const ScopeBuffer* displayBuffer(int ch, int poly) const {
 		return buffer[ch][poly].load(std::memory_order_relaxed);
 	}
 
@@ -1560,8 +1743,6 @@ struct ScopeDisplay : OpaqueWidget {
 	float lastTrigLevel = -999.0f;
 	float trigVisibilityTimer = 0.0f;
 
-	mutable int cachedIteratorStep = 1;
-	mutable double lastSamplesPerPixel = 0.0f;
 
 	const float column0 = 0.0f;
 	const float column1 = 0.975f*1.0f/6.0f;
@@ -2003,8 +2184,9 @@ struct ScopeDisplay : OpaqueWidget {
 	float drawWaveform(const DrawArgs& args, int ch, NVGcolor color, float strokeWidth, int poly, float px_step) const {
 		float scale = module->scale[ch];
 		if (scale < -0.5f) return -100.0f;
-		const float* buf = module->displayBuffer(ch, poly);
-		if (buf == nullptr) return -100.0f;
+		const ScopeBuffer* sb = module->displayBuffer(ch, poly);
+		if (sb == nullptr) return -100.0f;
+		const float* buf = sb->samples;
 		float offset = module->offset[ch];
 		float timePerDiv_s = module->getTimeDiv();
 
@@ -2039,17 +2221,16 @@ struct ScopeDisplay : OpaqueWidget {
 		// If a pixel covers more time, we switch to min/max bars.
 		float aliasingThreshold = 0.5f * module->sampleRate / 20000.0f;
 
-		bool zoomedOut = samplesPerPixel > aliasingThreshold && !module->cvMode[ch];
+		// CV mode draws a line instead of bars, but it must not drop samples either: picking one sample per
+		// pixel (as the zoomed in drawing does) missed short pulses, which fell between the picked samples.
+		// So from more than one sample per pixel it goes through the same per pixel min/max as the bars, see
+		// the zoomed out branch.
+		const bool cv = module->cvMode[ch];
+		bool zoomedOut = cv ? samplesPerPixel > 1.0 : samplesPerPixel > aliasingThreshold;
 
 		nvgBeginPath(args.vg);
 		nvgStrokeColor(args.vg, color);
 
-		int iteratorStep = 1;
-		aliasingThreshold = std::min(aliasingThreshold * 8.0f, WAVEFORM_SAMPLES_PER_PX);
-		if (samplesPerPixel > aliasingThreshold) {
-			iteratorStep = (int)(samplesPerPixel / aliasingThreshold);
-			if (iteratorStep < 1) iteratorStep = 1;
-		}
 
 		bool isRolling = !idxValid && !frozen && trigMode == TRIG_MODE_AUTO;
 		// If we are waiting for a trigger in NORM/SOLO mode, keep the screen completely blank
@@ -2125,31 +2306,9 @@ struct ScopeDisplay : OpaqueWidget {
 			idxAnchor = int(countAnchor & BUFFER_MASK);
 		}
 
-		// update the quality setting?
-		// If we are not recording (rolling/Scanning), we update continuously so the UI is responsive.
-		// If we are recording, we only update at the very start of the sweep (first ~2 pixels).
-		// This guarantees the entire scanline uses the same decimation factor.
-		bool startOfScan = sSinceTrig < (samplesPerPixel * 2.0);
-		bool shouldUpdate = !recording || startOfScan;
-
-		// Only update the cached step if the zoom changed by > 0.1%
-		// This filters out floating point jitter and keeps the peaks from flickering due to varying decimation.
-		auto changeRatio = 1.0f;
-		if (lastSamplesPerPixel > 0.0) {
-			changeRatio = static_cast<float>(std::abs(samplesPerPixel - lastSamplesPerPixel) / lastSamplesPerPixel);
-		}
-		if (shouldUpdate || changeRatio > 0.001f || iteratorStep == 1) {
-			// User moved the knob significantly, update decimation amount
-			cachedIteratorStep = iteratorStep;
-			lastSamplesPerPixel = samplesPerPixel;
-		}
-
-		// Use the stable cached value, to avoid varying decimation from display frame to frame make peaks flicker.
-		// If we use samplesPerPixel here, the signal jitters. We must use the cached value.
-		if (lastSamplesPerPixel > 0.0f) {
-			samplesPerPixel = lastSamplesPerPixel;
-		}
-		iteratorStep = cachedIteratorStep;
+		// (There used to be a decimation step here, reading only every n-th sample of a pixel when it covered
+		// many, and a cached samples per pixel to keep that step from changing during a sweep. Every sample
+		// is counted now, through the block summaries, see Scope::scanMinMax(), so neither is needed.)
 
 		bool first = true;
 
@@ -2173,8 +2332,7 @@ struct ScopeDisplay : OpaqueWidget {
 
 				// If we drawing past writeIndex, then we draw old data from previous trigger.
 				// else we draw from current trigger.
-				const int startIdx = isNewData ? idxAnchor : idxOldAnchor;
-				const uint32_t startCount = isNewData ? countAnchor : countOldAnchor;// same sample as startIdx
+				const uint32_t startCount = isNewData ? countAnchor : countOldAnchor;// the count of this part's first sample
 
 				if (!isNewData && !idxLastValid) {
 					// We are asked to draw history, but we have no history yet.
@@ -2223,28 +2381,39 @@ struct ScopeDisplay : OpaqueWidget {
 				}
 				*/
 
-				float minV = 100.0f;
-				float maxV = -100.0f;
-				bool found = false;
-				for (int readIndexOffset = iterStart; readIndexOffset < iterEnd; readIndexOffset += iteratorStep) {
-					if (readIndexOffset >= lengthHere) {
-						// end of what this part may show (while recording: we bumped into old data)
-						break;
-					}
-					// The count of this sample is startCount + readIndexOffset (the index is startIdx + offset).
-					// readIndexOffset can be negative (the pixel left of the screen edge): the unsigned
-					// addition then wraps, which still gives the right count.
-					if (!Scope::sampleInBuffer(startCount + uint32_t(readIndexOffset), countWrite, filled)) {
-						continue;
-					}
-					int readIndexRaw = (startIdx + readIndexOffset) & BUFFER_MASK;
-					const float v = buf[readIndexRaw];
-					if (v < minV) minV = v;
-					if (v > maxV) maxV = v;
-					found = true;
-				}
+				// The lowest and highest sample of this pixel, all of its samples counted (see Scope::scanMinMax()),
+				// but not past what this part may show (while recording: we bumped into old data).
+				// iterStart can be negative (the pixel left of the screen edge): the counts then wrap, which still
+				// gives the right samples.
+				MinMax mm;
+				Scope::scanMinMax(*sb, startCount, iterStart, int(std::min(int64_t(iterEnd), lengthHere)), countWrite, filled, mm);
+				const bool found = mm.found;
+				const float minV = mm.minV;
+				const float maxV = mm.maxV;
+				const int minOffset = mm.minOffset;// where minV and maxV are (first time), for CV mode
+				const int maxOffset = mm.maxOffset;
 
-				if (found) {
+				if (found && cv) {
+					// CV: a line through this pixel's lowest and highest sample, each drawn where it really is
+					// (see shiftNew) and in the order they came. A slow ramp then stays a clean line, a step stays
+					// a step, and a pulse shorter than a pixel still shows as a spike.
+					const double shift = isNewData ? shiftNew : shiftOld;
+					const bool minFirst = minOffset <= maxOffset;
+					const int offset1 = minFirst ? minOffset : maxOffset;
+					const int offset2 = minFirst ? maxOffset : minOffset;
+					const float y1 = clamp(volt2PxVert(minFirst ? minV : maxV, offset, scale), -10000.0f, box.size.y+10000.0f);
+					const float y2 = clamp(volt2PxVert(minFirst ? maxV : minV, offset, scale), -10000.0f, box.size.y+10000.0f);
+					const float px1 = float((double(offset1) + shift) / samplesPerPixel)*px_step+WAVE_PX_OFFSET;
+					const float px2 = float((double(offset2) + shift) / samplesPerPixel)*px_step+WAVE_PX_OFFSET;
+					if (first || gap || (wasNewData && !isNewData)) {
+						nvgMoveTo(args.vg, px1, y1);
+						first = false;
+						gap = false;
+					} else {
+						nvgLineTo(args.vg, px1, y1);
+					}
+					if (offset2 != offset1) nvgLineTo(args.vg, px2, y2);
+				} else if (found) {
 					float yTop = volt2PxVert(maxV, offset, scale);
 					float yBottom = volt2PxVert(minV, offset, scale);
 
@@ -2453,8 +2622,8 @@ struct ScopeDisplay : OpaqueWidget {
 		bool idxValid = module->triggerValid.load();
 		bool idxLastValid = module->prev_triggerValid.load();
 
-		const float* signalX = module->displayBuffer(chX, polyX); // Channel A
-		const float* signalY = module->displayBuffer(chY, polyY); // Channel B
+		const float* signalX = module->displayBuffer(chX, polyX)->samples; // Channel A (checked for nullptr by drawAllXY())
+		const float* signalY = module->displayBuffer(chY, polyY)->samples; // Channel B
 
 		const float timePerDiv = module->getTimeDiv();
 
@@ -2649,10 +2818,13 @@ struct ScopeDisplay : OpaqueWidget {
 			bool enoughOld = idxLastValid && Scope::sampleInBuffer(countLastStart, countWrite, bufferFilled) && Scope::sampleInBuffer(countLastStart + uint32_t(samplesToScan - 1), countWrite, bufferFilled);
 
 			int startIndex;
+			uint32_t startCount;// the count of the sample at startIndex
 			if (enough) {
 				startIndex = int(countStart & BUFFER_MASK);
+				startCount = countStart;
 			} else if (enoughOld) {
 				startIndex = int(countLastStart & BUFFER_MASK);
+				startCount = countLastStart;
 			} else {
 				// Scanning / Rolling
 				int available = bufferFilled ? BUFFER_SIZE - BUFFER_GUARD : idxWrite;
@@ -2662,11 +2834,10 @@ struct ScopeDisplay : OpaqueWidget {
 				if (samplesToScan <= 0) continue;
 
 				startIndex = (idxWrite - samplesToScan) & BUFFER_MASK;
+				startCount = countWrite - uint32_t(samplesToScan);
 			}
 
 
-			float minV = 100.0f;
-			float maxV = -100.0f;
 			double sum = 0.0;
 			double sumSq = 0.0;
 			int count = 0;
@@ -2675,14 +2846,19 @@ struct ScopeDisplay : OpaqueWidget {
 			if (samplesToScan > STATS_DECIMATION_THRESHOLD) step = (int)std::ceil(float(samplesToScan) / STATS_DECIMATION_THRESHOLD);
 
 			int poly = module->polyTrig[ch].load();
-			const float* buf = module->displayBuffer(ch, poly);
-			if (buf == nullptr) continue;
+			const ScopeBuffer* sb = module->displayBuffer(ch, poly);
+			if (sb == nullptr) continue;
+
+			// Min and max of every sample, through the block summaries (see Scope::scanMinMax()), so a short
+			// pulse always counts. Average and RMS can do with every step-th sample.
+			MinMax mm;
+			Scope::scanMinMax(*sb, startCount, 0, samplesToScan, countWrite, bufferFilled, mm);
+			const float minV = mm.found ? mm.minV : 0.0f;
+			const float maxV = mm.found ? mm.maxV : 0.0f;
 
 			for (int i = 0; i < samplesToScan; i += step) {
 				const int idx = (startIndex + i) & BUFFER_MASK;
-				const float v = buf[idx];
-				if (v < minV) minV = v;
-				if (v > maxV) maxV = v;
+				const float v = sb->samples[idx];
 				sum += v;
 				sumSq += double(v)*double(v);
 				count++;
