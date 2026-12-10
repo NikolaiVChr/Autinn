@@ -72,9 +72,9 @@ Range: **100 µs** to **10 s**. Turning holdoff fully counter-clockwise turns it
 * **NORM:** Updates the display **only** when a valid trigger event occurs. The screen remains blank if a trigger is not found.
 * **SINGLE:** Waits for a single valid trigger event, updates the screen once, and then automatically engages FREEZE.
 * **X-Y:** Lissajous mode.  
-Maps **Channel A -> X<sub>1</sub>** and **Channel B -> Y<sub>1</sub>**.  
-Maps **Channel C -> X<sub>2</sub>** and **Channel D -> Y<sub>2</sub>**.  
-Good for viewing stereo phase, complex harmonic motion, or vector synthesis.
+  Maps **Channel A -> X₁** and **Channel B -> Y₁**.\
+  Maps **Channel C -> X₂** and **Channel D -> Y₂**.\
+  Useful for viewing stereo phase, complex harmonic motion, or vector synthesis.
 
 ![Autinn Scope X-Y](images/scope-xy-2.png)
 
