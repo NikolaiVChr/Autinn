@@ -2,8 +2,15 @@
 
 #include "Autinn.hpp"
 #include "Autinn-dsp.hpp"
+#include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <set>
+#include <string>
+#include <vector>
+#ifndef METAMODULE
+#include <tag.hpp>// module tags, for outputSignalKind(). rack.hpp doesn't include it.
+#endif
 
 #ifdef METAMODULE
 // MetaModule has about 290MB for all modules and plugins together, so we use 1MB per poly channel instead of 4MB.
@@ -44,6 +51,14 @@ constexpr int TRIG_SOURCE_EXT = 4;
 static constexpr float TRIG_HYSTERESIS = 0.1f; // will be multiplied by V/Div except for ext. trigger
 static constexpr float AUTO_TIME_KNOB_OFF = 50.0f;
 static constexpr float BLINK_HZ = 2.0f;
+// After a cable is plugged into a channel input and CV or audio was to be picked from its source (see
+// Scope::cvModeAuto), the CV light blinks fast this long: green when it was picked, red when the source
+// didn't tell and the channel kept what it had. Then it shows the channel's choice again (white = CV).
+static constexpr float CV_AUTO_BLINK_S = 1.5f;
+static constexpr float CV_AUTO_BLINK_HZ = 5.0f;// on/off cycles per second
+constexpr int CV_AUTO_NONE = 0;// no blinking asked for
+constexpr int CV_AUTO_PICKED = 1;// picked: blink green
+constexpr int CV_AUTO_UNKNOWN = 2;// could not tell: blink red
 constexpr int TRIG_MODE_AUTO = 0; // wait TRIG_AUTO_MIN_TIMEOUT then trigger even if no trigger found
 constexpr int TRIG_MODE_NORM = 1; // wait forever for trigger to be found
 constexpr int TRIG_MODE_SOLO = 2; // freeze when finding trigger
@@ -347,7 +362,7 @@ struct Scope : Module {
 		ENUMS(FREEZE_LIGHT_RGB, 3),
 		AUTO_TIME_LIGHT,
 		TRIG_FOUND_LIGHT,
-		ENUMS(CV_OR_AUDIO_LIGHT, 4),
+		ENUMS(CV_OR_AUDIO_LIGHT_RGB, 4 * 3),// per channel red, green, blue (all three: white)
 		NUM_LIGHTS
 	};
 
@@ -421,6 +436,15 @@ struct Scope : Module {
 	std::atomic<bool> bufferFilled = {false}; // We wrapped the buffers at least once, so they has no garbage.
 	DCBlocker dcBlockers[4][16];
 	float lastSampleTime = 1.0f/44100.0f;
+	// Set by onPortChange() when a cable is plugged into or pulled from a channel input. ScopeWidget::step()
+	// clears it and only then looks for the cable's source, so it does not search the cables every frame.
+	std::atomic<bool> inputCableChanged[4] = {};
+	// Set by ScopeWidget::step() when it has tried to pick CV or audio for a channel (CV_AUTO_PICKED or
+	// CV_AUTO_UNKNOWN): updateLights() then blinks that channel's CV light green or red for CV_AUTO_BLINK_S.
+	// cvAutoBlink_s counts that down and cvAutoBlinkResult holds the colour (both audio thread only).
+	std::atomic<int> cvAutoBlinkRequest[4] = {};
+	float cvAutoBlink_s[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+	int cvAutoBlinkResult[4] = {CV_AUTO_NONE, CV_AUTO_NONE, CV_AUTO_NONE, CV_AUTO_NONE};
 	// for detecting freq:
 	float prevTrigSignal = 0.0f;
 	float prevFraction = 0.0f;
@@ -480,7 +504,14 @@ struct Scope : Module {
 	std::atomic<int> trigSource = {0}; // 0-3: Channel, 4: Ext
 	std::atomic<int> autoTimePeriods = {3};
 	std::atomic<int> triggerPosition = {TRIG_POS_LEFT};// see TRIG_POS_LEFT. Set from the UI thread, read by process() and the display
-	bool cvMode[4] = {false, false, false, false};
+	// Per channel: draw for CV rather than audio (see ScopeDisplay::drawWaveform()). Toggled by the CV buttons
+	// on the audio thread, and set by ScopeWidget::step() on the UI thread when it picks it from a cable's
+	// source, hence atomic.
+	std::atomic<bool> cvMode[4] = {};
+	// Pick CV or audio from what a cable that gets plugged into a channel input comes from (see
+	// ScopeWidget::step()). Set from the context menu. On for new modules, off in patches saved before it
+	// existed, so these keep working as they did.
+	std::atomic<bool> cvModeAuto = {true};
 	std::atomic<bool> acCoupled[4]{};
 	std::vector<int> xySourceX = {0, 2};
 	std::vector<int> xySourceY = {1, 3};
@@ -549,7 +580,7 @@ struct Scope : Module {
 		configLight(AUTO_TIME_LIGHT, "Auto time");
 		configLight(TRIG_FOUND_LIGHT, "Trigger found");
 		for (int i = 0; i < 4; i++) {
-			configLight(CV_OR_AUDIO_LIGHT+i, "Input is CV");
+			configLight(CV_OR_AUDIO_LIGHT_RGB + 3 * i, "Input is CV");
 		}
 
 		//configParam(DEBUG_1, 0.1f, 2.0f, STROKE_WAVE, "DEBUG STROKE", " px");
@@ -599,6 +630,9 @@ struct Scope : Module {
 				filter.reset();
 			}
 			cvMode[c] = false;
+			cvAutoBlinkRequest[c] = CV_AUTO_NONE;
+			cvAutoBlink_s[c] = 0.0f;
+			cvAutoBlinkResult[c] = CV_AUTO_NONE;
 			acCoupled[c].store(false);
 			polyViewMask[c].store(0xFFFF);
 		}
@@ -638,6 +672,7 @@ struct Scope : Module {
 		showStats = STATS_ONE;
 		autoTimePeriods = 3;
 		triggerPosition = TRIG_POS_LEFT;
+		cvModeAuto = true;// as a new module
 		captureEndCount = writeCount.load();
 		preTriggerFilled = false;
 
@@ -676,6 +711,7 @@ struct Scope : Module {
 			json_array_append_new(modesJ, json_boolean(cvMode[i]));
 		}
 		json_object_set_new(rootJ, "renderModes", modesJ);
+		json_object_set_new(rootJ, "cvModeAuto", json_boolean(cvModeAuto.load()));
 
 		json_t* xyX = json_array();
 		json_t* xyY = json_array();
@@ -785,6 +821,10 @@ struct Scope : Module {
 				if (cvJ) cvMode[i] = json_is_true(cvJ);
 			}
 		}
+
+		json_t* autoJ = json_object_get(rootJ, "cvModeAuto");
+		// absent in old patches: off, so they don't change how they work (see cvModeAuto)
+		cvModeAuto = autoJ ? json_is_true(autoJ) : false;
 
 		json_t* xyX = json_object_get(rootJ, "xySourceX");
 		json_t* xyY = json_object_get(rootJ, "xySourceY");
@@ -1216,6 +1256,16 @@ struct Scope : Module {
 		return n <= 0 ? 0u : std::min(uint32_t(n), uint32_t(BUFFER_SIZE));
 	}
 
+	/// Rack calls this when a cable is plugged into or pulled from one of our ports: on the thread that changed
+	/// the cable (normally the UI thread), with the engine locked. Also for each cable while a patch loads, after
+	/// dataFromJson(). Only noted here, see inputCableChanged.
+	void onPortChange(const PortChangeEvent& e) override {
+		if (e.type == Port::INPUT && e.portId >= A_INPUT && e.portId <= D_INPUT) {
+			inputCableChanged[e.portId - A_INPUT] = true;
+		}
+		Module::onPortChange(e);
+	}
+
 	void clearFreqHistory() {
 		for (int i = 0; i < PERIOD_HISTORY_SIZE; i++) periodHistory[i] = 0.0;
 		periodHistoryIndex = 0;
@@ -1549,6 +1599,7 @@ struct Scope : Module {
 			bool cvModeBtn = (bool)params[CV_OR_AUDIO_PARAM + ch].getValue();
 			if (cvModeTrig[ch].process(cvModeBtn)) {
 				cvMode[ch] = !cvMode[ch];
+				cvAutoBlink_s[ch] = 0.0f;// the user decided: show it at once
 			}
 		}
 
@@ -1699,8 +1750,31 @@ struct Scope : Module {
 				break;
 		}
 
+		// The CV lights: white when the channel draws for CV, dark for audio. Right after a cable was plugged in
+		// and CV or audio was to be picked from its source, the light blinks fast for a moment instead: green
+		// when it was picked, red when the source didn't tell (see cvAutoBlinkRequest).
+		const float lightTime_s = 1001.0f * lastSampleTime;// updateLights() runs every 1001 samples, see process()
 		for (int ch = 0; ch < 4; ch++) {
-			lights[CV_OR_AUDIO_LIGHT + ch].setBrightness(float(cvMode[ch]));
+			const int request = cvAutoBlinkRequest[ch].exchange(CV_AUTO_NONE);
+			if (request != CV_AUTO_NONE) {
+				cvAutoBlink_s[ch] = CV_AUTO_BLINK_S;
+				cvAutoBlinkResult[ch] = request;
+			}
+			const float white = float(cvMode[ch].load());
+			float red = white;
+			float green = white;
+			float blue = white;
+			if (cvAutoBlink_s[ch] > 0.0f) {
+				cvAutoBlink_s[ch] -= lightTime_s;
+				// on for the first half of each cycle, counted from the end of the blinking
+				const bool on = std::fmod(std::max(cvAutoBlink_s[ch], 0.0f) * CV_AUTO_BLINK_HZ, 1.0f) >= 0.5f;
+				red = (on && cvAutoBlinkResult[ch] == CV_AUTO_UNKNOWN) ? 1.0f : 0.0f;
+				green = (on && cvAutoBlinkResult[ch] == CV_AUTO_PICKED) ? 1.0f : 0.0f;
+				blue = 0.0f;
+			}
+			lights[CV_OR_AUDIO_LIGHT_RGB + 3 * ch + 0].setBrightness(red);
+			lights[CV_OR_AUDIO_LIGHT_RGB + 3 * ch + 1].setBrightness(green);
+			lights[CV_OR_AUDIO_LIGHT_RGB + 3 * ch + 2].setBrightness(blue);
 		}
 
 		bool lissajous = trigMode==TRIG_MODE_XY;
@@ -3230,7 +3304,103 @@ struct XYPlotMenu : MenuItem {
 	}
 };
 
+#ifndef METAMODULE
+// Picking CV or audio drawing for a channel from the output its cable comes from (see Scope::cvModeAuto and
+// ScopeWidget::step()). Not on MetaModule: it has no cable widgets to find that output with, so there the CV
+// buttons are all there is.
+
+enum SignalKind { SIGNAL_UNKNOWN, SIGNAL_CV, SIGNAL_AUDIO };
+
+/// The words of a port name, in upper case, with digits at either end taken off: "Gate 1" gives GATE, and
+/// "1V/Oct pitch" gives VOCT and PITCH. '/' and '&' are dropped rather than split on, so V/OCT and S&H stay one
+/// word each (VOCT, SH).
+static std::vector<std::string> portNameWords(const std::string& name) {
+	std::vector<std::string> words;
+	std::string word;
+	auto finishWord = [&]() {
+		size_t first = 0;
+		size_t end = word.size();
+		while (first < end && std::isdigit((unsigned char) word[first])) first++;
+		while (end > first && std::isdigit((unsigned char) word[end - 1])) end--;
+		if (end > first) words.push_back(word.substr(first, end - first));
+		word.clear();
+	};
+	for (const char c : name) {
+		if (c == '/' || c == '&') continue;
+		if (std::isalnum((unsigned char) c)) {
+			word += char(std::toupper((unsigned char) c));
+		} else {
+			finishWord();
+		}
+	}
+	finishWord();
+	return words;
+}
+
+/// What output portId of module m most likely carries. First by the words of the output's name. If they say
+/// nothing (or both), by the module's tags. Both or neither: unknown.
+static SignalKind outputSignalKind(Module* m, const int portId) {
+	// Words in output names. Not the waveform names (SINE, SAW, SQUARE, TRI...): LFOs and VCOs both have them.
+	// Nor PULSE (VCOs) or MOD (ring modulators).
+	static const std::set<std::string> cvWords = {
+		"GATE", "GATES", "TRIG", "TRIGS", "TRIGGER", "TRIGGERS", "RETRIG", "RETRIGGER",
+		"CLOCK", "CLK", "RESET", "RUN", "START", "STOP", "EOC", "EOR",
+		"ENV", "ENVELOPE", "EG", "ADSR", "LFO", "CV", "VOCT", "VOCTAVE", "PITCH",
+		"STEP", "SEQ", "SEQUENCE", "VEL", "VELOCITY", "PRESSURE", "AFTERTOUCH", "WHEEL",
+		"RANDOM", "RND", "SH"};
+	static const std::set<std::string> audioWords = {"AUDIO", "WET", "DRY"};
+	// Rack's module tags (as tag::getTag() names them). Those that say little either way (Mixer, Utility, VCA,
+	// Attenuator, Function generator, Switch...) are in neither.
+	static const std::set<std::string> cvTags = {
+		"Arpeggiator", "Clock generator", "Clock modulator", "Controller", "Envelope follower",
+		"Envelope generator", "Logic", "Low-frequency oscillator", "MIDI", "Quantizer", "Random",
+		"Sample and hold", "Sequencer", "Slew limiter"};
+	static const std::set<std::string> audioTags = {
+		"Chorus", "Compressor", "Delay", "Distortion", "Drum", "Dynamics", "Effect", "Equalizer", "Filter",
+		"Flanger", "Granular", "Limiter", "Low-pass gate", "Noise", "Oscillator", "Phaser", "Physical modeling",
+		"Recording", "Reverb", "Ring modulator", "Sampler", "Speech", "Synth voice", "Vocoder", "Waveshaper"};
+
+	auto decide = [](const bool cv, const bool audio) {
+		if (cv == audio) return SIGNAL_UNKNOWN;
+		return cv ? SIGNAL_CV : SIGNAL_AUDIO;
+	};
+
+	if (portId >= 0 && portId < (int) m->outputInfos.size() && m->outputInfos[portId]) {
+		bool cv = false;
+		bool audio = false;
+		for (const std::string& word : portNameWords(m->outputInfos[portId]->getName())) {
+			if (cvWords.count(word)) cv = true;
+			if (audioWords.count(word)) audio = true;
+		}
+		const SignalKind byName = decide(cv, audio);
+		if (byName != SIGNAL_UNKNOWN) return byName;
+	}
+	if (m->model) {
+		bool cv = false;
+		bool audio = false;
+		for (const int tagId : m->model->tagIds) {
+			const std::string tagName = tag::getTag(tagId);
+			if (cvTags.count(tagName)) cv = true;
+			if (audioTags.count(tagName)) audio = true;
+		}
+		return decide(cv, audio);
+	}
+	return SIGNAL_UNKNOWN;
+}
+#endif
+
 struct ScopeWidget : ModuleWidget {
+#ifndef METAMODULE
+	// For picking CV or audio from a cable's source (see step()): per channel input, the output its cable came
+	// from last (module id and output id). Kept when the cable is pulled, so plugging the same output back in
+	// (or Ctrl+Z putting a pulled cable back) picks nothing, and the user's own choice stays.
+	int64_t cableSourceModule[4] = {-1, -1, -1, -1};
+	int cableSourcePort[4] = {-1, -1, -1, -1};
+	// False until the first step(). The cables found then were already there (from the patch, or from a
+	// duplicate with cables, which Rack all adds before the first step), so their saved CV/audio stays.
+	bool cableSourcesKnown = false;
+#endif
+
 	explicit ScopeWidget(Scope* module) {
 		setModule(module);
 		setPanel(createPanel(asset::plugin(pluginInstance, "res/ScopeModule.svg")));
@@ -3276,7 +3446,8 @@ struct ScopeWidget : ModuleWidget {
 			addParam(createParamCentered<RoundSmallAutinnKnob>(Vec(x, yRow2-(yRow2-yRow1)/4.0f), module, Scope::SCALE_A_PARAM + i));
 			addInput(createInputCentered<InPortAutinn>(Vec(x+HALF_KNOB_SMALL, yRow2+HALF_KNOB_SMALL), module, Scope::A_INPUT + i));
 			addParam(createParamCentered<RoundCVButtonSmallAutinn>(Vec(x-HALF_KNOB_SMALL, yRow2+HALF_KNOB_SMALL), module, Scope::CV_OR_AUDIO_PARAM +i));
-			addChild(createLightCentered<SmallLight<WhiteLight>>(Vec(x-HALF_KNOB_SMALL + 6, yRow2+HALF_KNOB_SMALL + 12), module, Scope::CV_OR_AUDIO_LIGHT + i));
+			// White for CV. Blinks green or red after a cable is plugged in, see Scope::updateLights().
+			addChild(createLightCentered<SmallLight<RedGreenBlueLight>>(Vec(x-HALF_KNOB_SMALL + 6, yRow2+HALF_KNOB_SMALL + 12), module, Scope::CV_OR_AUDIO_LIGHT_RGB + 3 * i));
 		}
 
 		// Time
@@ -3358,6 +3529,48 @@ struct ScopeWidget : ModuleWidget {
 		addOutput(createOutputCentered<OutPortAutinn>(Vec(xExtTrig, yRow1), module, Scope::CV_TRIG_OUTPUT));
 	}
 
+#ifndef METAMODULE
+	/// UI thread. When a cable from another output than before is plugged into a channel input, picks CV or
+	/// audio drawing for that channel from that output (see outputSignalKind()), if Scope::cvModeAuto. If it
+	/// can't tell, the channel keeps what it had. Either way the CV light then blinks for a moment: green when
+	/// picked, red when it couldn't tell.
+	void step() override {
+		ModuleWidget::step();
+		auto* a = dynamic_cast<Scope*>(module);
+		if (!a) return;// in the module browser
+		for (int ch = 0; ch < 4; ch++) {
+			// Only look at the cables after one of this input changed (see Scope::onPortChange()), and on the
+			// first step, so we don't search all cables in the rack every frame.
+			const bool changed = a->inputCableChanged[ch].exchange(false);
+			if (!changed && cableSourcesKnown) continue;
+
+			// The output at the other end of the input's cable, if it has one.
+			Module* source = nullptr;
+			int sourcePort = -1;
+			PortWidget* input = getInput(Scope::A_INPUT + ch);
+			if (input && APP->scene && APP->scene->rack) {
+				for (CableWidget* cable : APP->scene->rack->getCompleteCablesOnPort(input)) {
+					if (cable->outputPort && cable->outputPort->module) {
+						source = cable->outputPort->module;
+						sourcePort = cable->outputPort->portId;
+						break;
+					}
+				}
+			}
+			if (!source) continue;// pulled: keep the last source, see cableSourceModule
+			if (source->id == cableSourceModule[ch] && sourcePort == cableSourcePort[ch]) continue;// same output as before
+			cableSourceModule[ch] = source->id;
+			cableSourcePort[ch] = sourcePort;
+
+			if (!cableSourcesKnown || !a->cvModeAuto) continue;
+			const SignalKind kind = outputSignalKind(source, sourcePort);
+			if (kind != SIGNAL_UNKNOWN) a->cvMode[ch] = (kind == SIGNAL_CV);
+			a->cvAutoBlinkRequest[ch] = (kind != SIGNAL_UNKNOWN) ? CV_AUTO_PICKED : CV_AUTO_UNKNOWN;
+		}
+		cableSourcesKnown = true;
+	}
+#endif
+
 	void appendContextMenu(Menu* menu) override {
 		auto* a = dynamic_cast<Scope*>(module);
 		assert(a);
@@ -3414,6 +3627,13 @@ struct ScopeWidget : ModuleWidget {
 					[=](bool on) { a->acCoupled[ch].store(on); }));
 			}
 		}));
+
+#ifndef METAMODULE
+		// See Scope::cvModeAuto.
+		menu->addChild(createBoolMenuItem("Auto-pick CV/audio when patching", "",
+			[=]() { return a->cvModeAuto.load(); },
+			[=](bool on) { a->cvModeAuto.store(on); }));
+#endif
 
 		menu->addChild(new MenuLabel());
 

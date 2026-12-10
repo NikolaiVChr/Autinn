@@ -26,7 +26,7 @@ Each of the four channels (A, B, C, D) features independent controls:
 * **Scale:** Sets the vertical sensitivity (Volts per Division).  
 Range: **5 mV/Div** to **20 V/Div**.
 * **OFF:** Disables the channel processing and hides it from the display.
-* **CV:** Toggles between rendering optimized for audio or CV.
+* **CV:** Toggles between rendering optimized for audio or CV. When you plug in a cable, it is picked from what the cable comes from: the light blinks green when it picked, or red when it could not tell and kept the setting. This can be turned off in the context menu.
 
 ## Timebase (Horizontal)
 
