@@ -52,6 +52,8 @@ struct Boomerang : Module {
 		configInput(CV_INPUT, "CV");
 	}
 
+	static constexpr float POST_LIMIT = 12.0f;
+
 	void process(const ProcessArgs &args) override;
 };
 
@@ -69,7 +71,9 @@ void Boomerang::process(const ProcessArgs &args) {
 
 	if (outputs[POST_OUTPUT].isConnected()) {
 		float in = inputs[POST_INPUT].getVoltage();
-		float out = in/level;
+		// Post undoes the Pre gain, so at low gain it amplifies a lot (1000x at the lowest setting). Whatever
+		// comes back from the saturator is then limited to Rack's +-12 V, instead of reaching kilovolts.
+		float out = clamp(in/level, -POST_LIMIT, POST_LIMIT);
 	    outputs[POST_OUTPUT].setVoltage(out);
 	}
 	
