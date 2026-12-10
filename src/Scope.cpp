@@ -56,6 +56,15 @@ constexpr int TRIG_POS_LEFT = 0;   // at the left edge: nothing before the trigg
 constexpr int TRIG_POS_2DIV = 1;   // 2 divisions in
 constexpr int TRIG_POS_HALF = 2;   // in the middle
 constexpr int NUM_TRIG_POS = 3;
+// What the trigger is doing. The trigger source light shows it (see Scope::updateLights()) and its tooltip
+// says it (see TriggerStatusLightInfo).
+constexpr int TRIG_STATUS_SCANNING  = 0;// looking for a trigger (light blinks)
+constexpr int TRIG_STATUS_ROLLING   = 1;// the same, while Auto or X-Y shows the signal as it comes, as no trigger came in time (blinks)
+constexpr int TRIG_STATUS_PRE_FILL  = 2;// waiting for the part of the screen before the trigger to fill (blinks)
+constexpr int TRIG_STATUS_HOLDOFF   = 3;// holdoff after a sweep (pulses)
+constexpr int TRIG_STATUS_NO_CABLE  = 4;// the trigger source has no cable (dim)
+constexpr int TRIG_STATUS_CAPTURING = 5;// a sweep is being recorded (on)
+constexpr int TRIG_STATUS_FROZEN    = 6;// (on)
 constexpr int STATS_OFF = 0;
 constexpr int STATS_ONE = 1;
 constexpr int STATS_ALL = 2;
@@ -153,6 +162,11 @@ struct TimeDivQuantity : ParamQuantity {
 
 // Holdoff knob. At its lowest setting there is no holdoff at all (see HOLDOFF_ZERO_S),
 // so the tooltip shows Off there instead of 0.0001 s.
+// Tooltip of the trigger source light: says what the trigger is doing (see TRIG_STATUS_SCANNING).
+struct TriggerStatusLightInfo : LightInfo {
+	std::string getDescription() override;
+};
+
 struct HoldoffQuantity : ParamQuantity {
 	bool isOff() {
 		return getDisplayValue() <= HOLDOFF_ZERO_S;
@@ -285,6 +299,7 @@ struct Scope : Module {
 	float autoTimeTarget = AUTO_TIME_KNOB_OFF;// what autoTime() last calculated from the measured frequency
 	float trigFoundTimer = 0.0f; // Remaining time for trigger light and stats TRIGGER to be shown.
 	bool trigSourceConnected = false; // the trigger source has a cable (set by triggerDetect, used by updateLights)
+	std::atomic<int> triggerStatus = {TRIG_STATUS_SCANNING};// see TRIG_STATUS_SCANNING. Set by updateLights(), read by the tooltip
 	float startupTimer = 0.1f;   // Swallow false triggers when Rack first starts
 	std::atomic<bool> bufferFilled = {false}; // We wrapped the buffers at least once, so they has no garbage.
 	DCBlocker dcBlockers[4][16];
@@ -398,7 +413,7 @@ struct Scope : Module {
 		configOutput(CV_TRIG_OUTPUT, "Trigger (ignore freezes and holdoff)");
 
 		// lights
-		configLight(TRIG_SOURCE_LIGHT_RGB, "Trigger source");
+		configLight<TriggerStatusLightInfo>(TRIG_SOURCE_LIGHT_RGB, "Trigger source");
 		configLight(TRIG_MODE_AUTO_LIGHT, "Auto trigger");
 		configLight(TRIG_MODE_NORM_LIGHT, "Norm trigger");
 		configLight(TRIG_MODE_SOLO_LIGHT, "Single trigger");
@@ -1418,18 +1433,44 @@ struct Scope : Module {
 		}
 		lights[TRIG_FOUND_LIGHT].setBrightness(trigFoundBrightness);
 
+		// What the trigger is doing, first match wins. The light and its tooltip both go by this.
+		int status;
+		if (frozen) {
+			status = TRIG_STATUS_FROZEN;
+		} else if (recording) {
+			status = TRIG_STATUS_CAPTURING;
+		} else if (!trigSourceConnected) {
+			status = TRIG_STATUS_NO_CABLE;
+		} else if (holdoffTime_s > 0) {
+			status = TRIG_STATUS_HOLDOFF;
+		} else if (!preTriggerFilled && preTriggerSamples(timeDivFor(autoTimeTarget)) > 0) {
+			// (With the trigger at the left edge, preTriggerFilled is only false within a sample: see triggerResponse().)
+			status = TRIG_STATUS_PRE_FILL;
+		} else if (!triggerValid && (trigMode == TRIG_MODE_AUTO || trigMode == TRIG_MODE_XY)) {
+			status = TRIG_STATUS_ROLLING;
+		} else {
+			status = TRIG_STATUS_SCANNING;
+		}
+		triggerStatus.store(status, std::memory_order_relaxed);
+
 		float blinkBrightness = 1.0f;
-		if (!recording && !frozen) {
-			if (!trigSourceConnected) {
+		switch (status) {
+			case TRIG_STATUS_NO_CABLE:
 				// no cable: nothing to wait for, so no blinking. Dim, so the colour still shows the source.
 				blinkBrightness = 0.3f;
-			} else if (holdoffTime_s > 0) {
+				break;
+			case TRIG_STATUS_HOLDOFF:
 				// holdoff timeout
 				blinkBrightness = 0.4f + 0.6f * std::pow((std::sin(blinkPhase * 2.0f * float(M_PI)) + 1.0f) / 2.0f, 2.0f);
-			} else {
+				break;
+			case TRIG_STATUS_SCANNING:
+			case TRIG_STATUS_ROLLING:
+			case TRIG_STATUS_PRE_FILL:
 				// scanning for trigger
 				if (int(blinkPhase * 6.0f) % 2 == 0) blinkBrightness = 0.1f;
-			}
+				break;
+			default:// capturing or frozen: on
+				break;
 		}
 
 		for (int ch = 0; ch < 4; ch++) {
@@ -1457,6 +1498,27 @@ struct Scope : Module {
 		//lights[FREEZE_LIGHT_RGB+2].setBrightness(frozen ? 0.0f : 0.0f);
 	}
 };
+
+std::string TriggerStatusLightInfo::getDescription() {
+	const Scope* scope = dynamic_cast<Scope*>(module);
+	if (!scope) return LightInfo::getDescription();
+	const int source = scope->trigSource.load(std::memory_order_relaxed);
+	const std::string name = source < TRIG_SOURCE_EXT ? std::string(1, char('A' + source)) : "Ext";
+	switch (scope->triggerStatus.load(std::memory_order_relaxed)) {
+		case TRIG_STATUS_NO_CABLE:  return name + ": no signal";
+		case TRIG_STATUS_CAPTURING: return name + ": capturing";
+		case TRIG_STATUS_FROZEN:    return "Frozen";
+		case TRIG_STATUS_PRE_FILL:  return name + ": filling pre-trigger";
+		case TRIG_STATUS_ROLLING:   return name + ": scanning for a trigger, rolling signal";
+		case TRIG_STATUS_HOLDOFF: {
+			const float left = std::max(scope->holdoffTime_s.load(std::memory_order_relaxed), 0.0f);
+			return left < 1.0f ? string::f("%s: holdoff, %.0f ms left", name.c_str(), left * 1000.0f)
+			                   : string::f("%s: holdoff, %.1f s left", name.c_str(), left);
+		}
+		case TRIG_STATUS_SCANNING:  return name + ": scanning for a trigger";
+		default:                    return name;
+	}
+}
 
 float TimeDivQuantity::getDisplayValue() {
 	const float knob = ParamQuantity::getDisplayValue();

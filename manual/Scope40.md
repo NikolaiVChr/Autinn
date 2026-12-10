@@ -134,6 +134,7 @@ Note that this filter will distort low freq. slightly. It does that on real osci
     * Steady when filling the screen after found trigger.
     * Rapid blinking for scanning for trigger.
     * Slow fading in and out for holdoff.
+    * Hover over it to read what the trigger is doing.
 
 
 ![Autinn Scope Lissajous](images/scope-xy.png)
