@@ -276,6 +276,10 @@ struct Trace : Module {
 
             phase[c] += freq * args.sampleTime;
             phase[c] -= std::floor(phase[c]);
+            // A NaN pitch CV (from a misbehaving module), or one so high that exp2f() gives inf, makes the phase
+            // NaN, and it would stay NaN: then the table index below is garbage and reads far outside the
+            // tables (a crash). Start over from 0 instead.
+            if (!(phase[c] >= 0.0f && phase[c] < 1.0f)) phase[c] = 0.0f;
 
             float rCV = inputs[CV_ROTATE_INPUT].getChannels() > c ? inputs[CV_ROTATE_INPUT].getPolyVoltage(c) : inputs[CV_ROTATE_INPUT].getVoltage();
             float angleRaw = angleKnob + rCV * 0.2f;
@@ -289,7 +293,7 @@ struct Trace : Module {
             scale = clamp(scale, 0.0f, 10.0f);
 
             const float floatIndex = phase[c] * TABLE_SIZE;
-            const int index = (int)floatIndex;
+            const int index = std::min((int)floatIndex, TABLE_SIZE - 1);// phase just under 1 can round up to TABLE_SIZE
             const float frac = floatIndex - (float)index;
             const int nextIndex = (index + 1) % TABLE_SIZE;
 
@@ -311,9 +315,11 @@ struct Trace : Module {
     }
 
     void dataFromJson(json_t* root) override {
-        const json_t* svgJ = json_object_get(root, "svg");
-        if (svgJ) {
-            loadSvg(json_string_value(svgJ));
+        // json_string_value() gives nullptr when "svg" is not a string (a damaged or hand edited patch), and a
+        // std::string made from nullptr aborts.
+        const char* svg = json_string_value(json_object_get(root, "svg"));
+        if (svg) {
+            loadSvg(svg);
         }
     }
 };
