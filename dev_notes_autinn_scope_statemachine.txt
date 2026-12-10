@@ -210,7 +210,9 @@ writeCount, triggerCount, lastTriggerCount
     subtracting them (cast to int32), never with < or >.
 
 How far a capture is drawn
-    At most one screen at the current time/div. With time/div unchanged, that is exactly the capture.
+    At most one screen at the current time/div, plus SCREEN_EXTRA_SAMPLES (3): the screen ends between two
+    samples and the trace may sit up to a sample left of the grid, so the line needs those to reach the
+    right edge. A capture records that many more too, so with time/div unchanged it is exactly the capture.
     When time/div went up after the capture (turned up, or by Auto time when the next sweep starts), the samples that
     followed the capture fill the rest of the screen:
     - the capture on screen while not recording: as far as they are written (up to writeCount),
@@ -271,15 +273,19 @@ Auto time and the time/div: autoTimeTarget, autoTimeKnob
 
 Trigger position (pre-trigger): triggerPosition, preTriggerSamples(), screenSamples()
     Left, 2 div or 50%: that much of the screen shows the samples before the trigger. Not in X-Y.
-    Both threads work it out the same way, from the current time/div: pre = preTriggerSamples(screenSamples()).
+    Both threads work it out the same way, from the current time/div: pre = preTriggerSamples(timePerDiv),
+    which is preTriggerExact() (the exact fraction of the screen, in samples) rounded up to a whole sample.
     - Recording: those pre samples are in the buffer already at the trigger, so a sweep records only
-      screen - pre samples (at least 32, as before).
+      screen + SCREEN_EXTRA_SAMPLES - pre samples (at least 32, as before).
     - Arming: after a capture ends (captureEndCount), a trigger is accepted only once pre samples have come
       in since (preTriggerFilled, latched). So a capture's pre part never overlaps the previous capture,
       which is still drawn right of the scanline. With Left, pre is 0 and that is at once.
     - Drawing: each capture is drawn from pre samples before its trigger (countAnchor, countOldAnchor).
       While recording, the new part already has pre + samplesSinceTrigger samples, so the scanline starts
-      at the trigger. The threshold crossing lands exactly pre samples in; a marker on the top edge shows it.
+      at the trigger. The trace is moved left by pre - preTriggerExact() (under a sample), so the threshold
+      crossing lands exactly at 2 divisions or 50%, whatever the time/div. The marker on the top edge is drawn
+      there too. (With pre rounded to whole samples instead, both moved by up to a sample from sweep to
+      sweep when Auto time changed time/div slightly, tens of pixels with few samples on the screen.)
     - Fake triggers are not triggers to the user: they only mark where Auto's rolled view starts, one
       screen back from the write head. They get no pre-trigger part and no marker. The current trigger is
       fake while triggerValid is false (it is only used to freeze the rolled view); the previous one is

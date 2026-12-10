@@ -903,10 +903,11 @@ struct Scope : Module {
 		float totalScreenTime = gridLayout().divsHoriz * timePerDiv;
 		// One screen of samples. The part before the trigger (pre-trigger, see TRIG_POS_LEFT) is in the buffer
 		// already when the trigger comes, so a sweep records only the rest: from the trigger to the right edge.
+		// Plus SCREEN_EXTRA_SAMPLES, so the trace reaches the right edge (see there).
 		// But at least 32, as always: on a screen of very few samples, sweeps would come very often.
 		const int screen = screenSamples(timePerDiv);
-		const int pre = preTriggerSamples(screen);
-		const int samplesToRecord = std::max(screen - pre, 32);
+		const int pre = preTriggerSamples(timePerDiv);
+		const int samplesToRecord = std::max(screen + SCREEN_EXTRA_SAMPLES - pre, 32);
 
 		bool holdoff_active = holdoffTime_s > 0.0f;
 
@@ -941,7 +942,7 @@ struct Scope : Module {
 			// Latched, so it can't flip back when the counts wrap (after 25 hours at 48 kHz).
 			// It is for the next sweep, at the time/div that sweep will have: auto time may change it as the sweep
 			// starts (see process()).
-			const int preNext = preTriggerSamples(screenSamples(timeDivFor(autoTimeTarget)));
+			const int preNext = preTriggerSamples(timeDivFor(autoTimeTarget));
 			if (!preTriggerFilled && uint32_t(writeCount.load(std::memory_order_relaxed) - captureEndCount) >= uint32_t(preNext)) {
 				preTriggerFilled = true;
 			}
@@ -1174,6 +1175,13 @@ struct Scope : Module {
 		return gridLayouts[clamp(grid.load(std::memory_order_relaxed), 0, NUM_GRIDS - 1)];
 	}
 
+	/// A capture has this many samples more than screenSamples(), so its trace reaches the right edge. The
+	/// screen ends up to a sample after screenSamples() (which is rounded down), the trace may be drawn up to
+	/// a sample left of the sample grid (see preTriggerSamples()), and the line needs the sample past the edge:
+	/// counted from the capture's first sample (offset 0), up to offset screenSamples() + 2.
+	/// With few samples on the screen, one missing sample left a gap of tens of pixels at the right.
+	static constexpr int SCREEN_EXTRA_SAMPLES = 3;
+
 	/// How many samples one screen holds at this time/div: what a sweep covers.
 	/// Both threads use this, so process() and the display agree on it to the sample.
 	/// (Can be very few: Auto time on a 9 kHz signal makes it 16. The display draws nothing below 2.)
@@ -1182,15 +1190,29 @@ struct Scope : Module {
 		return clamp(int(totalScreenTime * sampleRate.load(std::memory_order_relaxed)), 2, BUFFER_SIZE);
 	}
 
-	/// How many of a screen's samples come before the trigger (see TRIG_POS_LEFT). Both threads use this.
-	/// Whole samples: the trigger then sits that many samples into the screen, plus its shift (see triggerShift).
-	int preTriggerSamples(const int screen) const {
-		if (trigMode.load(std::memory_order_relaxed) == TRIG_MODE_XY) return 0;
+	/// Where the trigger is, as a part of the screen width (see TRIG_POS_LEFT): 0, 2 divisions, or half.
+	float preTriggerFraction() const {
+		if (trigMode.load(std::memory_order_relaxed) == TRIG_MODE_XY) return 0.0f;
 		switch (triggerPosition.load(std::memory_order_relaxed)) {
-			case TRIG_POS_2DIV: return int(int64_t(screen) * 2 / int64_t(gridLayout().divsHoriz));
-			case TRIG_POS_HALF: return screen / 2;
-			default: return 0;
+			case TRIG_POS_2DIV: return 2.0f / gridLayout().divsHoriz;
+			case TRIG_POS_HALF: return 0.5f;
+			default: return 0.0f;
 		}
+	}
+
+	/// How many samples of the screen come before the trigger at this time/div, not rounded: the display draws
+	/// the threshold crossing exactly that far in, so it is at exactly 2 divisions or 50% whatever the time/div.
+	double preTriggerExact(const float timePerDiv) const {
+		return double(preTriggerFraction()) * double(gridLayout().divsHoriz * timePerDiv * sampleRate.load(std::memory_order_relaxed));
+	}
+
+	/// The same in whole samples, rounded up: a capture starts this many samples before its trigger, so its
+	/// first sample is at or left of the screen's left edge. Both threads use this, so they agree on it.
+	/// (Rounded to the nearest sample instead, the trigger moved by up to a sample from sweep to sweep, a lot
+	/// when there are few samples on the screen: auto time on a high note changes time/div slightly each sweep.)
+	int preTriggerSamples(const float timePerDiv) const {
+		const double exact = preTriggerExact(timePerDiv);
+		return exact > 0.0 ? int(std::ceil(exact)) : 0;
 	}
 
 	void readPolyphony() {
@@ -1979,7 +2001,7 @@ struct ScopeDisplay : OpaqueWidget {
 		// drawing. While recording, those first pre samples were all there when the sweep started.
 		// Not for a fake trigger (see Scope::lastTriggerFake): that is where the rolled view starts, so it is
 		// drawn from there. The current trigger is fake when it is not valid (frozen rolled view).
-		const int64_t pre = module->preTriggerSamples(module->screenSamples(timePerDiv_s));
+		const int64_t pre = module->preTriggerSamples(timePerDiv_s);
 		const int64_t preNew = idxValid ? pre : 0;
 		const int64_t preOld = module->lastTriggerFake.load() ? 0 : pre;
 		// Where the new data starts (left part of the screen): preNew samples before the trigger, or the start
@@ -1992,8 +2014,11 @@ struct ScopeDisplay : OpaqueWidget {
 		const int64_t newRecorded = preNew + int64_t(sSinceTrig);
 		// How many samples each part's first sample is right of where its trigger really was (see
 		// Scope::triggerShift). The trace is drawn that much to the right. 0 when rolling.
-		const double shiftNew = isRolling ? 0.0 : double(module->triggerShift.load());
-		const double shiftOld = double(module->lastTriggerShift.load());
+		// A capture starts at a whole sample, pre samples before its trigger, but the trigger belongs exactly
+		// preTriggerExact() in: the trace moves left by the difference (0 to under 1 sample).
+		const double preRest = double(pre) - module->preTriggerExact(timePerDiv_s);
+		const double shiftNew = isRolling ? 0.0 : double(module->triggerShift.load()) - (preNew > 0 ? preRest : 0.0);
+		const double shiftOld = double(module->lastTriggerShift.load()) - (preOld > 0 ? preRest : 0.0);
 
 		int drawLimit_px = int(width_px)+1;
 		const bool holdoffActive = module->holdoffTime_s > 0.0f;
@@ -2011,10 +2036,12 @@ struct ScopeDisplay : OpaqueWidget {
 		// followed it fill the rest, as far as they are written. The previous capture stops at the new trigger,
 		// as what comes after that is the new sweep, already drawn left of the scanline: drawing it right of
 		// the scanline too would show the same samples twice.
-		// With time/div unchanged, one screen is exactly the capture (samplesToRecord in triggerResponse()).
+		// With time/div unchanged, that is exactly the capture (samplesToRecord in triggerResponse()).
 		// The counts are subtracted as uint32 (see Scope::writeCount), so this also works when they wrapped.
 		// Lengths count from each part's start (countAnchor / countOldAnchor), which includes the pre-trigger part.
-		const int64_t screenSamples = int64_t(samplesToDraw);
+		// Plus the samples a capture has beyond the screen, so the trace reaches the right edge (see
+		// Scope::SCREEN_EXTRA_SAMPLES).
+		const int64_t screenSamples = int64_t(samplesToDraw) + Scope::SCREEN_EXTRA_SAMPLES;
 		const int64_t lengthNew = recording ? newRecorded
 		                        : isRolling ? int64_t(rollingLookback)
 		                        : std::min(int64_t(uint32_t(countWrite - countAnchor)), screenSamples);
@@ -2208,7 +2235,9 @@ struct ScopeDisplay : OpaqueWidget {
 			// After such a gap the next drawn point must start a new line (nvgMoveTo).
 			bool gap = false;
 
-			for (float curr_px = WAVE_START_PX*stepWidth; curr_px <= width_px + stepWidth; curr_px += stepWidth) {
+			// One step past the right edge, and one more: the trace may sit up to a sample left of the sample grid
+			// (see Scope::preTriggerSamples()), and the line must still reach the edge.
+			for (float curr_px = WAVE_START_PX*stepWidth; curr_px <= width_px + 2.0f*stepWidth; curr_px += stepWidth) {
 
 				// Which sample this point shows, counted from the start of its part of the screen. A part's samples
 				// sit 'shift' samples right of the sample grid (see shiftNew), so sample k is drawn at k + shift.
@@ -2551,7 +2580,7 @@ struct ScopeDisplay : OpaqueWidget {
 			// Otherwise we measure the newest screen-length of samples instead.
 			// (Only real triggers have a pre-trigger part, see Scope::lastTriggerFake. countTrigger is only used
 			// when it is valid, so real.)
-			const uint32_t pre = uint32_t(module->preTriggerSamples(module->screenSamples(timePerDiv_s)));
+			const uint32_t pre = uint32_t(module->preTriggerSamples(timePerDiv_s));
 			const uint32_t countStart = countTrigger - pre;
 			const uint32_t countLastStart = countLastTrig - (module->lastTriggerFake.load() ? 0u : pre);
 			bool enough = idxValid && Scope::sampleInBuffer(countStart, countWrite, bufferFilled) && Scope::sampleInBuffer(countStart + uint32_t(samplesToScan - 1), countWrite, bufferFilled);
@@ -2677,13 +2706,13 @@ struct ScopeDisplay : OpaqueWidget {
 	void drawTriggerPosition(const DrawArgs& args, const float top) const {
 		if (!module->triggerValid.load()) return;// rolling, a fake trigger (Scope::lastTriggerFake), or nothing captured yet
 		const float timePerDiv_s = module->getTimeDiv();
-		const int pre = module->preTriggerSamples(module->screenSamples(timePerDiv_s));
-		if (pre <= 0) return;
+		const double preExact = module->preTriggerExact(timePerDiv_s);
+		if (preExact <= 0.0) return;
 		const float samplesToDraw = module->gridLayout().divsHoriz * timePerDiv_s * module->sampleRate;
 		if (samplesToDraw < 2.0f) return;
-		// Where the threshold was crossed: pre samples in. (drawWaveform draws the trigger sample at pre + its
-		// shift, and the crossing was that shift before it.) So the marker stands still, also between sweeps.
-		const float x = float(pre) / samplesToDraw * box.size.x + WAVE_PX_OFFSET;
+		// Where the threshold was crossed: drawWaveform draws it exactly preTriggerExact() samples in, which is
+		// exactly 2 divisions or 50% of the width. So the marker stays put whatever the time/div.
+		const float x = float(preExact / samplesToDraw) * box.size.x + WAVE_PX_OFFSET;
 		NVGcolor color = getColor(module->trigSource);
 		color.a *= STROKE_TRIGGER_ALPHA;
 		nvgBeginPath(args.vg);
