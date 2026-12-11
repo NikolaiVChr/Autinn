@@ -1,4 +1,5 @@
 #include "Autinn.hpp"
+#include "Autinn-resampler.hpp"
 #include <cmath>
 
 /*
@@ -49,7 +50,7 @@ struct Square : Module {
 	float phase[16] = {};
 	float blinkTime = 0.0f;
 	
-	dsp::Decimator<oversample, 8> decimator[16];
+	FastDecimator<oversample, 8> decimator[16];
 	
 	int szLow = 38;
 	int szHigh = 24;
@@ -208,7 +209,7 @@ struct Square : Module {
 		}
 
 		for (int c = 0; c < 16; c++) {
-			decimator[c] = dsp::Decimator<oversample, 8>(0.9f);
+			decimator[c] = FastDecimator<oversample, 8>(0.9f);
 		}
 	}
 

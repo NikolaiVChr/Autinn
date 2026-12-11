@@ -1,4 +1,5 @@
 #include "Autinn.hpp"
+#include "Autinn-resampler.hpp"
 #include "Autinn-dsp.hpp"
 #include <cmath>
 
@@ -99,10 +100,18 @@ struct Excavi : Module {
 	float lastSampleRate[16]{};
 	float lastAge[16]{};
 
-	std::vector<dsp::Decimator<4, 16>> decimatorA4;
-	std::vector<dsp::Decimator<4, 16>> decimatorB4;
-	std::vector<dsp::Decimator<2, 16>> decimatorA2;
-	std::vector<dsp::Decimator<2, 16>> decimatorB2;
+	// Taps per phase and cutoff of the decimators.
+	// Was 16 taps at 0.9. That was fine at 48 kHz but let fold-back through at 44.1 kHz: the worst non-harmonic
+	// part of shapes 2 to 5 at C6/C7 was -49 to -59 dB re the harmonics, now -59 to -74 dB. The treble loss of the
+	// decimator at 18 kHz goes from 1.3 to 0.0 dB at 48 kHz (2.8 to 0.2 dB at 44.1 kHz). Costs 8 samples more
+	// latency and roughly 15% more CPU. 24 taps did as well at 48 kHz but less well at 44.1 kHz.
+	// Cutoff 0.95 needs at least 24 taps: with fewer it lets more fold-back through than 0.9 does.
+	static constexpr int resamplerQuality = 32;
+	static constexpr float resamplerCutoff = 0.95f;
+	std::vector<FastDecimator<4, resamplerQuality>> decimatorA4;
+	std::vector<FastDecimator<4, resamplerQuality>> decimatorB4;
+	std::vector<FastDecimator<2, resamplerQuality>> decimatorA2;
+	std::vector<FastDecimator<2, resamplerQuality>> decimatorB2;
 
 	static int getOversampleAmount(const float sampleRate) {
 		if (sampleRate < 50000.0f) return 4;
@@ -147,8 +156,10 @@ struct Excavi : Module {
 		configLight(SOFT_SYNC_LIGHT, "Sync soft between master and slave");
 		configLight(HARD_SYNC_LIGHT, "Sync hard between master and slave");
 
-		decimatorA4.resize(16); decimatorB4.resize(16);
-		decimatorA2.resize(16); decimatorB2.resize(16);
+		decimatorA4.resize(16, FastDecimator<4, resamplerQuality>(resamplerCutoff));
+		decimatorB4.resize(16, FastDecimator<4, resamplerQuality>(resamplerCutoff));
+		decimatorA2.resize(16, FastDecimator<2, resamplerQuality>(resamplerCutoff));
+		decimatorB2.resize(16, FastDecimator<2, resamplerQuality>(resamplerCutoff));
 
 		for (int c = 0; c < 16; c++) {
 			hp1A[c].cutoff_hz = 30.0f + 0.0f * 9.0f;

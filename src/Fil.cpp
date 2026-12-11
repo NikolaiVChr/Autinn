@@ -1,4 +1,5 @@
 #include "Autinn.hpp"
+#include "Autinn-resampler.hpp"
 #include "Autinn-dsp.hpp"
 #include <cmath>
 
@@ -61,6 +62,14 @@ struct Fil : Module {
 		configLight(LOW_LIGHT, "Hungry, feed me!  ");
 
 		for (int ch = 0; ch < 16; ch++) {
+			// The resamplers are built with the default cutoff; set the one chosen below explicitly,
+			// so changing resamplerCutoff is all it takes.
+			upsampler2[ch].setCutoff(resamplerCutoff);
+			decimator2[ch].setCutoff(resamplerCutoff);
+			upsampler4[ch].setCutoff(resamplerCutoff);
+			decimator4[ch].setCutoff(resamplerCutoff);
+			upsampler8[ch].setCutoff(resamplerCutoff);
+			decimator8[ch].setCutoff(resamplerCutoff);
 			dcBlocker[ch].cutoff_hz = 2.25f;
 			dcBlocker[ch].setSampleTime(lastSampleTime);
 		}
@@ -73,12 +82,22 @@ struct Fil : Module {
 	DCBlocker dcBlocker[16];
 	float lastSampleTime = 1.0f/44100.0f;
 
-	dsp::Upsampler<oversample2, 10> upsampler2[16];
-	dsp::Decimator<oversample2, 10> decimator2[16];
-	dsp::Upsampler<oversample4, 10> upsampler4[16];
-	dsp::Decimator<oversample4, 10> decimator4[16];
-	dsp::Upsampler<oversample8, 10> upsampler8[16];
-	dsp::Decimator<oversample8, 10> decimator8[16];
+	// Taps per phase and cutoff of all the resamplers (same for 2x, 4x and 8x).
+	// Was 10 taps. The tube saturation makes harmonics far above 24 kHz, and with 10 taps the decimator let
+	// some of them fold back into the audio band: a 2 kHz note at drive 0.6, 4x, 48 kHz had a non-harmonic
+	// tone at 16.6 kHz only 27 dB below the note (from the 15th harmonic at 31.4 kHz). 16 taps take the
+	// fold-back down to about -73 dB and the treble loss of up+down from -2.1 to -0.4 dB at 15 kHz (48 kHz).
+	// 24 taps at cutoff 0.95 would be cleaner still, but 16 at 0.9 was chosen for less latency: this costs
+	// 6 samples more (about 0.13 ms at 48 kHz), 24 would have cost 14. Keep 0.9 with 16 taps: 0.95 needs at
+	// least 24 taps, with 16 it lets more fold-back through than 0.9 does.
+	static constexpr int resamplerQuality = 16;
+	static constexpr float resamplerCutoff = 0.9f;
+	FastUpsampler<oversample2, resamplerQuality> upsampler2[16];
+	FastDecimator<oversample2, resamplerQuality> decimator2[16];
+	FastUpsampler<oversample4, resamplerQuality> upsampler4[16];
+	FastDecimator<oversample4, resamplerQuality> decimator4[16];
+	FastUpsampler<oversample8, resamplerQuality> upsampler8[16];
+	FastDecimator<oversample8, resamplerQuality> decimator8[16];
 
 	json_t *dataToJson() override {
 		json_t *root = json_object();

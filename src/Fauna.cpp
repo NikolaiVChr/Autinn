@@ -1,4 +1,5 @@
 #include "Autinn.hpp"
+#include "Autinn-resampler.hpp"
 #include <cmath>
 
 /*
@@ -86,7 +87,7 @@ struct Fauna : Module {
 	float g[MAX_VOICES] = {}; // tuning parameter
 	float F_c_prev[MAX_VOICES] = {};
 	float F_s_prev[MAX_VOICES] = {};
-	dsp::Upsampler<2, 8> upsampler2[2][MAX_VOICES];// [side][voice]
+	FastUpsampler<2, 8> upsampler2[2][MAX_VOICES];// [side][voice]
 
 	// Per side and batch of 4 voices
 	struct Ladder {

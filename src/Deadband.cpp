@@ -1,4 +1,5 @@
 #include "Autinn.hpp"
+#include "Autinn-resampler.hpp"
 #include <cmath>
 
 /*
@@ -45,8 +46,17 @@ struct Deadband : Module {
 		NUM_LIGHTS
 	};
 	
-	dsp::Upsampler<oversample, 8> upsampler[16];
-	dsp::Decimator<oversample, 8> decimator[16];
+	// Taps per phase and cutoff of the resamplers.
+	// Was 8 taps at 0.9, which dulled the treble even with nothing processed: up+down lost 3.3 dB at 15 kHz and
+	// 6.3 dB at 18 kHz at 48 kHz (4.5 and 8.5 dB at 44.1 kHz). 24 taps at cutoff 0.95 lose 0.0 and 0.2 dB
+	// (0.0 and 1.3 dB at 44.1 kHz). The aliasing here comes from hard edges inside the oversampled signal, which
+	// no number of taps removes (only more oversampling would, a few dB per doubling), so this is for the
+	// treble. Costs 16 samples more latency (about 0.33 ms at 48 kHz).
+	// Cutoff 0.95 needs at least 24 taps: with fewer it lets more fold-back through than 0.9 does.
+	static constexpr int resamplerQuality = 24;
+	static constexpr float resamplerCutoff = 0.95f;
+	FastUpsampler<oversample, resamplerQuality> upsampler[16];
+	FastDecimator<oversample, resamplerQuality> decimator[16];
 
 	Deadband() {
 		config(NUM_PARAMS, NUM_INPUTS, NUM_OUTPUTS, NUM_LIGHTS);
@@ -61,8 +71,8 @@ struct Deadband : Module {
 		configOutput(DEADBAND_OUTPUT, "");
 
 		for (int c = 0; c < 16; c++) {
-			upsampler[c] = dsp::Upsampler<oversample, 8>(0.9f);
-			decimator[c] = dsp::Decimator<oversample, 8>(0.9f);
+			upsampler[c] = FastUpsampler<oversample, resamplerQuality>(resamplerCutoff);
+			decimator[c] = FastDecimator<oversample, resamplerQuality>(resamplerCutoff);
 		}
 	}
 

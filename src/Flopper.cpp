@@ -1,4 +1,5 @@
 #include "Autinn.hpp"
+#include "Autinn-resampler.hpp"
 #include <cmath>
 
 /*
@@ -46,10 +47,19 @@ struct Flopper : Module {
 
 	float blinkTime = 0;
 	
-	dsp::Upsampler<oversample, 8> upsampler1 = dsp::Upsampler<oversample, 8>(0.9f);
-	dsp::Upsampler<oversample, 8> upsampler2 = dsp::Upsampler<oversample, 8>(0.9f);
-	dsp::Decimator<oversample, 8> decimator1 = dsp::Decimator<oversample, 8>(0.9f);
-	dsp::Decimator<oversample, 8> decimator2 = dsp::Decimator<oversample, 8>(0.9f);
+	// Taps per phase and cutoff of the resamplers.
+	// Was 8 taps at 0.9, which dulled the treble even with nothing processed: up+down lost 3.3 dB at 15 kHz and
+	// 6.3 dB at 18 kHz at 48 kHz (4.5 and 8.5 dB at 44.1 kHz). 24 taps at cutoff 0.95 lose 0.0 and 0.2 dB
+	// (0.0 and 1.3 dB at 44.1 kHz). The aliasing here comes from hard edges inside the oversampled signal, which
+	// no number of taps removes (only more oversampling would, a few dB per doubling), so this is for the
+	// treble. Costs 16 samples more latency (about 0.33 ms at 48 kHz).
+	// Cutoff 0.95 needs at least 24 taps: with fewer it lets more fold-back through than 0.9 does.
+	static constexpr int resamplerQuality = 24;
+	static constexpr float resamplerCutoff = 0.95f;
+	FastUpsampler<oversample, resamplerQuality> upsampler1 = FastUpsampler<oversample, resamplerQuality>(resamplerCutoff);
+	FastUpsampler<oversample, resamplerQuality> upsampler2 = FastUpsampler<oversample, resamplerQuality>(resamplerCutoff);
+	FastDecimator<oversample, resamplerQuality> decimator1 = FastDecimator<oversample, resamplerQuality>(resamplerCutoff);
+	FastDecimator<oversample, resamplerQuality> decimator2 = FastDecimator<oversample, resamplerQuality>(resamplerCutoff);
 
 	Flopper() {
 		config(NUM_PARAMS, NUM_INPUTS, NUM_OUTPUTS, NUM_LIGHTS);

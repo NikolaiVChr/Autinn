@@ -1,4 +1,5 @@
 #include "Autinn.hpp"
+#include "Autinn-resampler.hpp"
 #include "Autinn-dsp.hpp"
 #include <cmath>
 #include <string>
@@ -144,10 +145,10 @@ struct Bass : Module {
 
 	//dsp::Upsampler<oversample, 8> upsampler = dsp::Upsampler<oversample, 8>(0.9f);
 	//dsp::Decimator<oversample, 8> decimator = dsp::Decimator<oversample, 8>(0.9f);
-	dsp::Upsampler<oversample2, 10> upsampler2;
-	dsp::Decimator<oversample2, 10> decimator2;
-	dsp::Upsampler<oversample4, 10> upsampler4;
-	dsp::Decimator<oversample4, 10> decimator4;
+	FastUpsampler<oversample2, 10> upsampler2;
+	FastDecimator<oversample2, 10> decimator2;
+	FastUpsampler<oversample4, 10> upsampler4;
+	FastDecimator<oversample4, 10> decimator4;
 
 	const float minimum = 0.0001f;
 	const float LOG_MINIMUM = std::log(minimum); // ln(minimum)

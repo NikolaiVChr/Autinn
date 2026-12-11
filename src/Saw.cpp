@@ -1,4 +1,5 @@
 #include "Autinn.hpp"
+#include "Autinn-resampler.hpp"
 #include <cmath>
 
 /*
@@ -246,7 +247,7 @@ struct Saw : Module {
 
 	float lowHigh [2] = {20.0f,100.0f};// use the low waveform at 20 hz, the high at 100 Hz.
 
-	dsp::Decimator<oversample, 8> decimator[16];
+	FastDecimator<oversample, 8> decimator[16];
 
 
 	Saw() {
@@ -266,7 +267,7 @@ struct Saw : Module {
 		}
 
 		for (int c = 0; c < 16; c++) {
-			decimator[c] = dsp::Decimator<oversample, 8>(0.9f);
+			decimator[c] = FastDecimator<oversample, 8>(0.9f);
 		}
 	}
 

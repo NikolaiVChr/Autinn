@@ -1,4 +1,5 @@
 #include "Autinn.hpp"
+#include "Autinn-resampler.hpp"
 #include <cmath>
 /*
 
@@ -140,8 +141,11 @@ struct Zod : Module {
 	unsigned short int step = 0;
 
 	static const int OVERSAMPLE = 4;
-	dsp::Upsampler<OVERSAMPLE, 12> upsampler[2];
-	dsp::Decimator<OVERSAMPLE, 12> decimator[2];
+	// 32 taps per phase and cutoff 0.95: flat to 18 kHz at 48 kHz. Rack's 12 taps at 0.9 took the treble down even
+	// when no gain was applied (-1.2 dB at 15 kHz, -4.1 dB at 18 kHz, -7.7 dB at 20 kHz at 48 kHz). Costs 20 samples
+	// more latency (about 0.4 ms at 48 kHz).
+	FastUpsampler<OVERSAMPLE, 32> upsampler[2] {0.95f, 0.95f};
+	FastDecimator<OVERSAMPLE, 32> decimator[2] {0.95f, 0.95f};
 
 	Zod() {
 		config(NUM_PARAMS, NUM_INPUTS, NUM_OUTPUTS, NUM_LIGHTS);

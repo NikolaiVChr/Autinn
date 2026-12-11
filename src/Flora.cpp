@@ -1,4 +1,5 @@
 #include "Autinn.hpp"
+#include "Autinn-resampler.hpp"
 #include <cmath>
 #include "Autinn-dsp.hpp"
 
@@ -106,9 +107,9 @@ struct Flora : Module {
 	float F_c_prev[MAX_VOICES] = {};
 	float F_s_prev[MAX_VOICES] = {};
 	struct Upsamplers {
-		dsp::Upsampler<oversample2, 16> upsampler2;
-		dsp::Upsampler<oversample4, 16> upsampler4;
-		dsp::Upsampler<oversample8, 16> upsampler8;
+		FastUpsampler<oversample2, 16> upsampler2;
+		FastUpsampler<oversample4, 16> upsampler4;
+		FastUpsampler<oversample8, 16> upsampler8;
 	};
 	Upsamplers upsamplers[2][MAX_VOICES];// [side][voice]
 

@@ -1,4 +1,5 @@
 #include "Autinn.hpp"
+#include "Autinn-resampler.hpp"
 #include "Autinn-dsp.hpp"
 #include <cmath>
 
@@ -48,8 +49,16 @@ struct Oxcart : Module {
 	DCBlocker dcBlocker[16];
 	float discontinuity = tanh_fast_high(4.0f);
 	float lastSampleRate = 0.0f;
-	std::vector<dsp::Decimator<2, 8>> decimators2;
-	std::vector<dsp::Decimator<4, 8>> decimators4;
+	// Taps per phase and cutoff of the decimators.
+	// Was 8 taps at 0.9. The treble is the main gain: the decimator lost 1.6 dB at 15 kHz and 3.1 dB at 18 kHz
+	// at 48 kHz (2.2 and 4.3 dB at 44.1 kHz). 24 taps at cutoff 0.95 lose 0.0 and 0.1 dB (0.65 dB at 18 kHz at
+	// 44.1 kHz). Fold-back at C7 goes from -57 to -60 dB at 48 kHz and from -52 to -59 dB at 44.1 kHz, re the
+	// harmonics. Costs 8 samples more latency (about 0.17 ms at 48 kHz).
+	// Cutoff 0.95 needs at least 24 taps: with fewer it lets more fold-back through than 0.9 does.
+	static constexpr int resamplerQuality = 24;
+	static constexpr float resamplerCutoff = 0.95f;
+	std::vector<FastDecimator<2, resamplerQuality>> decimators2;
+	std::vector<FastDecimator<4, resamplerQuality>> decimators4;
 
 	static int getOversampleAmount(const float sampleRate) {
 		if (sampleRate < 50000.0f) return 4;
@@ -63,8 +72,8 @@ struct Oxcart : Module {
 		configParam(Oxcart::PITCH_PARAM, -3.0f, 3.0f, 0.0f, "Frequency"," Hz", 2.0f, dsp::FREQ_C4);
 		configInput(PITCH_INPUT, "1V/Oct CV");
 		configOutput(BUZZ_OUTPUT, "Audio");
-		decimators4.resize(16);
-		decimators2.resize(16);
+		decimators4.resize(16, FastDecimator<4, resamplerQuality>(resamplerCutoff));
+		decimators2.resize(16, FastDecimator<2, resamplerQuality>(resamplerCutoff));
 		for (auto & filter : dcBlocker) {
 			filter.cutoff_hz = 1.0f;
 		}

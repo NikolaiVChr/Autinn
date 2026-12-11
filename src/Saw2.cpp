@@ -1,4 +1,5 @@
 #include "Autinn.hpp"
+#include "Autinn-resampler.hpp"
 #include <cmath>
 #include "Autinn-dsp.hpp"
 
@@ -58,8 +59,17 @@ struct Saw2 : Module {
 	float squareGain = 0.7f;// attenuate square to match the perceived loudness of the saw.
 	bool square = false;
 	dsp::SchmittTrigger schmittButton;
-	std::vector<dsp::Decimator<4, 8>> decimators4;
-	std::vector<dsp::Decimator<2, 8>> decimators2;
+	// Taps per phase and cutoff of the decimators.
+	// Was 8 taps at 0.9. The waveform has harmonics far above the audio band, and 8 taps let them fold back:
+	// at C7 the non-harmonic part was -47 dB (48 kHz) and -41 dB (44.1 kHz) re the harmonics. With 24 taps at
+	// cutoff 0.95 it is -64 and -63 dB. The treble loss of the decimator goes from 1.6 dB at 15 kHz and 3.1 dB
+	// at 18 kHz at 48 kHz (2.2 and 4.3 dB at 44.1 kHz) to 0.0 and 0.1 dB (0.65 dB at 18 kHz at 44.1 kHz).
+	// Costs 8 samples more latency (about 0.17 ms at 48 kHz).
+	// Cutoff 0.95 needs at least 24 taps: with fewer it lets more fold-back through than 0.9 does.
+	static constexpr int resamplerQuality = 24;
+	static constexpr float resamplerCutoff = 0.95f;
+	std::vector<FastDecimator<4, resamplerQuality>> decimators4;
+	std::vector<FastDecimator<2, resamplerQuality>> decimators2;
 
 	static int getOversampleAmount(const float sampleRate) {
 		if (sampleRate < 50000.0f) return 4;
@@ -76,8 +86,8 @@ struct Saw2 : Module {
 		configInput(CV_AGE_INPUT, "4 Years/V CV");
 		configInput(CV_TYPE_INPUT, "Type trigger");
 		configOutput(BUZZ_OUTPUT, "Audio");
-		decimators4.resize(16);
-		decimators2.resize(16);
+		decimators4.resize(16, FastDecimator<4, resamplerQuality>(resamplerCutoff));
+		decimators2.resize(16, FastDecimator<2, resamplerQuality>(resamplerCutoff));
 
 		for (int ch = 0; ch < 16; ch++) {
 			// extremely slow. It corrects the DC drift without touching the bass.

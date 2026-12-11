@@ -1,4 +1,5 @@
 #include "Autinn.hpp"
+#include "Autinn-resampler.hpp"
 #include <cmath>
 
 /*
@@ -66,10 +67,10 @@ struct Nap : Module {
 		configLight(LOW_LIGHT, "Trying to fall asleep.. ");
 
 		for (int c = 0; c < 16; c++) {
-			upsampler2[c] = dsp::Upsampler<oversample2, 10>(0.9f);
-			decimator2[c] = dsp::Decimator<oversample2, 10>(0.9f);
-			upsampler4[c] = dsp::Upsampler<oversample4, 10>(0.9f);
-			decimator4[c] = dsp::Decimator<oversample4, 10>(0.9f);
+			upsampler2[c] = FastUpsampler<oversample2, resamplerQuality>(resamplerCutoff);
+			decimator2[c] = FastDecimator<oversample2, resamplerQuality>(resamplerCutoff);
+			upsampler4[c] = FastUpsampler<oversample4, resamplerQuality>(resamplerCutoff);
+			decimator4[c] = FastDecimator<oversample4, resamplerQuality>(resamplerCutoff);
 		}
 	}
 
@@ -79,10 +80,18 @@ struct Nap : Module {
 	int current_oversample = OVERSAMPLE_DEFAULT;// set by the menu (UI thread)
 	int oversampleUsed = OVERSAMPLE_DEFAULT;// what process() last ran with, see process()
 
-	dsp::Upsampler<oversample2, 10> upsampler2[16];
-	dsp::Decimator<oversample2, 10> decimator2[16];
-	dsp::Upsampler<oversample4, 10> upsampler4[16];
-	dsp::Decimator<oversample4, 10> decimator4[16];
+	// Taps per phase and cutoff of all the resamplers (same for 2x and 4x).
+	// Was 10 taps. Nap's aliasing is made inside the oversampled signal itself, so more taps do not lower it
+	// (only 4x does). What the taps fix is the treble: up+down lost 2.1 dB at 15 kHz and 5.2 dB at 18 kHz at
+	// 48 kHz with 10 taps, 0.4 and 2.7 dB with 16. 24 taps at cutoff 0.95 would be flat to 18 kHz, but 16 at
+	// 0.9 was chosen for less latency: this costs 6 samples more (about 0.13 ms at 48 kHz), 24 would have
+	// cost 14. Keep 0.9 with 16 taps: 0.95 needs at least 24 taps, with 16 it lets more fold-back through.
+	static constexpr int resamplerQuality = 16;
+	static constexpr float resamplerCutoff = 0.9f;
+	FastUpsampler<oversample2, resamplerQuality> upsampler2[16];
+	FastDecimator<oversample2, resamplerQuality> decimator2[16];
+	FastUpsampler<oversample4, resamplerQuality> upsampler4[16];
+	FastDecimator<oversample4, resamplerQuality> decimator4[16];
 
 	json_t *dataToJson() override {
 		json_t *root = json_object();
