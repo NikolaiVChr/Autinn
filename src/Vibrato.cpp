@@ -1,5 +1,4 @@
 #include "Autinn.hpp"
-#include <atomic>
 #include <cmath>
 
 /*
@@ -22,39 +21,47 @@
 
 **/
 
-// Width constants (see Vibrato::WIDTH2_PARAM). In the file, not in the struct: Rack builds plugins as C++11, where a
-// static member can't be worked out with std::log2 (gcc allows it, clang doesn't), and where a constexpr member that
-// is passed by reference (as to std::min) also needs a definition outside the struct.
-// The Width knob's range as log2 of the width in ms: 0.05 to 20 ms, 5 ms as default. Worked out once, when the
-// plugin loads.
-static const float WIDTH2_MIN = std::log2(0.05f);
-static const float WIDTH2_MAX = std::log2(20.0f);
-static const float WIDTH2_DEFAULT = std::log2(5.0f);
-// v1 Width: the range of the linear knob it had, in seconds.
-static const float WIDTH1_MIN = 0.001f;
-static const float WIDTH1_MAX = 0.020f;
+/*
+WIDTH RANGE KNOB (added Dec 2026, Autinn 2.6.41)
+
+What it does
+  The small RANGE knob under the Width CV attenuator scales the width: fully clockwise (the default) 100 %, as before;
+  fully anti-clockwise 5 %, so Width's 1 to 20 ms becomes 0.05 to 1 ms. The knob turns evenly: each part of the turn
+  multiplies the width by the same amount (its value is log2 of the scale, shown as % through displayBase 2).
+  Musically: at the usual vibrato rates of 5 to 6 Hz the peak pitch swing is 2 * pi * rate * width (as a frequency
+  ratio). 1 ms gives +-54 to 64 cents, a solo singer's vibrato, and was the smallest Vibrato could do. A violinist's
+  +-25 cents needs about 0.4 ms, a choir's +-10 cents about 0.15 to 0.2 ms, and 0.05 ms gives +-3 cents.
+
+Why a knob (the alternatives that were weighed first)
+  - Widening the Width knob's range to 0.05 to 20 ms: the subtle widths (0.1 to 0.5 ms) would be about 7 degrees of
+    the turn, and the MetaModule saves a knob as 0..1 of its range, so a changed range moves the width of older
+    MetaModule patches (5 ms would load as 4.25 ms).
+  - A Width knob that turns evenly through 0.05 to 20 ms, with v1/v2 versions for older patches: the stored value
+    means different things per version, which needs detection of older patches on Rack and MetaModule, switching
+    ranges, and undo handling. Far too much code for what it gives.
+  - A context menu option that divides the width by 20: works, but needs saved data and special loading code, is
+    hidden in a menu, and one setting can't sweep across 1 ms.
+  The knob needs none of that. It is a new param at the end of the list, so older patches don't have it and it stays
+  at its default, 100 %, where the width is exactly as before (bit-exact with 2.6.40, also on the MetaModule, which
+  sets only the knobs a patch has). Undo, Initialize, presets and mapping work as for any knob.
+  The Width knob shows the real width, RANGE included (WidthQuantity): turned to 5 %, Width shows 0.05 to 1 ms.
+  Randomize leaves RANGE alone, so it doesn't keep shrinking the width.
+*/
+
+// RANGE knob: log2 of the width scale, from 5 % (log2(0.05), about -4.32) to 100 % (0). In the file, not in the
+// struct: Rack builds plugins as C++11, where a static member can't be worked out with std::log2 (clang refuses).
+static const float WIDTH_RANGE_MIN = std::log2(0.05f);
 
 struct Vibrato : Module {
 	enum ParamIds {
 		FREQ_PARAM,
-		// Width v1, in seconds (older patches have 1 to 20 ms, from the linear knob this was). No longer on the panel:
-		// it is kept so older patches load their width, and it tells which width version a patch uses: above zero is
-		// v1, zero is v2 (a new module, or Initialize, or v2 picked in the context menu). See WIDTH2_PARAM.
 		WIDTH_PARAM,
 		FLANGER_PARAM,
 		CV_WIDTH_PARAM,
 		CV_FREQ_PARAM,
 		CV_FLANGER_PARAM,
-		// The Width knob, as log2 of the width in ms (displayed as ms), 0.05 to 20 ms, so it turns evenly through
-		// short and long widths. Used by both versions:
-		//  - v1 (older patches): the CV adds to the width in seconds, as on the linear knob this was: 5 V spans
-		//    1 to 20 ms, and it goes down to 1 ms (see modulatedWidthV1()). The first process() after loading an
-		//    older patch puts its WIDTH_PARAM on this knob. After that, process() sets WIDTH_PARAM from this knob when
-		//    the knob is moved, so the patch saves as v1 with its width. The audio uses WIDTH_PARAM, so an older patch
-		//    sounds exactly as before until the knob is moved (going through log2 and back is not exact in float).
-		//  - v2: the CV turns this knob: 5 V turns it all the way, down to 0.05 ms (see modulatedWidthV2()).
-		// Added at the end, so the ids of the other params (and so older patches) are unchanged.
-		WIDTH2_PARAM,
+		// RANGE knob (see WIDTH RANGE KNOB at the top of the file). At the end, so older patches keep their param ids.
+		WIDTH_RANGE_PARAM,
 		NUM_PARAMS
 	};
 	enum InputIds {
@@ -72,20 +79,36 @@ struct Vibrato : Module {
 		NUM_LIGHTS
 	};
 
+	/// The width scale from the RANGE knob's value (log2 of the scale). Exactly 1 when fully clockwise, without calling
+	/// exp2(), so the width is then exactly as before on every platform.
+	static float widthScale(const float range) {
+		return range < 0.0f ? std::exp2(range) : 1.0f;
+	}
+
+	/// The Width knob's value and typed value in real ms, RANGE included (see WIDTH RANGE KNOB at the top of the file).
+	/// Rack's tooltip and the MetaModule's value text both come from getDisplayValue().
+	struct WidthQuantity : Param3Digits {
+		float scale() {
+			return module ? widthScale(module->params[WIDTH_RANGE_PARAM].getValue()) : 1.0f;
+		}
+		float getDisplayValue() override {
+			return Param3Digits::getDisplayValue() * scale();
+		}
+		void setDisplayValue(float displayValue) override {
+			Param3Digits::setDisplayValue(displayValue / scale());
+		}
+	};
+
 	Vibrato() {
 		config(NUM_PARAMS, NUM_INPUTS, NUM_OUTPUTS, NUM_LIGHTS);
 		configParam(Vibrato::FREQ_PARAM, 1.0f, 20.0f, 5.0f, "Frequency", " Hz", 0.0f, 1.0f);
-		// Min was 0.001 and default 0.005: now 0 and 0, so a new module is v2 (see WIDTH_PARAM). Older patches
-		// saved 0.001 to 0.020, which load unchanged.
-		configParam<Param3Digits>(Vibrato::WIDTH_PARAM, 0.0f, 0.020f, 0.0f, "Width v1 (older patches)", " ms", 0.0f, 1000.0f);
-		// Randomize must not switch the version. Initialize does reset it, to v2 like a new module.
-		paramQuantities[Vibrato::WIDTH_PARAM]->randomizeEnabled = false;
-		// Displayed as 2^value ms. The default is 5 ms, as v1's.
-		configParam<Param3Digits>(Vibrato::WIDTH2_PARAM, WIDTH2_MIN, WIDTH2_MAX, WIDTH2_DEFAULT, "Width", " ms", 2.0f, 1.0f);
+		configParam<WidthQuantity>(Vibrato::WIDTH_PARAM, 0.001f, 0.020f, 0.005f, "Width", " ms", 0.0f, 1000.0f);
 		configParam<Param4Digits>(Vibrato::FLANGER_PARAM, 0.0f, 1.0f, 0.0f, "Flanger", "%", 0.0f, 100.0f);
 		configParam<Param4Digits>(Vibrato::CV_FREQ_PARAM, 0.0f, 0.2f, 0.0f, "Frequency CV", "%", 0.0f, 500.0f);
 		configParam<Param4Digits>(Vibrato::CV_WIDTH_PARAM, 0.0f, 0.2f, 0.0f, "Width CV", "%", 0.0f, 500.0f);
 		configParam<Param4Digits>(Vibrato::CV_FLANGER_PARAM, 0.0f, 0.2f, 0.0f, "Flanger CV", "%", 0.0f, 500.0f);
+		configParam<Param3Digits>(Vibrato::WIDTH_RANGE_PARAM, WIDTH_RANGE_MIN, 0.0f, 0.0f, "Width range", "%", 2.0f, 100.0f);
+		paramQuantities[Vibrato::WIDTH_RANGE_PARAM]->randomizeEnabled = false;
 		configBypass(VIBRATO_INPUT, VIBRATO_OUTPUT);
 		configInput(WIDTH_INPUT, "Width CV");
 		configInput(FREQ_INPUT, "Frequency CV");
@@ -105,63 +128,6 @@ struct Vibrato : Module {
 
 	float smoothedWidth[MAX_CHANNELS] = {};
 
-	// False until process() has put the WIDTH_PARAM of an older patch on WIDTH2_PARAM (see WIDTH2_PARAM). Set to
-	// false again by fromJson(), as loading a preset into this module can bring another older width, and by the
-	// context menu when switching to v1. Atomic as the context menu sets it (see setWidthV1()).
-	std::atomic<bool> widthConverted = {false};
-	// v1: the WIDTH2_PARAM value that WIDTH_PARAM was last set from (or converted to), so process() can tell when
-	// the knob was moved. Only used by process().
-	float widthKnobSynced = 0.0f;
-
-	/// Whether this module uses width v1 (see WIDTH_PARAM).
-	bool isWidthV1() {
-		return params[WIDTH_PARAM].getValue() > 0.0f;
-	}
-
-	/// Seconds from the Width knob's value (log2 of the width in ms).
-	static float widthSeconds(const float knob) {
-		return 0.001f * std::exp2(knob);
-	}
-
-	/// v1: the width in seconds, from the knob in seconds, the CV and its attenuator. Used by process() and by the
-	/// knob's arc, so both always agree.
-	static float modulatedWidthV1(const float knobSeconds, const float cv, const float attenuator) {
-		// As before: the CV adds in seconds (5 V spans 1 to 20 ms), and it goes down to 1 ms. The knob itself can now
-		// go below 1 ms; then the floor follows it down, so the knob still works in an older patch.
-		// With the attenuator fully clockwise (0.2) 5 V spans the 1 to 20 ms range, the Autinn standard
-		// (manual/plugin.md). WIDTH1_MAX - WIDTH1_MIN is exactly 0.019f in float, the number this used before.
-		return clamp(knobSeconds + attenuator * (WIDTH1_MAX - WIDTH1_MIN) * cv, std::min(WIDTH1_MIN, knobSeconds), WIDTH1_MAX);
-	}
-
-	/// v2: the width in seconds, from the knob (log2 of the width in ms), the CV and its attenuator. Used by
-	/// process() and by the knob's arc, so both always agree.
-	static float modulatedWidthV2(const float knob, const float cv, const float attenuator) {
-		// The CV turns the knob, as the module's other CVs do: with the attenuator fully clockwise (0.2) 5 V turns it
-		// all the way, the Autinn standard (manual/plugin.md). As the knob is log2, each volt multiplies the width
-		// by the same factor (about 3.3 at full attenuator), so the flanger's notches and the vibrato's pitch swing
-		// move evenly, not crowded at one end.
-		return widthSeconds(clamp(knob + attenuator * (WIDTH2_MAX - WIDTH2_MIN) * cv, WIDTH2_MIN, WIDTH2_MAX));
-	}
-
-	/// From the context menu: switch to width v1 or v2. Keeps the knob, only the CV changes how it works.
-	void setWidthV1(const bool v1) {
-		if (v1) {
-			// Above zero = v1. process() then converts it back to the knob as for an older patch, which moves the
-			// knob by float rounding at most, and syncs from there.
-			params[WIDTH_PARAM].setValue(widthSeconds(params[WIDTH2_PARAM].getValue()));
-			widthConverted = false;
-		}
-		else {
-			params[WIDTH_PARAM].setValue(0.0f);
-		}
-	}
-
-	void fromJson(json_t* rootJ) override {
-		// If this is an older patch (or preset), process() must put its width on the knob (see WIDTH2_PARAM).
-		widthConverted = false;
-		Module::fromJson(rootJ);
-	}
-
 	void process(const ProcessArgs &args) override;
 	//float slew(float value);
 	int sign(float x);
@@ -171,22 +137,6 @@ void Vibrato::process(const ProcessArgs &args) {
 	// VCV Rack audio rate is +-5V
 	// VCV Rack CV is +-5V or 0V-10V
 
-	// Width v1 or v2 (see WIDTH2_PARAM). Done before the output check, so the knob is right even with no cable.
-	const bool widthV1 = isWidthV1();
-	if (widthV1) {
-		if (!widthConverted) {
-			// First run after loading an older patch: put its width on the knob.
-			params[WIDTH2_PARAM].setValue(clamp(std::log2(params[WIDTH_PARAM].getValue() * 1000.0f), WIDTH2_MIN, WIDTH2_MAX));
-			widthKnobSynced = params[WIDTH2_PARAM].getValue();
-			widthConverted = true;
-		}
-		else if (params[WIDTH2_PARAM].getValue() != widthKnobSynced) {
-			// The knob was moved: v1's width follows it, so the patch saves as v1, with the knob's width.
-			widthKnobSynced = params[WIDTH2_PARAM].getValue();
-			params[WIDTH_PARAM].setValue(widthSeconds(widthKnobSynced));
-		}
-	}
-
 	if (!outputs[VIBRATO_OUTPUT].isConnected()) {
 		return;
 	}
@@ -195,12 +145,13 @@ void Vibrato::process(const ProcessArgs &args) {
 	outputs[VIBRATO_OUTPUT].setChannels(channels);
 
 	float freqParam = params[FREQ_PARAM].getValue();
-	// The knob: v1 in seconds (WIDTH_PARAM, see WIDTH2_PARAM), v2 as log2 of the width in ms.
-	float widthKnob = widthV1 ? params[WIDTH_PARAM].getValue() : params[WIDTH2_PARAM].getValue();
+	float widthParam = params[WIDTH_PARAM].getValue();
 	float flangerParam = params[FLANGER_PARAM].getValue();
 
 	float cvFreqDepth = params[CV_FREQ_PARAM].getValue() * 19.0f;
-	float cvWidthAttenuator = params[CV_WIDTH_PARAM].getValue();
+	float cvWidthDepth = params[CV_WIDTH_PARAM].getValue() * 0.019f;
+	// RANGE (see WIDTH RANGE KNOB at the top of the file).
+	float widthRangeScale = widthScale(params[WIDTH_RANGE_PARAM].getValue());
 	float cvFlangerDepth = params[CV_FLANGER_PARAM].getValue();
 
 	float rate = args.sampleRate;
@@ -222,8 +173,7 @@ void Vibrato::process(const ProcessArgs &args) {
 		float in = inputs[VIBRATO_INPUT].getPolyVoltage(c);
 
 		float freq = clamp(freqParam + cvFreqDepth * freqCV, 1.0f, 20.0f);
-		float widthRaw = widthV1 ? modulatedWidthV1(widthKnob, widthCV, cvWidthAttenuator)
-		                         : modulatedWidthV2(widthKnob, widthCV, cvWidthAttenuator);// seconds
+		float widthRaw = clamp(widthParam + cvWidthDepth * widthCV, 0.001f, 0.020f) * widthRangeScale;
 		float flanger = clamp(flangerParam + cvFlangerDepth * flangerCV, 0.0f, 1.0f);
 
 		// Initialize on first run to avoid starting at 0.0 width
@@ -312,15 +262,9 @@ struct VibratoWidget : ModuleWidget {
 				}, Vibrato::CV_FREQ_PARAM);
 		addParam(frqKnob);
 		//addParam(createParam<RoundMediumAutinnKnob>(Vec(6 * RACK_GRID_WIDTH*0.75-HALF_KNOB_MED, 75), module, Vibrato::WIDTH_PARAM));
-		// The knob is WIDTH2_PARAM in both width versions (see Vibrato::WIDTH2_PARAM). Its arc shows the width the
-		// module uses, on the knob's scale.
-		auto widthKnob = createParam<AutinnArcMidKnob>(Vec(6 * RACK_GRID_WIDTH*0.75-HALF_KNOB_MED, 75), module, Vibrato::WIDTH2_PARAM);
-		widthKnob->setModulation(Vibrato::WIDTH_INPUT, [module](float cv, float val, float att) {
-					if (module && module->isWidthV1()) {
-						const float width = Vibrato::modulatedWidthV1(Vibrato::widthSeconds(val), cv, att);
-						return clamp(std::log2(width * 1000.0f), WIDTH2_MIN, WIDTH2_MAX);
-					}
-					return clamp(std::log2(Vibrato::modulatedWidthV2(val, cv, att) * 1000.0f), WIDTH2_MIN, WIDTH2_MAX);
+		auto widthKnob = createParam<AutinnArcMidKnob>(Vec(6 * RACK_GRID_WIDTH*0.75-HALF_KNOB_MED, 75), module, Vibrato::WIDTH_PARAM);
+		widthKnob->setModulation(Vibrato::WIDTH_INPUT, [](float cv, float val, float att) {
+					return clamp(val + cv*att*0.019f, 0.001f, 0.020f);
 				}, Vibrato::CV_WIDTH_PARAM);
 		addParam(widthKnob);
 		//addParam(createParam<RoundMediumAutinnKnob>(Vec(9 * RACK_GRID_WIDTH*0.8333-HALF_KNOB_MED, 75), module, Vibrato::FLANGER_PARAM));
@@ -335,23 +279,14 @@ struct VibratoWidget : ModuleWidget {
 
 		addInput(createInput<InPortAutinn>(Vec(6 * RACK_GRID_WIDTH*0.75-HALF_PORT, 140), module, Vibrato::WIDTH_INPUT));
 		addParam(createParam<RoundSmallAutinnKnob>(Vec(6 * RACK_GRID_WIDTH*0.75-HALF_KNOB_SMALL, 175), module, Vibrato::CV_WIDTH_PARAM));
+		// RANGE, under the Width CV attenuator. Its label in res/VibratoModule.svg is placed for y = 228.
+		addParam(createParam<RoundSmallAutinnKnob>(Vec(6 * RACK_GRID_WIDTH*0.75-HALF_KNOB_SMALL, 228), module, Vibrato::WIDTH_RANGE_PARAM));
 
 		addInput(createInput<InPortAutinn>(Vec(9 * RACK_GRID_WIDTH*0.8333-HALF_PORT, 140), module, Vibrato::FLANGER_INPUT));
 		addParam(createParam<RoundSmallAutinnKnob>(Vec(9 * RACK_GRID_WIDTH*0.8333-HALF_KNOB_SMALL, 175), module, Vibrato::CV_FLANGER_PARAM));
 
 		addInput(createInput<InPortAutinn>(Vec(3 * RACK_GRID_WIDTH*0.5-HALF_PORT, 300), module, Vibrato::VIBRATO_INPUT));
 		addOutput(createOutput<OutPortAutinn>(Vec(7.5 * RACK_GRID_WIDTH-HALF_PORT, 300), module, Vibrato::VIBRATO_OUTPUT));
-	}
-
-	void appendContextMenu(Menu* menu) override {
-		Vibrato* a = dynamic_cast<Vibrato*>(module);
-		assert(a);
-
-		menu->addChild(new MenuLabel());
-		// The version is kept in WIDTH_PARAM (see Vibrato::WIDTH_PARAM), so this goes through setWidthV1().
-		menu->addChild(createIndexSubmenuItem("Width CV", {"v1: down to 1 ms (older patches)", "v2: down to 0.05 ms"},
-			[=]() { return size_t(a->isWidthV1() ? 0 : 1); },
-			[=](size_t version) { a->setWidthV1(version == 0); }));
 	}
 };
 
