@@ -42,8 +42,14 @@ struct Nissen : Module {
 
 	// Key of the character (fig::Character::key()), saved in patches. Set from the context menu, read by the UI.
 	std::string character = fig::keys::STICKMAN;
-	// Key of the skin colour (fig::skin::Tone::key), saved in patches, the same way.
-	std::string skin = fig::skin::WHITE;
+	// Key of the skin colour (fig::skin::Tone::key), saved in patches, the same way. Each new Nissen gets a random
+	// one; a patch that saved one brings it back (dataFromJson comes after the constructor).
+	std::string skin = randomSkin();
+
+	static std::string randomSkin() {
+		const std::vector<fig::skin::Tone>& tones = fig::skin::tones();
+		return tones[random::u32() % tones.size()].key;
+	}
 
 	// Beat detection runs here at audio rate, so a beat is caught to the sample whatever the frame rate; the UI reads
 	// the result from these atomics.
@@ -102,7 +108,7 @@ struct Nissen : Module {
 	void onReset(const ResetEvent& e) override {
 		Module::onReset(e);
 		character = fig::keys::STICKMAN;
-		skin = fig::skin::WHITE;
+		skin = randomSkin();
 	}
 
 	json_t* dataToJson() override {
@@ -117,7 +123,7 @@ struct Nissen : Module {
 		const char* key = json_string_value(characterJ);   // null if missing or not text
 		if (key) character = key;                           // an unknown key draws the first character
 		const char* skinKey = json_string_value(json_object_get(rootJ, JSON_SKIN));
-		if (skinKey) skin = skinKey;                        // missing (older patches) stays chalk white
+		if (skinKey) skin = skinKey;                        // missing (older patches): keeps the random one
 	}
 };
 
@@ -149,6 +155,7 @@ struct NissenOverlay : widget::Widget {
 	struct Ear { std::vector<float> last; float level = 0.0f; float peak = 0.0f; };
 	float quietFor = 0.0f;   // seconds every module in the rack has been still
 	std::map<int64_t, Ear> ears;
+	std::map<int64_t, int> cablesOn;   // cables plugged into each module, by module id, last frame
 
 	// All Nissens in the rack, so they can meet. Only touched from the UI thread. Never freed, so no overlay can
 	// outlive it when Rack shuts down.
@@ -229,6 +236,39 @@ struct NissenOverlay : widget::Widget {
 		}
 	}
 
+	/// Which modules had a cable plugged in or pulled out since the last frame: their count of complete cables
+	/// changed. A module seen for the first time (just added, or the patch just loaded) does not count.
+	void cables() {
+		std::map<int64_t, int> now;
+		for (Module* m : mods) if (m) now[m->id] = 0;
+		for (CableWidget* cw : APP->scene->rack->getCompleteCables()) {
+			if (!cw->cable) continue;
+			if (cw->cable->inputModule && now.count(cw->cable->inputModule->id)) now[cw->cable->inputModule->id]++;
+			if (cw->cable->outputModule && now.count(cw->cable->outputModule->id)) now[cw->cable->outputModule->id]++;
+		}
+		world.plugged.assign(mods.size(), 0);
+		for (size_t i = 0; i < mods.size(); i++) {
+			if (!mods[i]) continue;
+			const auto before = cablesOn.find(mods[i]->id);
+			if (before != cablesOn.end() && before->second != now[mods[i]->id]) world.plugged[i] = 1;
+		}
+		cablesOn.swap(now);
+	}
+
+	/// A click on him: he reacts (see fig::Figure::poke), and the click goes no further. Elsewhere in his box it
+	/// passes on to the rack (selecting, dragging).
+	void onButton(const ButtonEvent& e) override {
+		if (module && figure.visible && e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
+			const fig::V2 at(box.pos.x + e.pos.x, box.pos.y + e.pos.y);   // e.pos is in his box; the figure is in rack px
+			if (figure.hit(at)) {
+				figure.poke(world);
+				e.consume(this);
+				return;
+			}
+		}
+		Widget::onButton(e);
+	}
+
 	float activity(int i) {
 		if (i < 0 || i >= (int) mods.size() || !mods[(size_t) i]) return 0.0f;
 		return ears[mods[(size_t) i]->id].level;
@@ -256,6 +296,7 @@ struct NissenOverlay : widget::Widget {
 			mods.push_back(mw->module);
 		}
 		world.build();
+		cables();
 		if (!started) {
 			// Start just to the right of his own panel; the first pop up finds a free place near there
 			figure.root = fig::V2(home->box.pos.x + home->box.size.x + 7.5f, home->box.pos.y + home->box.size.y);
@@ -286,8 +327,10 @@ struct NissenOverlay : widget::Widget {
 		if (figure.visible) {
 			float x0, y0, x1, y1;
 			figure.rig.bounds(x0, y0, x1, y1);
-			// Zs rise up to 25 px above his head and 13 px to the side when he sleeps
-			const float m = 2.0f + fig::characterByKey(module->character.c_str())->margin() * figure.rig.scale + ((figure.rig.zzz >= 0.0f) ? 25.0f : 0.0f);
+			// Zs rise up to 25 px above his head and 13 px to the side when he sleeps; juggled balls 19 px over his
+			// hands; a fishing line hangs 24 px from the rod's tip, and a fish let go falls 60 px
+			const float props = (figure.rig.zzz >= 0.0f) ? 25.0f : figure.rig.rod ? 75.0f : (figure.rig.juggle >= 0.0f) ? 12.0f : 0.0f;
+			const float m = 2.0f + fig::characterByKey(module->character.c_str())->margin() * figure.rig.scale + props;
 			box = math::Rect(math::Vec(x0 - m, y0 - m), math::Vec(x1 - x0 + 2.0f * m, y1 - y0 + 2.0f * m));
 		}
 		else {

@@ -79,6 +79,13 @@ struct Pose {
 	bool sticks = false;   // air drumming: a drumstick in each hand
 	float stickAngle[2] = {0.0f, 0.0f};   // front view, from straight down, + outwards for that arm
 	float glow = 0.0f;     // 0..1: glowing green after a Rad
+	// Juggling: throws so far (one per throw, hands taking turns), -1 when not; no throws from juggleStop on, and the
+	// ball thrown just before it is missed (it drops to the rail)
+	float juggle = -1.0f, juggleStop = 1e9f;
+	// Fishing, side view: a rod in the near hand at rodAngle (from straight up, + forward), its line hanging line px
+	// from the tip with a float, or a fish on it (fish >= 0: its wriggle clock); fishFall >= 0: a fish let go, px fallen
+	bool rod = false;
+	float rodAngle = 0.0f, line = 0.0f, fish = -1.0f, fishFall = -1.0f;
 	float zzz = -1.0f;     // asleep: seconds since he fell asleep, for the Zs rising from his head; < 0 awake
 };
 
@@ -110,6 +117,9 @@ struct Rig {
 	bool sticks = false;
 	float stickAngle[2] = {0.0f, 0.0f};
 	float glow = 0.0f;
+	float juggle = -1.0f, juggleStop = 1e9f;
+	bool rod = false;
+	float rodAngle = 0.0f, line = 0.0f, fish = -1.0f, fishFall = -1.0f;
 	float skin[3] = {0.92f, 0.92f, 0.92f};   // skin colour (skin::tones()); the Rack side sets it on a copy to draw
 	float lineHalf = 1.3f;    // half the drawn line width, for size checks
 	// Follow-through, for characters that want it (set by Figure from how the body moves): hair swings behind the
@@ -164,6 +174,8 @@ static inline V2 stickTip(const Rig& r, int i) {
 static inline Rig solve(const Pose& p, V2 root, const Dims& d = Dims()) {
 	Rig r;
 	r.view = p.view; r.facing = p.facing; r.scale = p.scale; r.stethoscope = p.stethoscope; r.baton = p.baton; r.batonAngle = p.batonAngle; r.zzz = p.zzz; r.sticks = p.sticks; r.glow = p.glow; r.stickAngle[0] = p.stickAngle[0]; r.stickAngle[1] = p.stickAngle[1];
+	r.juggle = p.juggle; r.juggleStop = p.juggleStop;
+	r.rod = p.rod; r.rodAngle = p.rodAngle; r.line = p.line; r.fish = p.fish; r.fishFall = p.fishFall;
 	const float s = p.scale;
 	// Legs from a pelvis at (0, 0) first, then shift so the lowest foot is at root.
 	V2 pelvis(0.0f, 0.0f);
@@ -260,6 +272,84 @@ static inline void drawSticks(Pen& pen, const Rig& r) {
 	}
 }
 
+// ---- Juggling balls ----
+static const float JUGGLE_FLIGHT = 2.2f;   // throws a ball is in the air (of the 3 between its own throws)
+static const float JUGGLE_HEIGHT = 19.0f;  // px above the hands at the top: over his head (at 13 they hid his face)
+/// Where ball k is (0..2), from the throw count: ball k is thrown at throws k, k + 3, ... from hand (throw % 2) to the
+/// other one, and waits in that hand from landing until its next throw. Hands are the rig's, so the balls follow them.
+static inline V2 ballAt(const Rig& r, int k) {
+	const float u = std::min(r.juggle, std::max(0.0f, r.juggleStop - 1.0f) + JUGGLE_FLIGHT + 5.0f);
+	const float lastAllowed = std::min(u, r.juggleStop - 1.0f);
+	const V2 up(0.0f, -1.3f * r.scale);   // resting on the hand
+	if (lastAllowed < (float) k) return r.hand[k % 2] + up;   // not thrown yet
+	const int n = k + 3 * (int) std::floor((lastAllowed - (float) k) / 3.0f);   // its last throw
+	const V2 from = r.hand[n % 2] + up, to = r.hand[1 - n % 2] + up;
+	const float s = (u - (float) n) / JUGGLE_FLIGHT;
+	const float H = JUGGLE_HEIGHT * r.scale;
+	auto arc = [&](float q) { return V2(from.x + (to.x - from.x) * q, from.y + (to.y - from.y) * q - 4.0f * H * q * (1.0f - q)); };
+	const bool dropped = (float) n + 1.0f >= r.juggleStop;
+	if (s <= 1.0f) return arc(s);
+	if (!dropped) return to;
+	// Missed: it goes on down past his hand to the rail (the lowest foot), and bounces once
+	const float floorY = std::max(r.foot[0].y, r.foot[1].y) - 1.3f * r.scale;
+	const float A = 4.0f * H, B = (to.y - from.y) - 4.0f * H, C = from.y - floorY;
+	const float hit = (-B + std::sqrt(std::max(0.0f, B * B - 4.0f * A * C))) / (2.0f * A);
+	if (s < hit) return arc(s);
+	const V2 at = arc(hit);
+	const float b = (s - hit) / 0.6f;
+	const float drift = (to.x - from.x) * 0.15f * std::min(1.0f, b);
+	return V2(at.x + drift, at.y - ((b < 1.0f) ? 3.0f * r.scale * 4.0f * b * (1.0f - b) : 0.0f));
+}
+static inline void drawBalls(Pen& pen, const Rig& r) {
+	static const float COLOURS[3][3] = {{0.95f, 0.25f, 0.20f}, {1.0f, 0.85f, 0.20f}, {0.25f, 0.55f, 1.0f}};
+	for (int k = 0; k < 3; k++) {
+		pen.beginPath(); pen.circle(ballAt(r, k), 1.3f * r.scale);
+		pen.fillColor(COLOURS[k][0], COLOURS[k][1], COLOURS[k][2], 1.0f); pen.fill();
+		pen.strokeColor(0.05f, 0.05f, 0.05f, 0.9f); pen.strokeWidth(0.6f * r.scale); pen.stroke();
+	}
+}
+
+// ---- Fishing ----
+static const float ROD_LENGTH = 10.0f;
+static inline V2 rodTip(const Rig& r) {
+	return r.hand[0] + V2(r.facing * std::sin(r.rodAngle), -std::cos(r.rodAngle)) * (ROD_LENGTH * r.scale);
+}
+/// A small fish, nose up on the line or tumbling as it falls: an orange body and a tail that flaps.
+static inline void drawFish(Pen& pen, V2 nose, float wriggle, float alpha, float s) {
+	const float a = 0.5f * std::sin(14.0f * wriggle);   // swings side to side
+	const V2 d(std::sin(a), std::cos(a));               // nose to tail
+	const V2 n(d.y, -d.x);
+	const V2 tail = nose + d * (4.0f * s);
+	pen.beginPath(); pen.moveTo(nose); pen.quadTo(nose + d * (2.0f * s) + n * (1.4f * s), tail); pen.quadTo(nose + d * (2.0f * s) - n * (1.4f * s), nose);
+	pen.fillColor(1.0f, 0.55f, 0.15f, alpha); pen.fill();
+	pen.strokeColor(0.05f, 0.05f, 0.05f, 0.9f * alpha); pen.strokeWidth(0.5f * s); pen.stroke();
+	pen.beginPath(); pen.moveTo(tail); pen.lineTo(tail + d * (1.6f * s) + n * (1.2f * s)); pen.lineTo(tail + d * (1.6f * s) - n * (1.2f * s)); pen.lineTo(tail);
+	pen.fillColor(1.0f, 0.55f, 0.15f, alpha); pen.fill();
+	pen.strokeColor(0.05f, 0.05f, 0.05f, 0.9f * alpha); pen.strokeWidth(0.5f * s); pen.stroke();
+}
+static inline void drawRod(Pen& pen, const Rig& r) {
+	const float s = r.scale;
+	const V2 tip = rodTip(r), end = tip + V2(0.0f, r.line);
+	for (int pass = 0; pass < 2; pass++) {   // rod: dark outline, brown
+		pen.beginPath(); pen.moveTo(r.hand[0]); pen.lineTo(tip);
+		if (pass == 0) { pen.strokeColor(0.05f, 0.05f, 0.05f, 0.9f); pen.strokeWidth(1.6f * s); }
+		else { pen.strokeColor(0.62f, 0.42f, 0.22f, 1.0f); pen.strokeWidth(0.7f * s); }
+		pen.stroke();
+	}
+	if (r.line > 0.3f) {   // line: thin and light, as on the dark rack it must show
+		pen.beginPath(); pen.moveTo(tip); pen.lineTo(end);
+		pen.strokeColor(0.85f, 0.85f, 0.85f, 0.8f); pen.strokeWidth(0.35f * s); pen.stroke();
+		if (r.fish >= 0.0f) drawFish(pen, end, r.fish, 1.0f, s);
+		else {   // the float: red over white
+			pen.beginPath(); pen.circle(end, 1.1f * s); pen.fillColor(0.95f, 0.95f, 0.95f, 1.0f); pen.fill();
+			pen.strokeColor(0.05f, 0.05f, 0.05f, 0.9f); pen.strokeWidth(0.5f * s); pen.stroke();
+			pen.beginPath(); pen.moveTo(end + V2(-1.1f * s, 0.0f)); pen.quadTo(end + V2(0.0f, -1.9f * s), end + V2(1.1f * s, 0.0f)); pen.lineTo(end + V2(-1.1f * s, 0.0f));
+			pen.fillColor(0.9f, 0.15f, 0.15f, 1.0f); pen.fill();
+		}
+	}
+	if (r.fishFall >= 0.0f) drawFish(pen, tip + V2(0.0f, 7.0f * s + r.fishFall), r.fishFall * 0.05f, std::max(0.0f, 1.0f - r.fishFall / 60.0f), s);
+}
+
 /// After a Rad his white turns radioactive green (glow 0..1). A tint rather than a halo: a halo 0.7 px outside the
 /// outline made the dancer's walk 15.8 px wide from the side.
 static inline void glowTint(float glow, float& r, float& g, float& b) {
@@ -283,6 +373,15 @@ static inline void drawZzz(Pen& pen, const Rig& r) {
 			pen.stroke();
 		}
 	}
+}
+
+/// The props any character can hold, drawn over him: sticks, baton, balls, rod; and the Zs when asleep.
+static inline void drawProps(Pen& pen, const Rig& r) {
+	if (r.sticks) drawSticks(pen, r);
+	if (r.baton) drawBaton(pen, r);
+	if (r.juggle >= 0.0f) drawBalls(pen, r);
+	if (r.rod) drawRod(pen, r);
+	if (r.zzz >= 0.0f) drawZzz(pen, r);
 }
 
 /// Skin for this frame: near limbs and far ones (from the side, darker, so the near ones read as in front), turned green
@@ -336,9 +435,7 @@ struct StickMan : Character {
 		if (r.stethoscope) drawStethoscope(pen, r);
 		// Head filled, so the background does not show through the face
 		pen.beginPath(); pen.circle(r.headCentre, r.headR - 0.6f * s); pen.fillColor(skinNear[0], skinNear[1], skinNear[2], 1.0f); pen.fill();
-		if (r.sticks) drawSticks(pen, r);
-		if (r.baton) drawBaton(pen, r);
-		if (r.zzz >= 0.0f) drawZzz(pen, r);
+		drawProps(pen, r);
 	}
 
 	/// Shared prop: tubes from the ears to the chest piece in the near hand. Other characters can call it too.
@@ -410,9 +507,7 @@ struct Dancer : StickMan {
 		pen.beginPath(); pen.circle(r.headCentre, r.headR - 0.6f * s); fillWith(pen, skin);
 		if (!side) flick(pen, r);
 		hairCap(pen, r);
-		if (r.sticks) drawSticks(pen, r);
-		if (r.baton) drawBaton(pen, r);
-		if (r.zzz >= 0.0f) drawZzz(pen, r);
+		drawProps(pen, r);
 	}
 
 	static float clampf(float v, float lo, float hi) { return std::min(hi, std::max(lo, v)); }
@@ -682,9 +777,7 @@ struct Disco : StickMan {
 		if (r.stethoscope) drawStethoscope(pen, r);
 		pen.beginPath(); pen.circle(r.headCentre, r.headR - 0.6f * s); fillWith(pen, skin);
 		head(pen, r);
-		if (r.sticks) drawSticks(pen, r);
-		if (r.baton) drawBaton(pen, r);
-		if (r.zzz >= 0.0f) drawZzz(pen, r);
+		drawProps(pen, r);
 	}
 };
 
@@ -1119,6 +1212,27 @@ static inline Pose peek(float out, float side, float t) {
 	return p;
 }
 
+/// Juggling three balls, facing us: elbows out, forearms in, the hands scooping in turn (each throws every other
+/// throw, a little higher as it throws). u: throws so far; from stop on the hands hold still. miss: the ball thrown
+/// last before stop is missed and drops.
+static inline Pose juggle(float u, float stop, bool miss) {
+	Pose p = standFront();
+	p.juggle = u; p.juggleStop = miss ? stop : 1e9f;
+	const float uh = std::min(u, stop);
+	for (int i = 0; i < 2; i++) {
+		const float lift = std::cos(PI_F * (uh - (float) i));   // 1 as hand i throws (hand 0 on even throws)
+		p.upperArm[i] = 1.1f - 0.1f * lift;
+		p.elbow[i] = (-1.45f - 0.25f * lift) - p.upperArm[i];
+	}
+	return p;
+}
+
+/// Sitting on an edge with a fishing rod: both hands forward on it, lifting as he strikes (strike 0..1). Hands 6 px
+/// out past the edge: with the rod at 0.85 its tip is 13.5 px out, inside the empty cell over the drop (15 px).
+static inline void fishArms(Pose& p, float strike) {
+	for (int i = 0; i < 2; i++) { p.upperArm[i] = 0.15f + 0.35f * strike; p.elbow[i] = 1.25f; }
+}
+
 // ---- Too loud, and asleep ----
 
 /// Hands over his ears, leaning back from the module, head shaking. Side view.
@@ -1256,6 +1370,8 @@ struct World {
 	enum Kind { PLAIN = 0, DRUM = 1, RAD = 2 };
 	std::vector<uint8_t> kinds;     // per module, from the Rack side; missing means PLAIN
 	Kind kindOf(int i) const { return (i >= 0 && i < (int) kinds.size()) ? (Kind) kinds[(size_t) i] : PLAIN; }
+	std::vector<uint8_t> plugged;   // per module: 1 if a cable was plugged into it or pulled out this frame
+	bool pluggedNow(int i) const { return i >= 0 && i < (int) plugged.size() && plugged[(size_t) i]; }
 	int c0 = 0, c1 = 0, r0 = 0, r1 = 0;   // grid bounds (inclusive), a margin around the modules
 	std::vector<int> owner;         // per cell: index of the module in it, or -1
 
@@ -1399,7 +1515,7 @@ struct Beat {
 struct NoLevel { float operator()(int) const { return 0.0f; } };
 
 struct Figure {
-	enum State { HIDDEN, POP, IDLE, MOVING, LISTEN, SHRUG, TAP, WAVE, DANCE, FLOAT, HEADBANG, GREET, SIT, FALL, ROBOT, MOONWALK, CONDUCT, EARS, AIRDRUM, STARTLE, PEEK };
+	enum State { HIDDEN, POP, IDLE, MOVING, LISTEN, SHRUG, TAP, WAVE, DANCE, FLOAT, HEADBANG, GREET, SIT, FALL, ROBOT, MOONWALK, CONDUCT, EARS, AIRDRUM, STARTLE, PEEK, JUGGLE, KNOCKED };
 	State state = HIDDEN;
 	float stateTime = 0.0f, stateLength = 0.6f;
 	int c = 0, r = 0;            // floor cell he stands on (when not moving)
@@ -1410,7 +1526,7 @@ struct Figure {
 	size_t legIndex = 0;
 	float legProgress = 0.0f;    // px done of the current leg
 	int stage = 0;               // climbs: 0 = to the wall, 1 = up/down, 2 = step off
-	enum Goal { G_IDLE, G_LISTEN, G_TAP, G_WAVE, G_DANCE, G_FLOAT, G_HEADBANG, G_SIT, G_ROBOT, G_MOONWALK, G_CONDUCT, G_SLEEP, G_AIRDRUM, G_PEEK, NUM_GOALS } goal = G_IDLE;
+	enum Goal { G_IDLE, G_LISTEN, G_TAP, G_WAVE, G_DANCE, G_FLOAT, G_HEADBANG, G_SIT, G_ROBOT, G_MOONWALK, G_CONDUCT, G_SLEEP, G_AIRDRUM, G_PEEK, G_FISH, G_JUGGLE, NUM_GOALS } goal = G_IDLE;
 	int listenModule = -1;       // index into World::modules while listening
 	float listenFacing = 1.0f;
 	float heard = 0.0f;          // the most activity heard during this listen
@@ -1442,6 +1558,20 @@ struct Figure {
 	float loudFor = 0.0f;        // seconds the module he listens to has been very loud
 	float quiet = 0.0f;          // seconds the whole rack has been quiet (from the Rack side)
 	bool sleeping = false, waking = false;
+	// Fishing, sitting on an edge: one cast-wait-bite cycle at a time, from fishStart; the line was lineFrom long at
+	// its start, the rod at rodFrom. fishFallAt: when the last catch was let go (-1: none falling).
+	bool fishing = false, fishCatch = false;
+	float fishStart = 0.0f, fishWait = 0.0f, lineFrom = 0.0f, rodFrom = 0.0f, fishFallAt = -1.0f;
+	// Juggling: throws so far, seconds per throw; from juggleStop on no more throws (missing the last one if juggleMiss)
+	float juggleU = 0.0f, juggleStop = 1e9f, juggleEnd = 0.0f;
+	bool juggleMiss = false;
+	// Clicked: clicks in a row (a third within 3 s of the last knocks him over), seconds since the last click
+	int pokes = 0;
+	float sincePoke = 60.0f;
+	// Startled: by a Rad (then glowing after), a click or a cable. Knocked over: his pose and root x before it.
+	bool startleGlow = false;
+	Pose knockFrom;
+	float knockFromX = 0.0f, sinceFlinch = 60.0f;
 	float wakeAt = 0.0f;         // stateTime when he woke up
 	// Drums and Rad
 	float drumFor = 0.0f;        // seconds the drum module he listens to has been playing
@@ -1453,6 +1583,7 @@ struct Figure {
 	float peekX = 0.0f, peekWalk = 0.0f;   // root x behind the module; seconds to walk there
 	// Greeting: 0 high five, 1 fist bump, 2 bow
 	int greetKind = 0;
+	int greetNext = -1;          // the next greeting he offers, -1 until chosen (tryGreet)
 	// The mouse, in rack px, from the Rack side
 	V2 mouse;
 	bool mouseValid = false;
@@ -1480,11 +1611,14 @@ struct Figure {
 		dt = std::min(dt, 0.1f);
 		stateTime += dt;
 		greetCooldown += dt;
+		sincePoke += dt;
+		sinceFlinch += dt;
 		sinceWalkOver += dt;
 		meetTimer += dt;
 		joinTimer += dt;
 		quiet = quietFor;
 		advanceBeat(beat, dt);
+		flinchAtCables(w);
 		// When the state changes during a frame, the new state runs once more at once (with no time passing), so it
 		// is not drawn for a frame with the old state's pose: a greeting pose on a walk is 15.5 px wide from the side.
 		for (int pass = 0; pass < 3; pass++) {
@@ -1584,16 +1718,59 @@ struct Figure {
 				// From the listening pose, in 0.2 s, with a little hop back: to the back edge of his cell if the cell behind
 				// is free, else to the middle of his cell (from listening, leant in, that still takes his head 3.6 px back)
 				const float hop = std::min(1.0f, stateTime / 0.2f), k = clip::smooth01(hop);
-				pose = clip::mix(startleFromPose, clip::startle(k, facing), k);
+				const Pose target = clip::startle(k, facing);
+				pose = clip::mix(startleFromPose, target, k);
+				// From standing or walking, the legs close and the elbows bend first: blended evenly the arms swung
+				// out and it was 15.6 px wide (from the side the most is 15). From listening (the chest piece in hand)
+				// the arms are bent already, and the even blend is narrower (14.6 against 15.7).
+				if (!startleFromPose.stethoscope) {
+					legsFirst(startleFromPose, target, hop);
+					const float ke = std::min(1.0f, 6.0f * k);
+					for (int i = 0; i < 2; i++) pose.elbow[i] = startleFromPose.elbow[i] + (target.elbow[i] - startleFromPose.elbow[i]) * ke;
+				}
 				const float to = World::feet(c, r).x - (w.floor(c - (int) facing, r) ? facing * HP * 0.5f : 0.0f) + centring(pose);
 				root = V2(startleFrom + (to - startleFrom) * k, (r + 1) * ROW - 3.0f * std::sin(3.14159265f * hop));
-				if (stateTime >= stateLength) { glowFor = 20.0f; chooseGoal(w); }
+				if (stateTime >= stateLength) { if (startleGlow) glowFor = 20.0f; chooseGoal(w); }
 			} break;
 			case PEEK:
 				if (!w.floor(c, r) || !w.occupied(c + peekSide, r)) { hide(); break; }
 				posePeek();
 				if (stateTime >= stateLength) { root = World::feet(c, r); chooseGoal(w); }
 				break;
+			case JUGGLE: {
+				// One throw per half beat (120 BPM: 4 a second), or 3 a second without a beat
+				const float perThrow = beatPresent ? std::min(0.45f, std::max(0.2f, 0.5f * beatPeriod)) : 0.32f;
+				juggleU += dt / perThrow;
+				if (!standingValid(w, true)) { hide(); break; }
+				if (stateTime >= stateLength && juggleStop > 1e8f) {
+					// Time's up: no more throws. Caught: the balls in the air land, he holds them a moment. Missed:
+					// the last ball drops past his hand to the rail (3 throws later, and a bounce), he shakes his head.
+					juggleStop = std::floor(juggleU) + 1.0f;
+					juggleEnd = stateTime + (juggleStop - juggleU) * perThrow + (juggleMiss ? 4.4f * perThrow + 1.4f : JUGGLE_FLIGHT * perThrow + 0.5f);
+					stateLength = 1e9f;
+				}
+				pose = clip::juggle(juggleU, juggleStop, juggleMiss);
+				if (juggleMiss && juggleStop < 1e8f) {
+					const float shake = stateTime - (juggleEnd - 1.4f);
+					if (shake > 0.0f) pose.head = 0.2f * std::sin(14.0f * shake) * (1.0f - clip::smooth01(shake / 1.4f));
+				}
+				if (juggleStop < 1e8f && stateTime >= juggleEnd) chooseGoal(w);
+			} break;
+			case KNOCKED: {
+				// Clicked three times: falls over sideways into the squat, then as after a fall: dazed, up, head shake
+				if (!w.floor(c, r)) { hide(); break; }
+				const float ground = (r + 1) * ROW, to = World::feet(c, r).x + centring(clip::getUp(facing));
+				if (stateTime < 0.3f) {
+					const float k = clip::smooth01(stateTime / 0.3f);
+					// Knocked out of the startle (hands up by his face), the forearms swing up and back round to the
+					// squat's: forward they swept the hands 11.4 px out in front, 15.6 px wide in all
+					Pose squat = clip::getUp(facing);
+					for (int i = 0; i < 2; i++) if (knockFrom.elbow[i] > 1.5f) squat.elbow[i] += 2.0f * PI_F;
+					pose = clip::mix(knockFrom, squat, k);   // evenly: the legs first pushed the knees out, 15.6 px
+					root = V2(knockFromX + (to - knockFromX) * k, ground);
+				}
+				else if (!afterLanding(stateTime - 0.3f)) chooseGoal(w);
+			} break;
 			case EARS:
 				pose = clip::ears(stateTime, facing);
 				if (!standingValid(w, false)) { hide(); break; }
@@ -1627,7 +1804,7 @@ struct Figure {
 				const float a = activity(target);
 				heard = std::max(heard, a);
 				// A Rad: after a moment he startles back from it, and walks off glowing
-				if (w.kindOf(target) == World::RAD && stateTime > 1.2f) { facing = listenFacing; startleFrom = root.x; startleFromPose = pose; setState(STARTLE, 0.7f); break; }
+				if (w.kindOf(target) == World::RAD && stateTime > 1.2f) { facing = listenFacing; startleFrom = root.x; startleFromPose = pose; startleGlow = true; setState(STARTLE, 0.7f); break; }
 				// Drums playing: after a second he starts air drumming, facing us, next to them
 				drumFor = (w.kindOf(target) == World::DRUM && a > 0.1f) ? drumFor + dt : 0.0f;
 				if (drumFor > 1.0f) {
@@ -1765,13 +1942,14 @@ struct Figure {
 		pose = clip::peek(out, side, t);
 	}
 
-	/// How far in front of his root his hand is at the moment of touching, per greeting (the bow: as the high five,
-	/// for the distance).
+	/// How far in front of his root he stands from the middle between the two, per greeting: where his hand is at the
+	/// moment of touching. The bow: half an HP more than the high five, so they stand 1 HP further apart (at the high
+	/// five's distance, 23.8 px, the bowing heads overlapped by 8.6 px; now 6.4 px apart).
 	static float greetReach(int kind) {
 		static const float reach[3] = {
 			solve(clip::greet(0.5f * (clip::HIGH_FIVE_FROM + clip::HIGH_FIVE_TO), 1.0f, 0), V2(0.0f, 0.0f)).hand[0].x,
 			solve(clip::greet(0.5f * (clip::HIGH_FIVE_FROM + clip::HIGH_FIVE_TO), 1.0f, 1), V2(0.0f, 0.0f)).hand[0].x,
-			solve(clip::greet(0.5f * (clip::HIGH_FIVE_FROM + clip::HIGH_FIVE_TO), 1.0f, 0), V2(0.0f, 0.0f)).hand[0].x};
+			solve(clip::greet(0.5f * (clip::HIGH_FIVE_FROM + clip::HIGH_FIVE_TO), 1.0f, 0), V2(0.0f, 0.0f)).hand[0].x + 0.5f * HP};
 		return reach[std::max(0, std::min(2, kind))];
 	}
 
@@ -1851,6 +2029,7 @@ struct Figure {
 				stretch.upperArm[0] = stretch.upperArm[1] = 2.7f; stretch.elbow[0] = stretch.elbow[1] = 0.1f;
 				pose = clip::mix(clip::mix(pose, asleep, sleepK), stretch, stretchK);
 			}
+			if (fishing) poseFish(t, sitLength);
 			// Bottom on the module's top, just in from the edge; thighs out over it
 			const V2 standPelvis = solve(clip::standSide(facing), standAt).pelvis;
 			const V2 sitPelvis(edgeX - sitSide * 2.5f, (r + 1) * ROW - 1.5f);
@@ -1875,6 +2054,161 @@ struct Figure {
 		placePelvis(standPelvis + (sitPelvis - standPelvis) * kp);
 	}
 
+	/// Fishing from the edge, t seconds after sitting down (of sitLength): rod out once seated, cast, wait for a bite,
+	/// a nibble, strike; caught (2 in 3): reel the fish up, show it, let it go and watch it fall, cast again; missed:
+	/// lower the rod and wait again. Reels in before standing up. The line hangs in the empty cells over the drop.
+	void poseFish(float t, float sitLength) {
+		const float LINE = 24.0f, ROD = 0.85f, STRUCK = 0.15f;   // line px; rod angles from straight up
+		const float armsK = clip::smooth01((t - 0.5f) / 0.4f) * (1.0f - clip::smooth01((t - (sitLength - 0.5f)) / 0.3f));
+		if (armsK <= 0.0f) return;
+		float line = LINE, rod = ROD, fish = -1.0f, strike = 0.0f;
+		const float cyc = stateTime - fishStart;
+		const float castEnd = 0.6f + 0.8f, biteAt = castEnd + fishWait;   // 0.6 s watching the last one fall first
+		if (cyc < 0.6f) { line = lineFrom; rod = rodFrom; }
+		else if (cyc < castEnd) { const float k = clip::smooth01((cyc - 0.6f) / 0.8f); line = lineFrom + (LINE - lineFrom) * k; rod = rodFrom + (ROD - rodFrom) * k; }
+		else if (cyc < biteAt) line = LINE + 0.4f * std::sin(2.5f * cyc);   // the float bobs
+		else {
+			const float b = cyc - biteAt;
+			if (b < 0.5f) line = LINE + 1.5f * std::fabs(std::sin(25.0f * b));   // a nibble
+			else if (b < 0.65f) { const float k = clip::smooth01((b - 0.5f) / 0.15f); rod = ROD + (STRUCK - ROD) * k; strike = k; }   // strike
+			else if (fishCatch) {
+				rod = STRUCK; strike = 1.0f; fish = b;
+				line = (b < 1.55f) ? LINE + (7.0f - LINE) * clip::smooth01((b - 0.65f) / 0.9f) : 7.0f;   // reeled up
+				if (b >= 3.3f) { fishFallAt = stateTime; startFishing(7.0f, STRUCK); fish = -1.0f; }   // let go
+			}
+			else {
+				const float k = clip::smooth01((b - 0.65f) / 0.6f);   // nothing on it: lower the rod, wait again
+				rod = STRUCK + (ROD - STRUCK) * k; strike = 1.0f - k;
+				if (b >= 1.25f) startFishing(LINE, ROD);
+			}
+		}
+		// Reel in over the last 1.2 s before standing up
+		const float reel = clip::smooth01((t - (sitLength - 1.7f)) / 0.9f);
+		line *= 1.0f - reel;
+		if (line < 2.0f) fish = -1.0f;
+		Pose arms = pose;
+		clip::fishArms(arms, strike);
+		pose = clip::mix(pose, arms, armsK);
+		pose.rod = armsK > 0.5f;
+		pose.rodAngle = rod; pose.line = line; pose.fish = fish;
+		pose.fishFall = -1.0f;
+		if (fishFallAt >= 0.0f) {
+			const float tf = stateTime - fishFallAt;
+			pose.fishFall = 300.0f * tf * tf;
+			if (pose.fishFall > 60.0f) { fishFallAt = -1.0f; pose.fishFall = -1.0f; }
+		}
+	}
+	/// A new cast-wait-bite cycle from now, the line and rod starting where they are.
+	void startFishing(float lineNow, float rodNow) {
+		fishStart = stateTime; lineFrom = lineNow; rodFrom = rodNow;
+		fishWait = 5.0f + 8.0f * rnd.uniform();
+		fishCatch = rnd.uniform() < 0.67f;
+	}
+
+	/// Does a click at p (rack px) land on him: within 2.5 px of a line, or on his head.
+	bool hit(V2 p) const {
+		if (!visible) return false;
+		auto near = [&](V2 a, V2 b) {
+			const V2 ab = b - a, ap = p - a;
+			const float l2 = ab.x * ab.x + ab.y * ab.y;
+			const float k = (l2 > 1e-6f) ? std::max(0.0f, std::min(1.0f, (ap.x * ab.x + ap.y * ab.y) / l2)) : 0.0f;
+			const V2 d = ap - ab * k;
+			return d.x * d.x + d.y * d.y <= 2.5f * 2.5f * rig.scale * rig.scale;
+		};
+		const V2 h = p - rig.headCentre;
+		if (h.x * h.x + h.y * h.y <= (rig.headR + 1.5f) * (rig.headR + 1.5f)) return true;
+		if (near(rig.pelvis, rig.neck)) return true;
+		for (int i = 0; i < 2; i++) {
+			if (near(rig.shoulder[i], rig.elbow[i]) || near(rig.elbow[i], rig.hand[i])) return true;
+			if (near(rig.hip[i], rig.knee[i]) || near(rig.knee[i], rig.foot[i])) return true;
+		}
+		return false;
+	}
+
+	/// In a blend from a to b over u 0..1, the legs get there in the first third: caught mid stride (15 px from the
+	/// side), legs and arms blended together were 15.6 px wide for a few frames.
+	void legsFirst(const Pose& a, const Pose& b, float u) {
+		const float k = clip::smooth01(std::min(1.0f, 3.0f * u));
+		for (int i = 0; i < 2; i++) { pose.thigh[i] = a.thigh[i] + (b.thigh[i] - a.thigh[i]) * k; pose.knee[i] = a.knee[i] + (b.knee[i] - a.knee[i]) * k; }
+	}
+
+	/// Sets c to a floor cell under his root (front-view moves stand on the edge between two cells; moonwalking and
+	/// walking, c lags behind). False if there is none.
+	bool cellUnderRoot(const World& w) {
+		const int a = (int) std::floor(root.x / HP), b = (int) std::floor((root.x - 0.01f) / HP);
+		if (w.floor(a, r)) { c = a; return true; }
+		if (w.floor(b, r)) { c = b; return true; }
+		return false;
+	}
+
+	/// Startled where he stands, by a click or a cable (no glow after): a little hop back with his hands up, facing
+	/// face (0: as he faces). From the side, so it fits in a 1 HP gap.
+	void startle(float face) {
+		if (face != 0.0f) facing = face;
+		pose.facing = facing;   // turning to a cable on the other side: from the side the angles are his, so turn the pose
+		partner = -1; leads = false;
+		path.clear();
+		startleFrom = root.x;
+		startleFromPose = (pose.view == VIEW_SIDE) ? pose : clip::standSide(facing);
+		startleGlow = false;
+		setState(STARTLE, 0.7f);
+	}
+
+	/// Clicked (the Rack side found it on him, with hit()). Asleep: he wakes. Standing about, dancing or walking: he
+	/// startles; a third click within 3 s of the last knocks him over. Busy elsewhere (climbing, jumping, falling,
+	/// greeting, peeking): nothing. Returns true when he reacted.
+	bool poke(const World& w) {
+		if (!visible) return false;
+		pokes = (sincePoke < 3.0f) ? pokes + 1 : 1;
+		sincePoke = 0.0f;
+		if (state == SIT) {
+			if (sleeping && !waking) { waking = true; wakeAt = stateTime; stateLength = stateTime + 1.7f; return true; }
+			return false;
+		}
+		const bool walking = state == MOVING && legIndex < path.size() && path[legIndex].kind == Leg::WALK;
+		switch (state) {
+			case IDLE: case TAP: case WAVE: case DANCE: case FLOAT: case HEADBANG: case LISTEN: case SHRUG: case ROBOT:
+			case CONDUCT: case AIRDRUM: case EARS: case MOONWALK: case JUGGLE: case STARTLE: break;
+			case MOVING: if (walking) break; return false;
+			default: return false;
+		}
+		if (state == STARTLE && pokes < 3) return true;   // startled already: counts towards the third
+		if (!cellUnderRoot(w)) return false;
+		if (pokes >= 3) {
+			pokes = 0;
+			partner = -1; leads = false;
+			path.clear();
+			knockFrom = (pose.view == VIEW_SIDE) ? pose : clip::standSide(facing);
+			knockFromX = root.x;
+			setState(KNOCKED, 1e9f);
+		}
+		else startle(0.0f);
+		solveNow();
+		return true;
+	}
+
+	/// A cable plugged into or pulled out of a module beside him (or the one he stands on): he startles, facing it.
+	/// Only standing about or dancing; not again within 4 s.
+	void flinchAtCables(const World& w) {
+		if (w.plugged.empty() || sinceFlinch < 4.0f || !visible) return;
+		switch (state) {
+			case IDLE: case TAP: case WAVE: case DANCE: case FLOAT: case HEADBANG: case LISTEN: case SHRUG: case ROBOT:
+			case CONDUCT: case AIRDRUM: case JUGGLE: break;
+			default: return;
+		}
+		float face = 2.0f;   // none yet
+		for (int cc = (int) std::floor((root.x - 22.0f) / HP); cc <= (int) std::floor((root.x + 22.0f) / HP); cc++) {
+			if (w.pluggedNow(w.moduleAt(cc, r))) face = ((cc + 0.5f) * HP > root.x) ? 1.0f : -1.0f;
+		}
+		for (int cc = (int) std::floor((root.x - 8.0f) / HP); cc <= (int) std::floor((root.x + 8.0f) / HP); cc++) {
+			if (face > 1.5f && w.pluggedNow(w.moduleAt(cc, r + 1))) face = 0.0f;
+		}
+		if (face > 1.5f) return;
+		if (!cellUnderRoot(w)) return;
+		sinceFlinch = 0.0f;
+		startle(face);
+	}
+
 	/// He forgot to jump: out over the gap he looks down, looks at you, falls to the rail below, sits there dazed,
 	/// gets up and shakes it off. Then on from there.
 	void startFall() {
@@ -1885,8 +2219,7 @@ struct Figure {
 	}
 	void fall(const World& w) {
 		const float g = 1350.0f, T = std::sqrt(2.0f * ROW / g);   // one row down: 0.75 s
-		const float tLook = 0.6f, tOops = tLook + 0.5f, tFall = tOops + T, tLand = tFall + 0.15f;
-		const float tDazed = tLand + 1.35f, tUp = tDazed + 0.5f, tShake = tUp + 0.6f;
+		const float tLook = 0.6f, tOops = tLook + 0.5f, tFall = tOops + T;
 		const float t = stateTime;
 		if (!w.floor(c, r) || (!landed && !w.floor(c, r + 1))) { hide(); return; }
 		if (t < tLook) { pose = clip::lookDown(clip::smooth01(t / 0.25f), facing); root = fallAt; return; }
@@ -1895,8 +2228,6 @@ struct Figure {
 		// are 14.5 px wide or less). The centring is taken from the poses at rest, so a wobbling head does not slide him.
 		const float cx = World::feet(c, r).x;
 		const float cFall = centring(clip::fallFlail(0.0f, facing));
-		const float cHeap = centring(clip::dazed(0.0f, facing)), cSquat = centring(clip::getUp(facing));
-		const float cStand = centring(clip::standSide(facing));
 		if (t < tFall) {
 			const float ft = t - tOops;
 			pose = clip::fallFlail(ft, facing);
@@ -1904,18 +2235,29 @@ struct Figure {
 			return;
 		}
 		if (!landed) { landed = true; r += 1; }
-		const float ground = (r + 1) * ROW;
+		if (!afterLanding(t - tFall)) chooseGoal(w);
+	}
+
+	/// On the rail after a fall (or knocked over), L seconds after landing: squat, dazed heap, up through the squat,
+	/// head shake. False when it is over. In the middle of his cell, which can be a 1 HP gap: each pose's drawing is
+	/// centred there, the centring taken from the poses at rest, so a wobbling head does not slide him.
+	bool afterLanding(float L) {
+		const float tLand = 0.15f, tDazed = tLand + 1.35f, tUp = tDazed + 0.5f, tShake = tUp + 0.6f;
+		const float t = stateTime;   // the dazed wobble's clock
+		const float cx = World::feet(c, r).x, ground = (r + 1) * ROW;
+		const float cHeap = centring(clip::dazed(0.0f, facing)), cSquat = centring(clip::getUp(facing));
+		const float cStand = centring(clip::standSide(facing));
 		// Lands in the squat he gets up through, shins upright: blending any wider squat into the heap swung the
 		// thighs out level, 2 px past a 1 HP gap's sides
-		if (t < tLand) { pose = clip::getUp(facing); root = V2(cx + cSquat, ground); return; }
-		if (t < tDazed) {
-			const float k = clip::smooth01((t - tLand) / 0.25f);
+		if (L < tLand) { pose = clip::getUp(facing); root = V2(cx + cSquat, ground); return true; }
+		if (L < tDazed) {
+			const float k = clip::smooth01((L - tLand) / 0.25f);
 			pose = clip::mix(clip::getUp(facing), clip::dazed(t, facing), k);
 			root = V2(cx + cSquat + (cHeap - cSquat) * k, ground);
-			return;
+			return true;
 		}
-		if (t < tUp) {   // up through a squat: feet under him, then stand
-			const float u = (t - tDazed) / 0.5f;
+		if (L < tUp) {   // up through a squat: feet under him, then stand
+			const float u = (L - tDazed) / 0.5f;
 			if (u < 0.5f) {
 				const float k = clip::smooth01(u * 2.0f);
 				pose = clip::mix(clip::dazed(t, facing), clip::getUp(facing), k);
@@ -1926,11 +2268,11 @@ struct Figure {
 				pose = clip::mix(clip::getUp(facing), clip::standSide(facing), k);
 				root = V2(cx + cSquat + (cStand - cSquat) * k, ground);
 			}
-			return;
+			return true;
 		}
 		root = V2(cx + cStand, ground);
-		if (t < tShake) { pose = clip::shakeHead(t - tUp, facing); return; }
-		chooseGoal(w);
+		if (L < tShake) { pose = clip::shakeHead(L - tUp, facing); return true; }
+		return false;
 	}
 
 	/// Where a path crosses a gap of 1 to 3 cells between two module tops on the same rail, he jumps it: those walk
@@ -2062,7 +2404,10 @@ struct Figure {
 			}
 			// Sitting on a module's side edge: nothing beside it in this row or the next, for the legs to hang in
 			if (w.onModule(cc, rr)) for (int side = -1; side <= 1; side += 2) {
-				if (w.floor(cc + side, rr) && !w.occupied(cc + side, rr + 1)) { byKind[G_SIT].push_back({cc, rr, d, (float) side}); byKind[G_SLEEP].push_back({cc, rr, d, (float) side}); }
+				if (w.floor(cc + side, rr) && !w.occupied(cc + side, rr + 1)) {
+					byKind[G_SIT].push_back({cc, rr, d, (float) side}); byKind[G_SLEEP].push_back({cc, rr, d, (float) side});
+					byKind[G_FISH].push_back({cc, rr, d, (float) side});   // the line hangs down over the drop
+				}
 			}
 			if (w.floor(cc + 1, rr)) {
 				byKind[G_HEADBANG].push_back({cc, rr, d, (rnd.uniform() < 0.5f) ? -1.0f : 1.0f});
@@ -2071,6 +2416,7 @@ struct Figure {
 				byKind[G_FLOAT].push_back({cc, rr, d, 1.0f});
 				byKind[G_ROBOT].push_back({cc, rr, d, 1.0f});
 				byKind[G_CONDUCT].push_back({cc, rr, d, 1.0f});
+				byKind[G_JUGGLE].push_back({cc, rr, d, 1.0f});
 				if (w.floor(cc + 2, rr)) byKind[G_MOONWALK].push_back({cc, rr, d, 1.0f});   // three cells to glide over
 				// Air drums next to a drum module, or on top of one
 				const int beside[4] = {w.moduleAt(cc - 1, rr), w.moduleAt(cc + 2, rr), w.moduleAt(cc, rr + 1), w.moduleAt(cc + 1, rr + 1)};
@@ -2090,10 +2436,11 @@ struct Figure {
 		// With a beat he mostly dances; without one, now and then a floaty dance to nothing.
 		// When the whole rack has been quiet a while he mostly falls asleep.
 		// Air drums only where there are drum modules (no candidates otherwise).
-		//                                       idle   listen tap    wave   dance  float  headbang sit    robot  moon   conduct sleep  drums  peek
-		static const float noBeat[NUM_GOALS] = {0.10f, 0.30f, 0.14f, 0.10f, 0.00f, 0.08f, 0.00f, 0.10f, 0.04f, 0.04f, 0.03f, 0.00f, 0.06f, 0.06f};
-		static const float onBeat[NUM_GOALS] = {0.04f, 0.13f, 0.07f, 0.05f, 0.18f, 0.07f, 0.09f, 0.04f, 0.09f, 0.07f, 0.07f, 0.00f, 0.12f, 0.03f};
-		static const float hushed[NUM_GOALS] = {0.05f, 0.05f, 0.00f, 0.05f, 0.00f, 0.00f, 0.00f, 0.10f, 0.00f, 0.00f, 0.00f, 0.75f, 0.00f, 0.00f};
+		// Fishing only where an edge has a drop beside it (no candidates otherwise).
+		//                                       idle   listen tap    wave   dance  float  headbang sit    robot  moon   conduct sleep  drums  peek   fish   juggle
+		static const float noBeat[NUM_GOALS] = {0.10f, 0.28f, 0.13f, 0.09f, 0.00f, 0.08f, 0.00f, 0.09f, 0.04f, 0.04f, 0.03f, 0.00f, 0.06f, 0.06f, 0.05f, 0.06f};
+		static const float onBeat[NUM_GOALS] = {0.04f, 0.13f, 0.07f, 0.05f, 0.17f, 0.07f, 0.09f, 0.04f, 0.09f, 0.07f, 0.07f, 0.00f, 0.12f, 0.03f, 0.02f, 0.05f};
+		static const float hushed[NUM_GOALS] = {0.05f, 0.05f, 0.00f, 0.05f, 0.00f, 0.00f, 0.00f, 0.10f, 0.00f, 0.00f, 0.00f, 0.70f, 0.00f, 0.00f, 0.05f, 0.00f};
 		const float* kindShare = (quiet > QUIET_FOR_SLEEP) ? hushed : beatPresent ? onBeat : noBeat;
 		float total = 0.0f;
 		for (int k = 0; k < NUM_GOALS; k++) if (!byKind[k].empty()) total += kindShare[k];
@@ -2183,9 +2530,16 @@ struct Figure {
 				peekWalk = std::fabs(peekX - root.x) / walkSpeed;
 				setState(PEEK, 2.0f * peekWalk + peekCycles * peekCycle());
 			} break;
+			case G_JUGGLE:
+				root = World::feet(c, r) + V2(HP * 0.5f, 0.0f);
+				juggleU = 0.0f; juggleStop = 1e9f; juggleMiss = rnd.uniform() < 0.35f;
+				setState(JUGGLE, 10.0f + 10.0f * rnd.uniform());
+				break;
+			case G_FISH:
 			case G_SLEEP:
 			case G_SIT:
 				sleeping = (goal == G_SLEEP); waking = false;
+				fishing = (goal == G_FISH);
 				sitSide = (int) listenFacing;
 				sitFrom = root;
 				sitApproach = 0.0f;
@@ -2194,7 +2548,8 @@ struct Figure {
 					sitApproach = std::fabs(edgeX - sitSide * 4.0f - root.x) / walkSpeed;
 				}
 				else root = World::feet(c, r) + V2(HP * 0.5f, 0.0f);
-				setState(SIT, sitApproach + (sleeping ? 1e6f : 6.0f + 9.0f * rnd.uniform()));   // asleep: until he wakes
+				setState(SIT, sitApproach + (sleeping ? 1e6f : fishing ? 30.0f + 30.0f * rnd.uniform() : 6.0f + 9.0f * rnd.uniform()));   // asleep: until he wakes
+				if (fishing) { startFishing(0.0f, 0.85f); fishStart = sitApproach + 0.4f; fishFallAt = -1.0f; }   // casts 1 s after sitting down
 				break;
 			default: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); setState(IDLE, 1.5f + 2.0f * rnd.uniform()); break;
 		}
@@ -2299,18 +2654,21 @@ struct Figure {
 	}
 };
 
-/// Two figures on the same rail, about high-five distance apart, both free: they turn to each other and greet: a
+/// Two figures on the same rail, about greeting distance apart, both free: they turn to each other and greet: a
 /// high five half the time, else a fist bump or a bow. Returns true if they started. The Rack side calls this for
 /// every pair of figures each frame.
 static inline bool tryGreet(Figure& a, Figure& b, const World& w) {
 	if (!a.canGreet() || !b.canGreet()) return false;
 	if (std::fabs(a.root.y - b.root.y) > 0.5f) return false;
-	const float dx = b.root.x - a.root.x;
-	const float near = Figure::greetReach(0);
-	// Only when already about where their hands would meet, so stopping there does not look like a jump
-	if (std::fabs(dx) < 2.0f * near - 6.0f || std::fabs(dx) > 2.0f * near + 4.0f) return false;
-	const int kind = (a.rnd.uniform() < 0.5f) ? 0 : (a.rnd.uniform() < 0.5f) ? 1 : 2;
+	// The greeting is chosen once per meeting, by the one with the lower id, before the distance check: each kind
+	// has its own distance, and rolling every frame would pick whichever kind's distance they pass first
+	Figure& chooser = (a.id <= b.id) ? a : b;
+	if (chooser.greetNext < 0) chooser.greetNext = (chooser.rnd.uniform() < 0.5f) ? 0 : (chooser.rnd.uniform() < 0.5f) ? 1 : 2;
+	const int kind = chooser.greetNext;
 	const float reach = Figure::greetReach(kind);   // their hands meet in the middle
+	const float dx = b.root.x - a.root.x;
+	// Only when already about there, so stopping where they greet does not look like a jump
+	if (std::fabs(dx) < 2.0f * reach - 6.0f || std::fabs(dx) > 2.0f * reach + 4.0f) return false;
 	const int row = (int) std::lround(a.root.y / ROW) - 1;
 	const float sa = (dx >= 0.0f) ? 1.0f : -1.0f;
 	const float mid = 0.5f * (a.root.x + b.root.x);
@@ -2320,6 +2678,7 @@ static inline bool tryGreet(Figure& a, Figure& b, const World& w) {
 	for (int cc = c0; cc <= c1; cc++) if (!w.floor(cc, row)) return false;
 	a.startGreet(ax, row, sa, kind);
 	b.startGreet(bx, row, -sa, kind);
+	chooser.greetNext = -1;
 	return true;
 }
 
