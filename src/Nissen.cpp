@@ -51,6 +51,16 @@ struct Nissen : Module {
 		return tones[random::u32() % tones.size()].key;
 	}
 
+	// Initialize sends him home: counted here, and the UI (NissenOverlay::step) sends him when the count changes.
+	std::atomic<uint32_t> homeRequests {0};
+
+	/// A random character in a random skin: on Randomize, and on Initialize.
+	void randomizeLook() {
+		const std::vector<const fig::Character*>& list = fig::characters();
+		character = list[random::u32() % list.size()]->key();
+		skin = randomSkin();
+	}
+
 	// Beat detection runs here at audio rate, so a beat is caught to the sample whatever the frame rate; the UI reads
 	// the result from these atomics.
 	std::atomic<uint32_t> beatCount {0};     // beats so far
@@ -107,8 +117,13 @@ struct Nissen : Module {
 
 	void onReset(const ResetEvent& e) override {
 		Module::onReset(e);
-		character = fig::keys::STICKMAN;
-		skin = randomSkin();
+		randomizeLook();
+		homeRequests.fetch_add(1);
+	}
+
+	void onRandomize(const RandomizeEvent& e) override {
+		Module::onRandomize(e);
+		randomizeLook();
 	}
 
 	json_t* dataToJson() override {
@@ -164,6 +179,7 @@ struct NissenOverlay : widget::Widget {
 	~NissenOverlay() { all().erase(this); }
 
 	float lastSince = -1.0f, stalled = 0.0f;
+	uint32_t homeSeen = 0;   // the module's homeRequests already acted on
 
 	/// The BEAT input as the dance hears it. Very fast or slow clocks are folded into 0.3..1.2 s per beat (50..200
 	/// BPM): a 16th note clock dances on every fourth pulse, a whole note clock gets beats in between.
@@ -302,7 +318,13 @@ struct NissenOverlay : widget::Widget {
 			figure.root = fig::V2(home->box.pos.x + home->box.size.x + 7.5f, home->box.pos.y + home->box.size.y);
 			figure.rnd.seed((uint32_t) (module->id * 2654435761u) ^ 0x5bd1e995u);
 			figure.id = module->id;   // to know each other by, when dancing as a pair
+			homeSeen = module->homeRequests.load();
 			started = true;
+		}
+		const uint32_t requests = module->homeRequests.load();
+		if (requests != homeSeen) {   // Initialize: back next to his own panel
+			homeSeen = requests;
+			figure.sendHome(fig::V2(home->box.pos.x + home->box.size.x + 7.5f, home->box.pos.y + home->box.size.y));
 		}
 		// Rack has no frame duration on its very first frame (NaN): a patch opened at startup is built then, and a NaN
 		// here stopped the figure's clock for good, so he never popped up.
@@ -321,6 +343,8 @@ struct NissenOverlay : widget::Widget {
 			fig::tryJoinDance(figure, other->figure, world);
 			fig::tryGreet(figure, other->figure, world);
 			fig::dancePair(figure, other->figure);
+			fig::tryCatch(figure, other->figure, world);
+			fig::catchPair(figure, other->figure);
 			if (other->figure.id == figure.partner) partnerHere = true;
 		}
 		if (!partnerHere) { figure.partner = -1; figure.leads = false; }   // his partner's module was removed
@@ -332,6 +356,7 @@ struct NissenOverlay : widget::Widget {
 			const float props = (figure.rig.zzz >= 0.0f) ? 25.0f : figure.rig.rod ? 75.0f : (figure.rig.juggle >= 0.0f) ? 12.0f : 0.0f;
 			const float m = 2.0f + fig::characterByKey(module->character.c_str())->margin() * figure.rig.scale + props;
 			box = math::Rect(math::Vec(x0 - m, y0 - m), math::Vec(x1 - x0 + 2.0f * m, y1 - y0 + 2.0f * m));
+			if (figure.rig.catchBall) box = box.expand(math::Rect(math::Vec(figure.rig.catchAt.x - 3.0f, figure.rig.catchAt.y - 3.0f), math::Vec(6.0f, 6.0f)));   // the ball he plays catch with
 		}
 		else {
 			box.size = math::Vec(0.0f, 0.0f);
