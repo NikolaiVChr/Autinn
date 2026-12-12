@@ -31,7 +31,8 @@
 
 namespace fig = autinn_figure;
 
-static const char* const JSON_CHARACTER = "character";   // key in the module's saved data
+static const char* const JSON_CHARACTER = "character";   // keys in the module's saved data
+static const char* const JSON_SKIN = "skin";
 
 struct Nissen : Module {
 	enum ParamIds { NUM_PARAMS };
@@ -41,6 +42,8 @@ struct Nissen : Module {
 
 	// Key of the character (fig::Character::key()), saved in patches. Set from the context menu, read by the UI.
 	std::string character = fig::keys::STICKMAN;
+	// Key of the skin colour (fig::skin::Tone::key), saved in patches, the same way.
+	std::string skin = fig::skin::WHITE;
 
 	// Beat detection runs here at audio rate, so a beat is caught to the sample whatever the frame rate; the UI reads
 	// the result from these atomics.
@@ -99,11 +102,13 @@ struct Nissen : Module {
 	void onReset(const ResetEvent& e) override {
 		Module::onReset(e);
 		character = fig::keys::STICKMAN;
+		skin = fig::skin::WHITE;
 	}
 
 	json_t* dataToJson() override {
 		json_t* rootJ = json_object();
 		json_object_set_new(rootJ, JSON_CHARACTER, json_string(character.c_str()));
+		json_object_set_new(rootJ, JSON_SKIN, json_string(skin.c_str()));
 		return rootJ;
 	}
 
@@ -111,6 +116,8 @@ struct Nissen : Module {
 		json_t* characterJ = json_object_get(rootJ, JSON_CHARACTER);
 		const char* key = json_string_value(characterJ);   // null if missing or not text
 		if (key) character = key;                           // an unknown key draws the first character
+		const char* skinKey = json_string_value(json_object_get(rootJ, JSON_SKIN));
+		if (skinKey) skin = skinKey;                        // missing (older patches) stays chalk white
 	}
 };
 
@@ -293,7 +300,11 @@ struct NissenOverlay : widget::Widget {
 		nvgSave(args.vg);
 		nvgTranslate(args.vg, -box.pos.x, -box.pos.y);   // the figure works in rack coordinates
 		NvgPen pen(args.vg);
-		fig::characterByKey(module->character.c_str())->draw(pen, figure.rig);
+		// The skin is the module's, not the figure's: set on a copy, so the figure keeps no state for it
+		fig::Rig rig = figure.rig;
+		const fig::skin::Tone& tone = fig::skin::byKey(module->skin.c_str());
+		rig.skin[0] = tone.r; rig.skin[1] = tone.g; rig.skin[2] = tone.b;
+		fig::characterByKey(module->character.c_str())->draw(pen, rig);
 		nvgRestore(args.vg);
 	}
 };
@@ -341,6 +352,15 @@ struct NissenWidget : ModuleWidget {
 				return (size_t) 0;
 			},
 			[=](size_t i) { a->character = fig::characters()[i]->key(); }));
+		std::vector<std::string> tones;
+		for (const fig::skin::Tone& t : fig::skin::tones()) tones.push_back(t.label);
+		menu->addChild(createIndexSubmenuItem("Skin", tones,
+			[=]() {
+				const std::vector<fig::skin::Tone>& list = fig::skin::tones();
+				for (size_t i = 0; i < list.size(); i++) if (a->skin == list[i].key) return i;
+				return (size_t) 0;
+			},
+			[=](size_t i) { a->skin = fig::skin::tones()[i].key; }));
 	}
 };
 

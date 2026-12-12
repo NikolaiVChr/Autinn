@@ -1,6 +1,7 @@
 #pragma once
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 #include <algorithm>
 #include <queue>
@@ -109,6 +110,7 @@ struct Rig {
 	bool sticks = false;
 	float stickAngle[2] = {0.0f, 0.0f};
 	float glow = 0.0f;
+	float skin[3] = {0.92f, 0.92f, 0.92f};   // skin colour (skin::tones()); the Rack side sets it on a copy to draw
 	float lineHalf = 1.3f;    // half the drawn line width, for size checks
 	// Follow-through, for characters that want it (set by Figure from how the body moves): hair swings behind the
 	// head (radians, + towards screen right) and a skirt flares (0..1).
@@ -204,6 +206,30 @@ static inline Rig solve(const Pose& p, V2 root, const Dims& d = Dims()) {
 namespace keys {
 static const char* const STICKMAN = "stickman";
 static const char* const DANCER = "dancer";
+static const char* const DISCO = "disco";
+}
+
+/// Skin colours, chosen per module in the menu. The first, chalk white, is how the stick man was drawn from the start.
+/// The keys are saved in patches: never change one.
+namespace skin {
+struct Tone { const char* key; const char* label; float r, g, b; };
+static const char* const WHITE = "white";
+static inline const std::vector<Tone>& tones() {
+	static const std::vector<Tone> list = {
+		{WHITE, "Chalk white", 0.92f, 0.92f, 0.92f},
+		{"light", "Light", 0.98f, 0.85f, 0.74f},
+		{"medium_light", "Medium light", 0.90f, 0.72f, 0.56f},
+		{"medium", "Medium", 0.78f, 0.57f, 0.40f},
+		{"medium_dark", "Medium dark", 0.60f, 0.41f, 0.27f},
+		{"dark", "Dark", 0.45f, 0.30f, 0.20f},
+	};
+	return list;
+}
+/// The tone with this key; chalk white for an unknown one.
+static inline const Tone& byKey(const char* key) {
+	for (const Tone& t : tones()) if (std::strcmp(t.key, key) == 0) return t;
+	return tones()[0];
+}
 }
 
 struct Character {
@@ -215,7 +241,6 @@ struct Character {
 	virtual float margin() const { return 0.0f; }
 };
 
-/// A plain stick man: dark outline under a light line, so he shows on dark and light backgrounds alike.
 /// A conductor's baton in his right hand (arm 0): light with a dark outline, like the other lines.
 static inline void drawBaton(Pen& pen, const Rig& r) {
 	const float s = r.scale;
@@ -260,6 +285,15 @@ static inline void drawZzz(Pen& pen, const Rig& r) {
 	}
 }
 
+/// Skin for this frame: near limbs and far ones (from the side, darker, so the near ones read as in front), turned green
+/// when glowing after a Rad.
+static inline void skinColours(const Rig& r, float front[3], float back[3]) {
+	for (int i = 0; i < 3; i++) { front[i] = r.skin[i]; back[i] = 0.674f * r.skin[i]; }   // white: 0.92 and 0.62, as always
+	glowTint(r.glow, front[0], front[1], front[2]);
+	glowTint(0.75f * r.glow, back[0], back[1], back[2]);
+}
+
+/// A plain stick man: dark outline under a light line, so he shows on dark and light backgrounds alike.
 struct StickMan : Character {
 	const char* key() const override { return keys::STICKMAN; }
 	const char* label() const override { return "Stick man"; }
@@ -289,19 +323,19 @@ struct StickMan : Character {
 	void draw(Pen& pen, const Rig& r) const override {
 		const float s = r.scale;
 		const float outline = 2.6f * s, line = 1.4f * s;
-		float wr = 0.92f, wg = 0.92f, wb = 0.92f, fr = 0.62f, fg = 0.62f, fb = 0.62f;   // white, and far limbs
-		glowTint(r.glow, wr, wg, wb); glowTint(0.75f * r.glow, fr, fg, fb);
+		float skinNear[3], skinFar[3];
+		skinColours(r, skinNear, skinFar);
 		if (r.view == VIEW_SIDE) {
-			// Far limbs first and a little darker, so the near ones read as in front
+			// Far limbs first
 			pen.strokeColor(0.05f, 0.05f, 0.05f, 0.9f); pen.strokeWidth(outline); strokes(pen, r, 1);
-			pen.strokeColor(fr, fg, fb, 1.0f); pen.strokeWidth(line); strokes(pen, r, 1);
+			pen.strokeColor(skinFar[0], skinFar[1], skinFar[2], 1.0f); pen.strokeWidth(line); strokes(pen, r, 1);
 		}
 		pen.strokeColor(0.05f, 0.05f, 0.05f, 0.9f); pen.strokeWidth(outline); strokes(pen, r, 2);
-		pen.strokeColor(wr, wg, wb, 1.0f); pen.strokeWidth(line); strokes(pen, r, 2);
+		pen.strokeColor(skinNear[0], skinNear[1], skinNear[2], 1.0f); pen.strokeWidth(line); strokes(pen, r, 2);
 		// Stethoscope before the head fill, so its tube goes behind the head instead of across the face
 		if (r.stethoscope) drawStethoscope(pen, r);
 		// Head filled, so the background does not show through the face
-		pen.beginPath(); pen.circle(r.headCentre, r.headR - 0.6f * s); pen.fillColor(wr, wg, wb, 1.0f); pen.fill();
+		pen.beginPath(); pen.circle(r.headCentre, r.headR - 0.6f * s); pen.fillColor(skinNear[0], skinNear[1], skinNear[2], 1.0f); pen.fill();
 		if (r.sticks) drawSticks(pen, r);
 		if (r.baton) drawBaton(pen, r);
 		if (r.zzz >= 0.0f) drawZzz(pen, r);
@@ -326,8 +360,6 @@ struct StickMan : Character {
 namespace dancer_look {
 struct Colour { float r, g, b, a; };
 const Colour INK = {0.05f, 0.05f, 0.05f, 0.9f};   // as the stick man's outlines
-const Colour SKIN = {0.92f, 0.92f, 0.92f, 1.0f};  // the stick man's white
-const Colour FAR = {0.62f, 0.62f, 0.62f, 1.0f};   // far limbs, from the side
 const Colour DRESS = {0.80f, 0.16f, 0.20f, 1.0f};
 const Colour HAIR = {0.82f, 0.45f, 0.18f, 1.0f};  // copper
 // Dress, half widths in px at scale 1, front / side
@@ -363,8 +395,9 @@ struct Dancer : StickMan {
 		const int near = 0, far = 1;
 		const V2 legN[3] = {r.hip[near], r.knee[near], r.foot[near]}, legF[3] = {r.hip[far], r.knee[far], r.foot[far]};
 		const V2 armN[3] = {r.shoulder[near], r.elbow[near], r.hand[near]}, armF[3] = {r.shoulder[far], r.elbow[far], r.hand[far]};
-		Colour skin = dancer_look::SKIN, farSkin = dancer_look::FAR;
-		glowTint(r.glow, skin.r, skin.g, skin.b); glowTint(0.75f * r.glow, farSkin.r, farSkin.g, farSkin.b);
+		float skinNear[3], skinFar[3];
+		skinColours(r, skinNear, skinFar);
+		const Colour skin = {skinNear[0], skinNear[1], skinNear[2], 1.0f}, farSkin = {skinFar[0], skinFar[1], skinFar[2], 1.0f};
 		// Legs under the dress, arms over it (a bodice under the shoulders hid the arms hanging down)
 		if (side) { const V2* back[2] = {legF, armF}; limbs(pen, r, back, 2, farSkin); }
 		{ const V2* legs[2] = {legN, legF}; limbs(pen, r, legs, side ? 1 : 2, skin); }
@@ -484,11 +517,183 @@ struct Dancer : StickMan {
 	}
 };
 
+/// The disco man's look (mock-up B): gold sequin shirt with a big white collar, turquoise flares on platform soles,
+/// slicked black hair with a pink headband, sunglasses, a gold chain.
+namespace disco_look {
+typedef dancer_look::Colour Colour;
+const Colour INK = dancer_look::INK;
+const Colour SHIRT = {0.95f, 0.78f, 0.22f, 1.0f};    // gold
+const Colour FLARES = {0.10f, 0.75f, 0.80f, 1.0f};   // turquoise
+const Colour HAIR = {0.10f, 0.10f, 0.12f, 1.0f};
+const Colour BAND = {1.00f, 0.30f, 0.65f, 1.0f};     // pink
+const Colour COLLAR = {0.98f, 0.98f, 0.95f, 1.0f};
+const Colour SOLE = {0.95f, 0.95f, 0.95f, 1.0f};
+const Colour GLASSES = {0.08f, 0.08f, 0.10f, 1.0f};
+const Colour GOLD = {1.00f, 0.80f, 0.20f, 1.0f};
+const float FAR = 0.72f;                 // far sleeve and trouser leg, from the side: this much of the colour
+const float SLEEVE = 1.6f, LEG = 1.9f;   // line widths, px at scale 1 (the outline adds 1.2)
+// Flares: half width of the bell at the foot, front / side. From the side 1.35 keeps the walk at 15.2 px.
+const float BELL_F = 2.2f, BELL_S = 1.35f;
+}
+
+struct Disco : StickMan {
+	const char* key() const override { return keys::DISCO; }
+	const char* label() const override { return "Disco"; }
+	float margin() const override { return 4.5f; }   // measured: 4.1 px (the baton), 2.9 up or down (the quiff)
+	typedef disco_look::Colour Colour;
+
+	static void fillWith(Pen& pen, Colour c) { pen.fillColor(c.r, c.g, c.b, c.a); pen.fill(); }
+	static void strokeWith(Pen& pen, Colour c, float w) { pen.strokeColor(c.r, c.g, c.b, c.a); pen.strokeWidth(w); pen.stroke(); }
+	static Colour shade(Colour c, float k) { return {c.r * k, c.g * k, c.b * k, c.a}; }
+
+	/// A limb with joints, outline first, in a colour of its own
+	static void sleeve(Pen& pen, V2 a, V2 b, V2 c, Colour col, float w, float s) {
+		for (int pass = 0; pass < 2; pass++) {
+			pen.beginPath(); pen.moveTo(a); pen.lineTo(b); pen.lineTo(c);
+			strokeWith(pen, pass ? col : disco_look::INK, (pass ? w : w + 1.2f) * s);
+		}
+	}
+
+	/// Trouser leg: thigh and shin, the shin opening into a bell from half way down, a white platform sole in it
+	static void leg(Pen& pen, const Rig& r, int i, Colour col) {
+		const float s = r.scale;
+		sleeve(pen, r.hip[i], r.knee[i], r.foot[i], col, disco_look::LEG, s);
+		V2 d = r.foot[i] - r.knee[i];
+		const float l = std::sqrt(d.x * d.x + d.y * d.y);
+		if (l < 1e-3f) return;
+		d = d * (1.0f / l);
+		const V2 n(-d.y, d.x);
+		const V2 a = r.knee[i] + d * (0.45f * l), b = r.foot[i];
+		const float wa = 1.0f * s, wb = ((r.view == VIEW_SIDE) ? disco_look::BELL_S : disco_look::BELL_F) * s;
+		pen.beginPath(); pen.moveTo(a + n * wa); pen.lineTo(b + n * wb); pen.lineTo(b - n * wb); pen.lineTo(a - n * wa); pen.lineTo(a + n * wa);
+		fillWith(pen, col);
+		strokeWith(pen, disco_look::INK, 0.7f * s);
+		pen.beginPath(); pen.moveTo(b + n * (wb - 0.3f * s) - d * (0.5f * s)); pen.lineTo(b - n * (wb - 0.3f * s) - d * (0.5f * s));
+		strokeWith(pen, disco_look::SOLE, 1.0f * s);
+	}
+
+	/// Sleeve in the shirt's colour, and a hand in skin
+	static void arm(Pen& pen, const Rig& r, int i, Colour col, Colour skin) {
+		const float s = r.scale;
+		sleeve(pen, r.shoulder[i], r.elbow[i], r.hand[i], col, disco_look::SLEEVE, s);
+		pen.beginPath(); pen.circle(r.hand[i], 0.9f * s); fillWith(pen, skin); strokeWith(pen, disco_look::INK, 0.5f * s);
+	}
+
+	/// Shirt from the neck to just below the hips, sequins twinkling as he moves; from the front an open neck with the
+	/// gold chain, under a big collar
+	static void shirt(Pen& pen, const Rig& r, Colour skin) {
+		const float s = r.scale;
+		const bool side = r.view == VIEW_SIDE;
+		V2 down = r.pelvis - r.neck;
+		const float len = std::sqrt(down.x * down.x + down.y * down.y);
+		if (len < 1e-3f) return;
+		down = down * (1.0f / len);
+		const V2 across(down.y, -down.x);
+		const float top = (side ? 1.9f : 3.3f) * s, bottom = (side ? 1.7f : 2.6f) * s;
+		const V2 t = r.neck + down * (0.8f * s), b = r.pelvis + down * (0.6f * s);
+		pen.beginPath(); pen.moveTo(t - across * top); pen.lineTo(b - across * bottom); pen.lineTo(b + across * bottom); pen.lineTo(t + across * top); pen.lineTo(t - across * top);
+		fillWith(pen, disco_look::SHIRT);
+		strokeWith(pen, disco_look::INK, 0.8f * s);
+		// Sequins: where on the shirt (across, down), each brightening and dimming with where he is, so they glint
+		// when he moves and are still when he is
+		static const float SEQUINS[6][2] = {{-0.5f, 0.35f}, {0.45f, 0.5f}, {-0.2f, 0.7f}, {0.3f, 0.85f}, {-0.55f, 0.95f}, {0.1f, 0.3f}};
+		for (int i = 0; i < 6; i++) {
+			if (side && std::fabs(SEQUINS[i][0]) > 0.4f) continue;
+			const float glint = 0.5f + 0.5f * std::sin(1.7f * i + 0.9f * r.pelvis.x + 0.7f * r.pelvis.y);
+			pen.beginPath(); pen.circle(r.neck + down * (SEQUINS[i][1] * len) + across * (SEQUINS[i][0] * top), (0.25f + 0.15f * glint) * s);
+			pen.fillColor(1.0f, 1.0f, 0.95f, 0.55f + 0.45f * glint); pen.fill();
+		}
+		if (side) {
+			const float f = r.facing;
+			pen.beginPath(); pen.moveTo(t + V2(f * 0.2f * s, 0.0f)); pen.lineTo(t + V2(f * 2.4f * s, 0.9f * s)); pen.lineTo(t + V2(f * 0.6f * s, 2.2f * s)); pen.lineTo(t + V2(f * 0.2f * s, 0.0f));
+			fillWith(pen, disco_look::COLLAR); strokeWith(pen, disco_look::INK, 0.5f * s);
+			return;
+		}
+		pen.beginPath(); pen.moveTo(t - across * (1.3f * s)); pen.lineTo(r.neck + down * (4.2f * s)); pen.lineTo(t + across * (1.3f * s)); pen.lineTo(t - across * (1.3f * s));
+		fillWith(pen, skin);
+		pen.beginPath(); pen.moveTo(t - across * (1.0f * s)); pen.quadTo(r.neck + down * (3.4f * s), t + across * (1.0f * s));
+		strokeWith(pen, disco_look::GOLD, 0.5f * s);
+		pen.beginPath(); pen.circle(r.neck + down * (2.6f * s), 0.55f * s); fillWith(pen, disco_look::GOLD);
+		for (float side2 = -1.0f; side2 <= 1.0f; side2 += 2.0f) {
+			pen.beginPath(); pen.moveTo(t + across * (side2 * 0.9f * s)); pen.lineTo(t + across * (side2 * 3.4f * s) + down * (0.2f * s)); pen.lineTo(t + across * (side2 * 1.5f * s) + down * (2.4f * s)); pen.lineTo(t + across * (side2 * 0.9f * s));
+			fillWith(pen, disco_look::COLLAR); strokeWith(pen, disco_look::INK, 0.5f * s);
+		}
+	}
+
+	/// Slicked back black hair with a small quiff, a pink headband across it, and sunglasses
+	static void head(Pen& pen, const Rig& r) {
+		const float s = r.scale, R = r.headR + 0.7f * s;   // out to the edge of the head ring, as the dancer's hair
+		const V2 c = r.headCentre;
+		const bool side = r.view == VIEW_SIDE;
+		const float f = side ? r.facing : 1.0f;
+		// A point at deg degrees counter-clockwise from the way he faces, rr from the middle of the head
+		auto rim = [&](float deg, float rr) { const float a = deg * PI_F / 180.0f; return c + V2(f * std::cos(a) * rr, -std::sin(a) * rr); };
+		pen.beginPath();
+		if (side) {
+			pen.moveTo(rim(40.0f, R));
+			for (int deg = 55; deg <= 220; deg += 15) pen.lineTo(rim((float) deg, R));
+			pen.quadTo(c + V2(-f * 0.3f * R, -0.2f * R), c + V2(f * 0.3f * R, -0.45f * R));
+			pen.quadTo(rim(25.0f, R + 1.6f * s), rim(40.0f, R));   // the quiff, over the forehead
+		}
+		else {
+			pen.moveTo(rim(190.0f, R));
+			for (int deg = 175; deg >= 5; deg -= 15) pen.lineTo(rim((float) deg, R));
+			pen.lineTo(rim(-10.0f, R));
+			pen.quadTo(c + V2(0.6f * R, -0.9f * R - 1.4f * s), c + V2(-0.2f * R, -0.5f * R));   // the quiff
+			pen.quadTo(c + V2(-0.6f * R, -0.4f * R), rim(190.0f, R));
+		}
+		fillWith(pen, disco_look::HAIR);
+		strokeWith(pen, disco_look::INK, 0.7f * s);
+		const V2 bandA = rim(side ? 25.0f : 168.0f, R - 0.3f * s), bandB = rim(side ? 195.0f : 12.0f, R - 0.3f * s);
+		for (int pass = 0; pass < 2; pass++) {
+			pen.beginPath(); pen.moveTo(bandA); pen.quadTo(c + V2(0.0f, -0.6f * R), bandB);
+			strokeWith(pen, pass ? disco_look::BAND : disco_look::INK, (pass ? 1.1f : 1.9f) * s);
+		}
+		const float y = 0.05f * R;
+		if (side) {
+			pen.beginPath(); pen.circle(c + V2(f * 0.62f * R, y), 1.05f * s); fillWith(pen, disco_look::GLASSES);
+			pen.beginPath(); pen.moveTo(c + V2(f * 0.6f * R, y - 0.3f * s)); pen.lineTo(c + V2(-f * 0.2f * R, y - 0.6f * s));
+			strokeWith(pen, disco_look::INK, 0.5f * s);
+		}
+		else {
+			for (float side2 = -1.0f; side2 <= 1.0f; side2 += 2.0f) { pen.beginPath(); pen.circle(c + V2(side2 * 0.36f * R, y), 1.15f * s); fillWith(pen, disco_look::GLASSES); }
+			pen.beginPath(); pen.moveTo(c + V2(-0.2f * R, y - 0.2f * s)); pen.lineTo(c + V2(0.2f * R, y - 0.2f * s));
+			strokeWith(pen, disco_look::GLASSES, 0.5f * s);
+		}
+	}
+
+	void draw(Pen& pen, const Rig& r) const override {
+		const float s = r.scale;
+		const bool side = r.view == VIEW_SIDE;
+		float skinNear[3], skinFar[3];
+		skinColours(r, skinNear, skinFar);
+		const Colour skin = {skinNear[0], skinNear[1], skinNear[2], 1.0f}, farSkin = {skinFar[0], skinFar[1], skinFar[2], 1.0f};
+		if (side) {
+			arm(pen, r, 1, shade(disco_look::SHIRT, disco_look::FAR), farSkin);
+			leg(pen, r, 1, shade(disco_look::FLARES, disco_look::FAR));
+		}
+		leg(pen, r, 0, disco_look::FLARES);
+		if (!side) leg(pen, r, 1, disco_look::FLARES);
+		shirt(pen, r, skin);
+		arm(pen, r, 0, disco_look::SHIRT, skin);
+		if (!side) arm(pen, r, 1, disco_look::SHIRT, skin);
+		// Head ring as the others: dark, then skin on top, then filled
+		pen.beginPath(); pen.circle(r.headCentre, r.headR); strokeWith(pen, disco_look::INK, 2.6f * s); strokeWith(pen, skin, 1.4f * s);
+		if (r.stethoscope) drawStethoscope(pen, r);
+		pen.beginPath(); pen.circle(r.headCentre, r.headR - 0.6f * s); fillWith(pen, skin);
+		head(pen, r);
+		if (r.sticks) drawSticks(pen, r);
+		if (r.baton) drawBaton(pen, r);
+		if (r.zzz >= 0.0f) drawZzz(pen, r);
+	}
+};
+
 /// All characters, in menu order. Add new ones at the end.
 static inline const std::vector<const Character*>& characters() {
 	static StickMan stickMan;
 	static Dancer dancer;
-	static std::vector<const Character*> list = {&stickMan, &dancer};
+	static Disco disco;
+	static std::vector<const Character*> list = {&stickMan, &dancer, &disco};
 	return list;
 }
 
