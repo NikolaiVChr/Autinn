@@ -1,0 +1,122 @@
+NISSEN - dev notes
+==================
+Pose (angles) -> solve() -> Rig (points) -> Character::draw(Pen). Props come with the pose.
+Overlay sits below the module container, so modules hide him. One figure per module.
+
+
+GRID
+----
+Cell = 1 HP (15 px) x 1 row (380 px). He stands on the rail at a cell's bottom, or on a module top.
+Grid = box around all modules, plus 3 HP left, 2 HP right, 1 row above.
+Width: side view <= 15 px (fits a 1 HP gap), front view <= 30 px.
+Drop and ladder poses go up to 23 px; those legs need the cells either side free.
+
+
+MOVEMENT
+--------
+walk        along a rail
+climb       up or down a module's side
+jump        a 1-3 HP gap between module tops; forgets 1 in 8 and falls to the rail below
+behind      walks behind modules along a rail, out of sight (into/out of a pocket), up to 30 HP
+drop        open space: crouch, hang from the rail, let go, land on the rail below
+ladder      open space: pull out a ladder, climb to the rail above, pull it up
+pop         hide, then pop up somewhere else (when covered, or to leave a pocket)
+fall        module pulled from under him, or a forgotten jump: lands dazed, gets up
+
+
+ACTIVITIES (goals, picked by share, then a place, nearer places more often)
+----------
+idle        stand, breathe
+listen      stethoscope at a module's side; silent module: shrug
+tap         foot tapping on a module top
+wave        one arm, under a module overhead
+dance       rhythmic (front)        float  floaty dance, also without a beat
+headbang    small lean, head nods   robot  robot dance
+moonwalk    glides over 3 cells and back, legs slide on the beat
+conduct     4/4 with a gold baton
+sit         on a module's edge (legs over the drop) or cross-legged on top
+sleep       sitting, Zs; when the rack has been quiet 30 s. Wakes with a stretch
+airdrum     beside or on a module tagged "Drum"; also when a drum he listens to plays
+peek        out from behind a module's side
+fish        from an edge over a drop: cast, nibble, strike, fish shown and let go
+juggle      3 balls (on the beat if any); may miss one, then picks it up
+read        a book, cross-legged (mostly when quiet)
+selfie      phone up, flash
+
+Shares: three tables (no beat / beat / quiet rack), in Figure::chooseGoal.
+
+REACTIONS
+---------
+click       startle; 3 clicks within 3 s: knocked over; asleep: wakes
+cable       plugged/pulled on a module beside him: startle, facing it
+mouse       within 60 px: looks at it; stays 2 s while he idles: waves (every 25 s at most)
+loud        module he listens to peaks >= 8 V while busy: covers ears
+Rad         listens, startles back, glows green 20 s
+
+
+WITH OTHER NISSENS
+------------------
+greet       high five, fist bump or bow (bow 1 HP further apart)
+walk-over   now and then walks over to meet (trip <= 60 s, walking and climbing only)
+pair dance  joins a dance (rhythmic, float, robot), mirrored, on the leader's beat
+catch       6-10 tosses, 2-5 HP apart on one rail; the leader's clock runs it
+Spots taken by others (World::others) are skipped when picking a place.
+
+
+CHARACTERS AND SKINS
+--------------------
+Characters: stick man, dancer, disco, lab coat (woman), nisse (man). Keys saved in patches: never change.
+Skins: chalk white, light, medium light, medium, medium dark, dark.
+New module: random character and skin. Saved ones are kept. Randomize: both. Initialize: both, and home.
+
+
+POCKETS AND ISLANDS
+-------------------
+Part        cells he can walk and climb between (Parts, findParts)
+Pocket      a part only reachable by walking behind modules (gap in a full row, full rows above/below)
+Island      a group of modules; another one is a trip away: on rows of its own (drop/ladder),
+            or more than 8 HP across open rail (still the same part)
+
+Path costs (Dijkstra): walk 15, climb 2 x height. Walking behind modules +1e6 per leg.
+A trip (drop, ladder, or setting off > 8 HP from any module) +5e4 per leg.
+So paths use as few of these as possible.
+
+Choosing a place:
+- behind modules on the way:  x 0.2 per leg    (BEHIND_CHANCE)
+- a trip on the way:          x 0.1 once        (TRAVEL_CHANCE); measured: a trip every 10-18 min
+- out in the open:            full within 2 HP of a module, a quarter 3 HP further (nearModules)
+- pockets under 6 cells:      never on purpose  (POCKET_SMALLEST)
+A kind of activity only found past modules or on another island gets the same lower chance.
+
+Leaving: walks out behind modules if <= 30 HP. Else, cut off from the biggest part (or in < 12 cells):
+hides and pops up elsewhere, 30% per new activity if small, else 10%. Pops land in >= 12 cells,
+not far out in the open. Walk-overs and pair dances never use behind walks or trips.
+
+
+TESTS (outside the repo)
+------------------------
+sim2: 2 figures, 20 min, test racks (default, BIG, FAR, NOMEET, POCKET, NOKINDS), beat modes 0-3.
+  Checks: NaN, widths, support, behind modules, props in modules, overlap, pairs.
+crowd: 55 figures, Rack-sized ids, stuck states. gap3: pockets. islands: island trips, open time.
+
+
+DECIDED
+-------
+- Visual only, no outputs.
+- One character per module.
+- Rad module: reacts to the module, not each click.
+- Not available on MetaModule
+- The climb arm reaching up to ~3 px behind a module on the way to a wall: accepted.
+
+
+KNOWN LIMITS
+------------
+- BEAT follows the hardest hits; with a full mix that may not be the beat. Folded into 50-200 BPM.
+- Greeting needs both on one rail with free cells between.
+- Two can end up in one spot for a second or two by accident (both falling, a startle hop).
+
+
+TODO BEFORE RELEASE
+-------------------
+
+
