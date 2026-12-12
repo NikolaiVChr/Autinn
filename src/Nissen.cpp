@@ -25,20 +25,72 @@
 
 #include "Autinn-figure.hpp"
 #include <map>
+#include <set>
+#include <atomic>
 
 namespace fig = autinn_figure;
 
 struct Nissen : Module {
 	enum ParamIds { NUM_PARAMS };
-	enum InputIds { NUM_INPUTS };
+	enum InputIds { BEAT_INPUT, NUM_INPUTS };
 	enum OutputIds { NUM_OUTPUTS };
 	enum LightIds { NUM_LIGHTS };
 
 	// Key of the character (fig::Character::key()), saved in patches. Set from the context menu, read by the UI.
 	std::string character = "stickman";
 
+	// Beat detection runs here at audio rate, so a beat is caught to the sample whatever the frame rate; the UI reads
+	// the result from these atomics.
+	std::atomic<uint32_t> beatCount {0};     // beats so far
+	std::atomic<float> beatPeriod {0.0f};   // seconds per beat, 0 until two beats came
+	std::atomic<float> sinceBeat {1e9f};    // seconds since the last beat
+	float envelope = 0.0f;
+	float peak = 0.0f;                      // loudest recent hits, falls back over about 1.5 s
+	bool high = false;
+	uint32_t samplesSince = UINT32_MAX;     // since the last beat; counted in samples, since adding up a float
+	                                        // sample time drifts 0.1 % over 2 s
+	float intervals[5] = {};
+	int intervalCount = 0, intervalNext = 0;
+
 	Nissen() {
 		config(NUM_PARAMS, NUM_INPUTS, NUM_OUTPUTS, NUM_LIGHTS);
+		configInput(BEAT_INPUT, "Beat (clock, gates or drums)");
+	}
+
+	void process(const ProcessArgs& args) override {
+		if (!inputs[BEAT_INPUT].isConnected()) {
+			if (samplesSince != UINT32_MAX) { high = false; envelope = peak = 0.0f; samplesSince = UINT32_MAX; intervalCount = 0; beatPeriod.store(0.0f); sinceBeat.store(1e9f); }
+			return;
+		}
+		// Positive side only, so a bipolar square counts once per cycle. A 25 ms release turns a drum hit into one
+		// bump instead of a burst of half waves: between the half waves of a 40 Hz kick it falls to 37 %, above the
+		// quarter where it lets go (10 ms fell to 20 %, and a 60 Hz kick counted twice). A trigger lets go in 35 ms.
+		const float x = std::max(inputs[BEAT_INPUT].getVoltage(), 0.0f);
+		envelope = std::max(x, envelope - envelope * args.sampleTime / 0.025f);
+		peak = std::max(envelope, peak - peak * args.sampleTime / 1.5f);
+		if (samplesSince != UINT32_MAX) samplesSince++;
+		const float since = (samplesSince == UINT32_MAX) ? 1e9f : samplesSince * args.sampleTime;
+		// Up at half the recent peak and down at a quarter, never below 1 V and 0.5 V: hats at a fifth of the kick
+		// do not count, a 10 V clock or gate does. At most one beat per 50 ms (16th notes at 300 BPM).
+		const float up = std::max(1.0f, 0.5f * peak), down = std::max(0.5f, 0.25f * peak);
+		if (!high && envelope >= up && since >= 0.050f) {
+			high = true;
+			if (since < 3.0f) {
+				intervals[intervalNext] = since;
+				intervalNext = (intervalNext + 1) % 5;
+				intervalCount = std::min(intervalCount + 1, 5);
+				// Tempo is the median of the last intervals: one missed or extra hit does not throw it
+				float sorted[5];
+				std::copy(intervals, intervals + intervalCount, sorted);
+				std::sort(sorted, sorted + intervalCount);
+				beatPeriod.store(sorted[intervalCount / 2]);
+			}
+			else intervalCount = 0;   // a long pause: start counting again
+			samplesSince = 0;
+			beatCount.fetch_add(1);
+		}
+		else if (high && envelope < down) high = false;
+		sinceBeat.store(samplesSince == UINT32_MAX ? 1e9f : samplesSince * args.sampleTime, std::memory_order_relaxed);
 	}
 
 	void onReset(const ResetEvent& e) override {
@@ -87,6 +139,51 @@ struct NissenOverlay : widget::Widget {
 	struct Ear { std::vector<float> last; float level = 0.0f; };
 	std::map<int64_t, Ear> ears;
 
+	// All Nissens in the rack, so they can meet. Only touched from the UI thread. Never freed, so no overlay can
+	// outlive it when Rack shuts down.
+	static std::set<NissenOverlay*>& all() { static std::set<NissenOverlay*>* s = new std::set<NissenOverlay*>; return *s; }
+	NissenOverlay() { all().insert(this); }
+	~NissenOverlay() { all().erase(this); }
+
+	float lastSince = -1.0f, stalled = 0.0f;
+
+	/// The BEAT input as the dance hears it. Very fast or slow clocks are folded into 0.3..1.2 s per beat (50..200
+	/// BPM): a 16th note clock dances on every fourth pulse, a whole note clock gets beats in between.
+	fig::Beat beat(float dt) {
+		fig::Beat b;
+		// A beat can land between the reads: read until the count is the same before and after
+		uint32_t count = module->beatCount.load();
+		float since = module->sinceBeat.load(), period = module->beatPeriod.load();
+		for (int tries = 0; tries < 3; tries++) {
+			const uint32_t again = module->beatCount.load();
+			if (again == count) break;
+			count = again; since = module->sinceBeat.load(); period = module->beatPeriod.load();
+		}
+		// Bypassed or the engine paused: process() stops and 'since' stands still. No beat then, or he would
+		// freeze in the middle of a dance move.
+		stalled = (since == lastSince) ? stalled + dt : 0.0f;
+		lastSince = since;
+		if (stalled > 0.25f) return b;
+		if (period <= 0.0f || since > std::max(2.5f * period, 1.5f)) return b;   // stopped
+		b.present = true;
+		if (period < 0.3f) {
+			uint32_t m = 1;
+			while (period * m < 0.3f && m < 16) m *= 2;
+			b.period = period * m;
+			b.phase = ((count - 1) % m + std::min(since / period, 0.999f)) / m;
+			b.count = (count - 1) / m;
+		}
+		else {
+			uint32_t m = 1;
+			while (period / m > 1.2f && m < 16) m *= 2;
+			b.period = period / m;
+			const float within = std::min(since / b.period, (float) m - 0.001f);   // beats in between, counted from the last pulse
+			b.phase = within - std::floor(within);
+			b.count = count * m + (uint32_t) within;
+		}
+		return b;
+	}
+
 	/// How busy module i's outputs are, 0..1: how much they changed since the last frame, smoothed.
 	float activity(int i) {
 		if (i < 0 || i >= (int) mods.size() || !mods[(size_t) i]) return 0.0f;
@@ -123,11 +220,16 @@ struct NissenOverlay : widget::Widget {
 			started = true;
 		}
 		const float dt = (float) APP->window->getLastFrameDuration();
-		figure.update(world, dt, [this](int i) { return activity(i); });
+		figure.update(world, dt, [this](int i) { return activity(i); }, beat(dt));
+		// Meet the others. Each pair is tried from both sides; the first try that starts a greeting blocks the second.
+		for (NissenOverlay* other : all()) {
+			if (other != this && other->started) fig::tryGreet(figure, other->figure, world);
+		}
 		if (figure.visible) {
 			float x0, y0, x1, y1;
 			figure.rig.bounds(x0, y0, x1, y1);
-			box = math::Rect(math::Vec(x0 - 2.0f, y0 - 2.0f), math::Vec(x1 - x0 + 4.0f, y1 - y0 + 4.0f));
+			const float m = 2.0f + fig::characterByKey(module->character.c_str())->margin() * figure.rig.scale;
+			box = math::Rect(math::Vec(x0 - m, y0 - m), math::Vec(x1 - x0 + 2.0f * m, y1 - y0 + 2.0f * m));
 		}
 		else {
 			box.size = math::Vec(0.0f, 0.0f);
@@ -155,6 +257,8 @@ struct NissenWidget : ModuleWidget {
 		addChild(createWidget<ScrewStarAutinn>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, 0)));
 		addChild(createWidget<ScrewStarAutinn>(Vec(RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
 		addChild(createWidget<ScrewStarAutinn>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
+
+		addInput(createInput<InPortAutinn>(Vec(3 * RACK_GRID_WIDTH*0.5-HALF_PORT, 300), module, Nissen::BEAT_INPUT));
 
 		// Not in the module browser's preview (no module there)
 		if (module && APP->scene && APP->scene->rack) {

@@ -98,6 +98,10 @@ struct Rig {
 	V2 shoulder[2], elbow[2], hand[2], hip[2], knee[2], foot[2];
 	bool stethoscope = false;
 	float lineHalf = 1.3f;    // half the drawn line width, for size checks
+	// Follow-through, for characters that want it (set by Figure from how the body moves): hair swings behind the
+	// head (radians, + towards screen right) and a skirt flares (0..1).
+	float hairSwing = 0.0f;
+	float skirtFlare = 0.0f;
 
 	/// Box of the torso and head only. Hands and feet may slip behind a module's edge (he is drawn behind the modules,
 	/// so that just looks like they went behind it); he only counts as covered when this box is.
@@ -176,6 +180,8 @@ struct Character {
 	virtual const char* key() const = 0;   // saved in patches, never change it
 	virtual const char* label() const = 0; // shown in the menu
 	virtual void draw(Pen& pen, const Rig& r) const = 0;
+	/// How far the drawing can reach outside Rig::bounds (hair, clothes), px at scale 1.
+	virtual float margin() const { return 0.0f; }
 };
 
 /// A plain stick man: dark outline under a light line, so he shows on dark and light backgrounds alike.
@@ -233,10 +239,90 @@ struct StickMan : Character {
 	}
 };
 
+/// A dancer: the stick man's skeleton and moves, with a dress that flares and a ponytail that swings behind.
+struct Dancer : StickMan {
+	const char* key() const override { return "dancer"; }
+	const char* label() const override { return "Dancer"; }
+	float margin() const override { return 6.0f; }
+
+	void draw(Pen& pen, const Rig& r) const override {
+		const float s = r.scale;
+		const float outline = 2.6f * s, line = 1.4f * s;
+		// From the front the ponytail is behind everything: the head hides it until it swings out to a side. Drawn
+		// over the body it hung below the chin like a beard.
+		if (r.view == VIEW_FRONT) ponytail(pen, r);
+		if (r.view == VIEW_SIDE) {
+			pen.strokeColor(0.05f, 0.05f, 0.05f, 0.9f); pen.strokeWidth(outline); strokes(pen, r, 1);
+			pen.strokeColor(0.62f, 0.62f, 0.62f, 1.0f); pen.strokeWidth(line); strokes(pen, r, 1);
+		}
+		pen.strokeColor(0.05f, 0.05f, 0.05f, 0.9f); pen.strokeWidth(outline); strokes(pen, r, 2);
+		pen.strokeColor(0.92f, 0.92f, 0.92f, 1.0f); pen.strokeWidth(line); strokes(pen, r, 2);
+		dress(pen, r);
+		// From the side, before the head fill, so it starts behind the head
+		if (r.view == VIEW_SIDE) ponytail(pen, r);
+		if (r.stethoscope) drawStethoscope(pen, r);
+		pen.beginPath(); pen.circle(r.headCentre, r.headR - 0.6f * s); pen.fillColor(0.92f, 0.92f, 0.92f, 1.0f); pen.fill();
+	}
+
+	/// Dress from the chest to mid thigh: a bodice down to a pinched waist, then a skirt whose hem widens with
+	/// Rig::skirtFlare and trails the movement.
+	static void dress(Pen& pen, const Rig& r) {
+		const float s = r.scale;
+		V2 down = r.pelvis - r.neck;
+		const float len = std::sqrt(down.x * down.x + down.y * down.y);
+		if (len < 1e-3f) return;
+		down = down * (1.0f / len);
+		const V2 across(-down.y, down.x);
+		// Bodice and waist follow the torso, the hem hangs level below the hips: a hem square to the torso pokes out
+		// 5.9 px behind him when he leans in to listen.
+		const bool side = (r.view == VIEW_SIDE);
+		const float topHalf = (side ? 1.7f : 2.4f) * s, waistHalf = (side ? 1.3f : 1.7f) * s;
+		const float hemHalf = (side ? 2.8f + 0.4f * r.skirtFlare : 4.8f + 2.4f * r.skirtFlare) * s;   // narrower from the side
+		const V2 top = r.neck + down * (3.5f * s);
+		const V2 waist = r.pelvis - down * (4.5f * s);
+		const V2 hem = r.pelvis + V2(-1.2f * s * clampf(r.hairSwing, -1.0f, 1.0f), 6.0f * s);
+		const V2 tl = top - across * topHalf, tr = top + across * topHalf;
+		const V2 wl = waist - across * waistHalf, wr = waist + across * waistHalf;
+		const V2 hl = hem - V2(hemHalf, 0.0f), hr = hem + V2(hemHalf, 0.0f);
+		pen.beginPath();
+		pen.moveTo(tl); pen.lineTo(wl); pen.lineTo(hl);
+		pen.quadTo(hem + V2(0.0f, 1.3f * s), hr);   // hem curves down a little in the middle
+		pen.lineTo(wr); pen.lineTo(tr); pen.lineTo(tl);
+		pen.fillColor(0.80f, 0.16f, 0.20f, 1.0f); pen.fill();
+		pen.strokeColor(0.05f, 0.05f, 0.05f, 0.9f); pen.strokeWidth(0.9f * s); pen.stroke();
+	}
+
+	/// Ponytail from the back of the head, hanging back and swinging with Rig::hairSwing.
+	static void ponytail(Pen& pen, const Rig& r) {
+		const float s = r.scale, R = r.headR;
+		const float swing = clampf(r.hairSwing, -0.7f, 0.7f);
+		V2 root;
+		float a;   // direction the tail hangs, 0 = straight down, + towards screen right
+		float L;
+		// From the side it hangs close behind the neck and swings little: walking, climbing and listening keep him
+		// within 1 HP, and the stick man's widest walking frame is already 15.0 px.
+		if (r.view == VIEW_SIDE) { root = r.headCentre + V2(-r.facing * SIDE_X * R, -0.45f * R); a = -r.facing * SIDE_A + SIDE_SWING * swing; L = SIDE_L * s; }
+		else { root = r.headCentre + V2(0.0f, -0.6f * R); a = swing * 1.3f; L = 6.0f * s; }   // short enough to hide behind the head
+		const V2 dir(std::sin(a), std::cos(a));
+		const V2 tip = root + dir * L;
+		// It bulges out sideways a little, like a gathered tail, and bends towards the swing
+		const V2 bend = root + dir * (0.5f * L) + V2(-dir.y, dir.x) * (BULGE * s * (swing >= 0.0f ? 1.0f : -1.0f));
+		pen.beginPath(); pen.moveTo(root); pen.quadTo(bend, tip);
+		pen.strokeColor(0.05f, 0.05f, 0.05f, 0.9f); pen.strokeWidth(3.6f * s); pen.stroke();
+		pen.strokeColor(0.92f, 0.92f, 0.92f, 1.0f); pen.strokeWidth(2.2f * s); pen.stroke();
+		// Hair tie
+		pen.beginPath(); pen.circle(root + dir * (1.2f * s), 1.0f * s); pen.fillColor(0.80f, 0.16f, 0.20f, 1.0f); pen.fill();
+	}
+
+	static float clampf(float v, float lo, float hi) { return std::min(hi, std::max(lo, v)); }
+	static constexpr float SIDE_X = 0.55f, SIDE_A = 0.1f, SIDE_SWING = 0.35f, SIDE_L = 8.0f, BULGE = 1.0f;
+};
+
 /// All characters, in menu order. Add new ones at the end.
 static inline const std::vector<const Character*>& characters() {
 	static StickMan stickMan;
-	static std::vector<const Character*> list = {&stickMan};
+	static Dancer dancer;
+	static std::vector<const Character*> list = {&stickMan, &dancer};
 	return list;
 }
 
@@ -331,15 +417,102 @@ static inline Pose shrug(float t) {
 	return p;
 }
 
-/// Standing on a module tapping a foot, hands on hips. Front view.
-static inline Pose tap(float t) {
+/// Standing on a module tapping a foot, hands on hips. Front view. beat 0..1: the foot comes down on 0 (the beat).
+static inline Pose tap(float beat) {
 	Pose p; p.view = VIEW_FRONT;
 	p.upperArm[0] = p.upperArm[1] = 0.75f;
 	p.elbow[0] = p.elbow[1] = -2.1f;         // hands back to the hips
 	p.thigh[0] = 0.06f;
-	const float k = std::max(0.0f, std::sin(2.0f * PI_F * 2.2f * t));
+	const float k = std::max(0.0f, -std::sin(2.0f * PI_F * beat));   // rests, lifts in the second half, lands on the beat
 	p.thigh[1] = 0.06f + 0.25f * k;
 	p.knee[1] = 0.35f * k;                   // the tapping foot lifts
+	return p;
+}
+
+/// A sharp pulse on the beat that fades over it: 1 at beat 0, about 0.05 at the end.
+static inline float onBeat(float beat) { return std::exp(-3.0f * beat); }
+
+/// Rhythmic dance, front view: knees bounce on every beat, a four-move arm pattern (one move per beat), hips sway.
+/// beat 0..1 within the beat, count = which beat.
+static inline Pose danceRhythmic(float beat, uint32_t count) {
+	Pose p; p.view = VIEW_FRONT;
+	const float k = onBeat(beat);
+	p.thigh[0] = p.thigh[1] = 0.1f + 0.14f * k;
+	p.knee[0] = p.knee[1] = 0.45f * k;       // knees give on the beat
+	const float side = (count % 2 == 0) ? 1.0f : -1.0f;
+	p.lean = 0.08f * side * (1.0f - beat * 0.5f);
+	// Arm moves: right punch up, left punch up, elbows in, both up. Eased in over the first third of the beat.
+	struct Arms { float u0, e0, u1, e1; };
+	static const Arms moves[4] = {{0.5f, -1.5f, 2.75f, 0.1f}, {2.75f, 0.1f, 0.5f, -1.5f}, {0.8f, -2.0f, 0.8f, -2.0f}, {2.45f, 0.25f, 2.45f, 0.25f}};
+	const Arms& a = moves[count % 4];
+	const Arms& b = moves[(count + 3) % 4];   // the move before
+	const float e = std::min(1.0f, beat / 0.33f);
+	const float t = e * e * (3.0f - 2.0f * e);
+	p.upperArm[0] = b.u0 + (a.u0 - b.u0) * t; p.elbow[0] = b.e0 + (a.e0 - b.e0) * t;
+	p.upperArm[1] = b.u1 + (a.u1 - b.u1) * t; p.elbow[1] = b.e1 + (a.e1 - b.e1) * t;
+	// Going straight from one move to the next swings the arms out: 35.6 px wide, more than 2 HP. While an arm
+	// passes, its forearm folds towards the body (up and in when the arm is raised, down and in when it is low).
+	const float fold = std::sin(PI_F * t);
+	for (int i = 0; i < 2; i++) {
+		const float f = p.upperArm[i] + p.elbow[i];   // forearm angle, 0 = down, PI = up
+		const float in = (p.upperArm[i] > 0.5f * PI_F) ? std::max(f, PI_F + 0.2f) : std::min(f, -0.2f);
+		p.elbow[i] += (in - f) * fold;
+	}
+	return p;
+}
+
+/// Floaty dance, front view: slow sway, arms flowing like seaweed (the forearm lags the upper arm). phase 0..1 is one
+/// full sway (left and back).
+static inline Pose danceFloaty(float phase) {
+	Pose p; p.view = VIEW_FRONT;
+	const float w = 2.0f * PI_F * phase;
+	const float s = std::sin(w);
+	p.lean = 0.12f * s;
+	p.head = -0.08f * s;
+	p.upperArm[0] = 2.05f + 0.5f * std::sin(w);
+	p.elbow[0] = 0.5f + 0.4f * std::sin(w - 1.2f);   // a gentle curl; more folds the hand back onto the head
+	p.upperArm[1] = 2.05f + 0.5f * std::sin(w + PI_F);
+	p.elbow[1] = 0.5f + 0.4f * std::sin(w + PI_F - 1.2f);
+	p.thigh[0] = 0.06f + 0.1f * std::max(0.0f, s);
+	p.thigh[1] = 0.06f + 0.1f * std::max(0.0f, -s);
+	p.knee[0] = 0.25f * std::max(0.0f, s);
+	p.knee[1] = 0.25f * std::max(0.0f, -s);
+	return p;
+}
+
+/// Headbanging, side view: head and torso slam forward on the beat, knees give, one hand up.
+static inline Pose headbang(float beat, float facing) {
+	Pose p; p.view = VIEW_SIDE; p.facing = facing;
+	const float k = onBeat(beat);
+	p.lean = 0.06f + 0.3f * k;
+	p.head = -0.25f + 0.55f * k;    // head thrown back between beats, forward on the beat
+	p.thigh[0] = 0.08f + 0.18f * k; p.knee[0] = 0.35f * k;
+	p.thigh[1] = -0.06f; p.knee[1] = 0.1f * k;
+	p.upperArm[0] = 1.75f + 0.35f * k; p.elbow[0] = 0.9f;   // fist pumps in front of his face (straight up hides behind the head)
+	p.upperArm[1] = 0.2f; p.elbow[1] = 0.4f;
+	return p;
+}
+
+/// Meeting another figure, side view, facing him. t in seconds over 2.4 s: wave, high five at 1.2..1.8, a happy bounce.
+static const float GREET_LENGTH = 2.4f;
+static const float HIGH_FIVE_FROM = 1.2f, HIGH_FIVE_TO = 1.8f;
+static inline Pose greet(float t, float facing) {
+	Pose p; p.view = VIEW_SIDE; p.facing = facing;
+	p.thigh[0] = 0.05f; p.thigh[1] = -0.05f;
+	p.upperArm[1] = 0.15f; p.elbow[1] = 0.3f;
+	if (t < HIGH_FIVE_FROM) {
+		const float w = std::sin(2.0f * PI_F * 2.0f * t);
+		p.upperArm[0] = 2.5f; p.elbow[0] = 0.3f + 0.35f * w;      // waving high, just in front of his face
+	}
+	else if (t < HIGH_FIVE_TO) {
+		p.upperArm[0] = 2.2f; p.elbow[0] = 0.0f;                  // high five: hand up and forward
+		p.lean = 0.05f;
+	}
+	else {
+		const float k = std::sin(PI_F * std::min(1.0f, (t - HIGH_FIVE_TO) / (GREET_LENGTH - HIGH_FIVE_TO)));
+		p.upperArm[0] = 0.4f; p.elbow[0] = 0.6f;
+		p.thigh[0] = 0.05f + 0.25f * k; p.knee[0] = 0.5f * k;    // a little bounce
+	}
 	return p;
 }
 
@@ -506,8 +679,16 @@ struct Random {
 	float uniform() { s ^= s << 13; s ^= s >> 17; s ^= s << 5; return (s >> 8) * (1.0f / 16777216.0f); }
 };
 
+/// What the Rack side hears on the module's BEAT input.
+struct Beat {
+	bool present = false;    // a beat came recently
+	float phase = 0.0f;      // 0..1 within the current beat
+	float period = 0.5f;     // seconds per beat
+	uint32_t count = 0;      // beats so far
+};
+
 struct Figure {
-	enum State { HIDDEN, POP, IDLE, MOVING, LISTEN, SHRUG, TAP, WAVE };
+	enum State { HIDDEN, POP, IDLE, MOVING, LISTEN, SHRUG, TAP, WAVE, DANCE, FLOAT, HEADBANG, GREET };
 	State state = HIDDEN;
 	float stateTime = 0.0f, stateLength = 0.6f;
 	int c = 0, r = 0;            // floor cell he stands on (when not moving)
@@ -518,7 +699,7 @@ struct Figure {
 	size_t legIndex = 0;
 	float legProgress = 0.0f;    // px done of the current leg
 	int stage = 0;               // climbs: 0 = to the wall, 1 = up/down, 2 = step off
-	enum Goal { G_IDLE = 0, G_LISTEN = 1, G_TAP = 2, G_WAVE = 3 } goal = G_IDLE;
+	enum Goal { G_IDLE = 0, G_LISTEN = 1, G_TAP = 2, G_WAVE = 3, G_DANCE = 4, G_FLOAT = 5, G_HEADBANG = 6, NUM_GOALS = 7 } goal = G_IDLE;
 	int listenModule = -1;       // index into World::modules while listening
 	float listenFacing = 1.0f;
 	float heard = 0.0f;          // the most activity heard during this listen
@@ -527,16 +708,49 @@ struct Figure {
 	Rig rig;
 	bool visible = false;
 	bool leaveFar = false;       // the next pop up is to leave a small pocket
+	// Beat: from the BEAT input when there is one, else his own clock at the last tempo heard
+	bool beatPresent = false;
+	float beatPhase = 0.0f, beatPeriod = 0.5f;
+	uint32_t beatCount = 0;
+	float floatPhase = 0.0f;     // the floaty dance's sway
+	float greetCooldown = 30.0f; // seconds since he last greeted someone
+	// Follow-through springs (see Rig::hairSwing)
+	V2 lastNeck;
+	bool haveLast = false;
+	float hair = 0.0f, hairVel = 0.0f, flare = 0.0f, flareVel = 0.0f;
 
 	// speeds, px per second
 	float walkSpeed = 30.0f;
 	float climbSpeed = 90.0f;     // a 380 px row in about 4 s
 
-	/// activity(i) gives 0..1 for how busy module i's outputs are (the Rack side measures it).
+	/// activity(i) gives 0..1 for how busy module i's outputs are (the Rack side measures it). beat: the BEAT input.
 	template <typename Activity>
-	void update(const World& w, float dt, Activity activity) {
+	void update(const World& w, float dt, Activity activity, const Beat& beat = Beat()) {
 		dt = std::min(std::max(dt, 0.0f), 0.1f);
 		stateTime += dt;
+		greetCooldown += dt;
+		advanceBeat(beat, dt);
+		// When the state changes during a frame, the new state runs once more at once (with no time passing), so it
+		// is not drawn for a frame with the old state's pose: a greeting pose on a walk is 15.5 px wide from the side.
+		for (int pass = 0; pass < 3; pass++) {
+			const State before = state;
+			runState(w, (pass == 0) ? dt : 0.0f, activity);
+			if (state == before) break;
+		}
+		if (state != HIDDEN) {
+			rig = solve(pose, root);
+			followThrough(dt);
+			float x0, y0, x1, y1;
+			rig.core(x0, y0, x1, y1);
+			visible = true;
+			if (w.covered(x0, y0, x1, y1)) hide();
+		}
+		else haveLast = false;
+	}
+
+	/// One frame of the current state: its pose, and what comes next.
+	template <typename Activity>
+	void runState(const World& w, float dt, Activity& activity) {
 		switch (state) {
 			case HIDDEN:
 				visible = false;
@@ -553,8 +767,31 @@ struct Figure {
 				if (stateTime >= stateLength) chooseGoal(w);
 				break;
 			case TAP:
-				pose = clip::tap(stateTime);
+				pose = clip::tap(beatPhase);
 				if (!standingValid(w, true)) { hide(); break; }
+				if (stateTime >= stateLength) chooseGoal(w);
+				break;
+			case DANCE:
+				pose = clip::danceRhythmic(beatPhase, beatCount);
+				if (!standingValid(w, true)) { hide(); break; }
+				if (stateTime >= stateLength) chooseGoal(w);
+				break;
+			case FLOAT:
+				// One sway per two beats, or every 2.4 s without a beat
+				floatPhase += dt / (beatPresent ? 2.0f * beatPeriod : 2.4f);
+				floatPhase -= std::floor(floatPhase);
+				pose = clip::danceFloaty(floatPhase);
+				if (!standingValid(w, true)) { hide(); break; }
+				if (stateTime >= stateLength) chooseGoal(w);
+				break;
+			case HEADBANG:
+				pose = clip::headbang(beatPhase, facing);
+				if (!standingValid(w, true)) { hide(); break; }
+				if (stateTime >= stateLength) chooseGoal(w);
+				break;
+			case GREET:
+				pose = clip::greet(stateTime, facing);
+				if (!w.floor(c, r)) { hide(); break; }
 				if (stateTime >= stateLength) chooseGoal(w);
 				break;
 			case WAVE:
@@ -585,13 +822,35 @@ struct Figure {
 				move(w, dt);
 				break;
 		}
-		if (state != HIDDEN) {
-			rig = solve(pose, root);
-			float x0, y0, x1, y1;
-			rig.core(x0, y0, x1, y1);
-			visible = true;
-			if (w.covered(x0, y0, x1, y1)) hide();
+	}
+
+	/// Beat phase from the BEAT input, or his own clock running on at the last tempo when there is none.
+	void advanceBeat(const Beat& beat, float dt) {
+		beatPresent = beat.present;
+		if (beat.present) {
+			beatPeriod = std::min(2.0f, std::max(0.2f, beat.period));
+			beatPhase = std::min(0.999f, std::max(0.0f, beat.phase));
+			beatCount = beat.count;
+			return;
 		}
+		beatPhase += dt / beatPeriod;
+		if (beatPhase >= 1.0f) { beatPhase -= std::floor(beatPhase); beatCount++; }
+	}
+
+	/// Springs for hair and skirt: they lag behind how the neck moves, and settle.
+	void followThrough(float dt) {
+		if (!haveLast || dt <= 0.0f || state == POP) { lastNeck = rig.neck; haveLast = true; rig.hairSwing = hair; rig.skirtFlare = flare; return; }
+		const V2 v = (rig.neck - lastNeck) * (1.0f / dt);   // px per second
+		lastNeck = rig.neck;
+		if (std::fabs(v.x) > 400.0f || std::fabs(v.y) > 400.0f) { rig.hairSwing = hair; rig.skirtFlare = flare; return; }   // a jump, not motion
+		const float hairTarget = std::min(1.0f, std::max(-1.0f, -v.x * 0.02f));
+		hairVel += ((hairTarget - hair) * 60.0f - hairVel * 7.0f) * dt;
+		hair += hairVel * dt;
+		const float flareTarget = std::min(1.0f, (std::fabs(v.x) + std::fabs(v.y)) * 0.02f);
+		flareVel += ((flareTarget - flare) * 80.0f - flareVel * 9.0f) * dt;
+		flare = std::min(1.0f, std::max(0.0f, flare + flareVel * dt));
+		rig.hairSwing = hair;
+		rig.skirtFlare = flare;
 	}
 
 	void setState(State s, float length) { state = s; stateTime = 0.0f; stateLength = length; }
@@ -660,14 +919,17 @@ struct Figure {
 		PathMap pm;
 		paths(w, c, r, pm);
 		struct Cand { int c, r; float cost; float facing; };
-		std::vector<Cand> byKind[4];   // G_IDLE, G_LISTEN, G_TAP, G_WAVE
+		std::vector<Cand> byKind[NUM_GOALS];
 		for (int rr = w.r0; rr <= w.r1; rr++) for (int cc = w.c0; cc <= w.c1; cc++) {
 			if (!w.floor(cc, rr)) continue;
 			const float d = pm.dist[w.index(cc, rr)];
 			if (d >= 1e29f) continue;
 			for (int side = -1; side <= 1; side += 2) if (w.occupied(cc + side, rr)) byKind[G_LISTEN].push_back({cc, rr, d, (float) side});
 			if (w.floor(cc + 1, rr)) {
+				byKind[G_HEADBANG].push_back({cc, rr, d, (rnd.uniform() < 0.5f) ? -1.0f : 1.0f});
 				byKind[G_IDLE].push_back({cc, rr, d, 1.0f});
+				byKind[G_DANCE].push_back({cc, rr, d, 1.0f});
+				byKind[G_FLOAT].push_back({cc, rr, d, 1.0f});
 				if (w.onModule(cc, rr) && w.onModule(cc + 1, rr)) byKind[G_TAP].push_back({cc, rr, d, 1.0f});
 				if (w.occupied(cc, rr - 1) || w.occupied(cc + 1, rr - 1)) byKind[G_WAVE].push_back({cc, rr, d, 1.0f});
 			}
@@ -676,13 +938,17 @@ struct Figure {
 		int reachable = 0;
 		for (float d : pm.dist) if (d < 1e29f) reachable++;
 		if (reachable < 12 && rnd.uniform() < 0.3f) { hide(); leaveFar = true; return; }
-		const float kindShare[4] = {0.15f, 0.40f, 0.25f, 0.20f};
+		// With a beat he mostly dances; without one, now and then a floaty dance to nothing.
+		//                                  idle  listen tap   wave  dance float headbang
+		static const float noBeat[NUM_GOALS] = {0.15f, 0.40f, 0.20f, 0.15f, 0.00f, 0.10f, 0.00f};
+		static const float onBeat[NUM_GOALS] = {0.05f, 0.20f, 0.10f, 0.10f, 0.30f, 0.10f, 0.15f};
+		const float* kindShare = beatPresent ? onBeat : noBeat;
 		float total = 0.0f;
-		for (int k = 0; k < 4; k++) if (!byKind[k].empty()) total += kindShare[k];
+		for (int k = 0; k < NUM_GOALS; k++) if (!byKind[k].empty()) total += kindShare[k];
 		if (total <= 0.0f) { setState(IDLE, 2.0f); return; }
 		float pick = rnd.uniform() * total;
 		int kind = 0;
-		for (int k = 0; k < 4; k++) { if (byKind[k].empty()) continue; kind = k; pick -= kindShare[k]; if (pick <= 0.0f) break; }
+		for (int k = 0; k < NUM_GOALS; k++) { if (byKind[k].empty() || kindShare[k] <= 0.0f) continue; kind = k; pick -= kindShare[k]; if (pick <= 0.0f) break; }
 		const std::vector<Cand>& cands = byKind[kind];
 		float wsum = 0.0f;
 		std::vector<float> weight(cands.size());
@@ -711,8 +977,48 @@ struct Figure {
 				break;
 			case G_TAP: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); setState(TAP, 2.0f + 2.0f * rnd.uniform()); break;
 			case G_WAVE: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); setState(WAVE, 2.0f + 1.5f * rnd.uniform()); break;
+			case G_DANCE: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); setState(DANCE, beatPeriod * (12.0f + 8.0f * rnd.uniform())); break;
+			case G_FLOAT: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); floatPhase = 0.0f; setState(FLOAT, 8.0f + 6.0f * rnd.uniform()); break;
+			case G_HEADBANG:
+				// Side view, but he leans 14 px forward: he stands in the back one of two cells and bangs into the other
+				facing = listenFacing;
+				root = World::feet(c, r) + V2(HP * 0.5f * (1.0f - facing), 0.0f);
+				setState(HEADBANG, beatPeriod * (8.0f + 8.0f * rnd.uniform()));
+				break;
 			default: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); setState(IDLE, 1.5f + 2.0f * rnd.uniform()); break;
 		}
+	}
+
+	// ---- Meeting another figure ----
+
+	/// How far in front of his root the hand is at the high five (when two greet, their hands meet in the middle).
+	static float highFiveReach() {
+		const Rig r = solve(clip::greet(0.5f * (clip::HIGH_FIVE_FROM + clip::HIGH_FIVE_TO), 1.0f), V2(0.0f, 0.0f));
+		return r.hand[0].x;
+	}
+
+	/// Free to stop and greet: on a rail (not climbing), not listening or popping up, and not greeted lately.
+	bool canGreet() const {
+		if (!visible || greetCooldown < 40.0f) return false;
+		if (std::fabs(root.y - std::round(root.y / ROW) * ROW) > 0.01f) return false;
+		switch (state) {
+			case IDLE: case TAP: case WAVE: case DANCE: case FLOAT: return true;
+			case MOVING: return legIndex < path.size() && (path[legIndex].kind == Leg::WALK || stage != 1);
+			default: return false;
+		}
+	}
+
+	void startGreet(float x, int row, float face) {
+		root = V2(x, (row + 1) * ROW);
+		c = (int) std::floor(x / HP); r = row;
+		facing = face;
+		path.clear();
+		setState(GREET, clip::GREET_LENGTH);
+		greetCooldown = 0.0f;
+		// Called after update(): pose him now, or this frame draws the old pose
+		pose = clip::greet(0.0f, facing);
+		rig = solve(pose, root);
+		rig.hairSwing = hair; rig.skirtFlare = flare;
 	}
 
 	/// Follows the path, leg by leg. Checks each leg against the world as it is now; if the rack changed under him, he
@@ -780,5 +1086,26 @@ struct Figure {
 		return m;
 	}
 };
+
+/// Two figures on the same rail, about high-five distance apart, both free: they turn to each other, wave and high
+/// five. Returns true if they started. The Rack side calls this for every pair of figures each frame.
+static inline bool tryGreet(Figure& a, Figure& b, const World& w) {
+	if (!a.canGreet() || !b.canGreet()) return false;
+	if (std::fabs(a.root.y - b.root.y) > 0.5f) return false;
+	const float dx = b.root.x - a.root.x;
+	static const float reach = Figure::highFiveReach();
+	// Only when already about where their hands would meet, so stopping there does not look like a jump
+	if (std::fabs(dx) < 2.0f * reach - 6.0f || std::fabs(dx) > 2.0f * reach + 4.0f) return false;
+	const int row = (int) std::lround(a.root.y / ROW) - 1;
+	const float sa = (dx >= 0.0f) ? 1.0f : -1.0f;
+	const float mid = 0.5f * (a.root.x + b.root.x);
+	const float ax = mid - sa * reach, bx = mid + sa * reach;
+	// The cells they stand and reach in must be empty
+	const int c0 = (int) std::floor((std::min(ax, bx) - 7.0f) / HP), c1 = (int) std::floor((std::max(ax, bx) + 7.0f) / HP);
+	for (int cc = c0; cc <= c1; cc++) if (!w.floor(cc, row)) return false;
+	a.startGreet(ax, row, sa);
+	b.startGreet(bx, row, -sa);
+	return true;
+}
 
 } // namespace autinn_figure
