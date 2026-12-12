@@ -49,7 +49,7 @@ REACTIONS
 ---------
 click       startle; 3 clicks within 3 s: knocked over; asleep: wakes
 cable       plugged/pulled on a module beside him: startle, facing it
-mouse       within 60 px: looks at it; stays 2 s while he idles: waves (every 25 s at most)
+mouse       within 60 px: looks at it or waves (every 25 s at most)
 loud        module he listens to peaks >= 8 V while busy: covers ears
 Rad         listens, startles back, glows green 20 s
 

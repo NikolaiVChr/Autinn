@@ -339,7 +339,7 @@ struct NissenOverlay : widget::Widget {
 		figure.update(world, dt, [this](int i) { return activity(i); }, beat(dt), quietFor, [this](int i) { return loudness(i); });
 		// Meet the others: greet when close, now and then walk over or join a dance. Each pair is tried from both
 		// sides; the first try that starts something blocks the second.
-		bool partnerHere = false;
+		bool partnerHere = false, mateHere = false;
 		for (NissenOverlay* other : all()) {
 			if (other == this || !other->started) continue;
 			fig::tryMeet(figure, other->figure, world);
@@ -349,8 +349,10 @@ struct NissenOverlay : widget::Widget {
 			fig::tryCatch(figure, other->figure, world);
 			fig::catchPair(figure, other->figure);
 			if (other->figure.id == figure.partner) partnerHere = true;
+			if (other->figure.id == figure.catchMate) mateHere = true;
 		}
 		if (!partnerHere) { figure.partner = -1; figure.leads = false; }   // his partner's module was removed
+		if (!mateHere) figure.catchMate = -1;                               // the one he played catch with, too
 		if (figure.visible) {
 			float x0, y0, x1, y1;
 			figure.rig.bounds(x0, y0, x1, y1);

@@ -99,6 +99,9 @@ struct Pose {
 	bool catchBall = false;
 	V2 catchAt;
 	float zzz = -1.0f;     // asleep: seconds since he fell asleep, for the Zs rising from his head; < 0 awake
+	// Going up to the rail above: his ladder, from the middle of its foot to the middle of its top, in rack px
+	bool ladder = false;
+	V2 ladderFoot, ladderTop;
 };
 
 /// Lengths in px. About 45 px tall standing.
@@ -140,6 +143,8 @@ struct Rig {
 	float flash = 0.0f;
 	bool catchBall = false;
 	V2 catchAt;
+	bool ladder = false;
+	V2 ladderFoot, ladderTop;
 	float skin[3] = {0.92f, 0.92f, 0.92f};   // skin colour (skin::tones()); the Rack side sets it on a copy to draw
 	float lineHalf = 1.3f;    // half the drawn line width, for size checks
 	// Follow-through, for characters that want it (set by Figure from how the body moves): hair swings behind the
@@ -198,6 +203,7 @@ static inline Rig solve(const Pose& p, V2 root, const Dims& d = Dims()) {
 	r.rod = p.rod; r.rodAngle = p.rodAngle; r.line = p.line; r.fish = p.fish; r.fishFall = p.fishFall;
 	r.ballDown = p.ballDown; r.ballRest = p.ballRest; r.ballGrab = p.ballGrab;
 	r.book = p.book; r.phone = p.phone; r.flash = p.flash; r.catchBall = p.catchBall; r.catchAt = p.catchAt;
+	r.ladder = p.ladder; r.ladderFoot = p.ladderFoot; r.ladderTop = p.ladderTop;
 	const float s = p.scale;
 	// Legs from a pelvis at (0, 0) first, then shift so the lowest foot is at root.
 	V2 pelvis(0.0f, 0.0f);
@@ -300,6 +306,7 @@ static inline void drawSticks(Pen& pen, const Rig& r) {
 }
 
 // ---- Juggling balls ----
+static const int CATCH_MOST = 10;         // tosses in a game at most
 static const float CATCH_TOSS = 1.4f;     // seconds per toss when playing catch: wind up 0.45, flight 0.7, settle
 static const float JUGGLE_FLIGHT = 2.2f;   // throws a ball is in the air (of the 3 between its own throws)
 static const float JUGGLE_HEIGHT = 19.0f;  // px above the hands at the top: over his head (at 13 they hid his face)
@@ -441,8 +448,25 @@ static inline void drawCatchBall(Pen& pen, const Rig& r) {
 	pen.strokeColor(0.05f, 0.05f, 0.05f, 0.9f); pen.strokeWidth(0.6f * r.scale); pen.stroke();
 }
 
-/// The props any character can hold, drawn over him: sticks, baton, balls, rod; and the Zs when asleep.
+/// The ladder: two rails LADDER_HALF px either side of its middle, a rung every LADDER_RUNG px from the foot up.
+/// Light metal with a dark outline, to show on dark and light panels and backgrounds.
+static const float LADDER_HALF = 2.2f, LADDER_RUNG = 6.5f;
+static inline void drawLadder(Pen& pen, const Rig& r) {
+	const V2 a = r.ladderFoot, b = r.ladderTop;
+	const float len = std::max(0.0f, a.y - b.y), s = r.scale;
+	for (int pass = 0; pass < 2; pass++) {
+		pen.beginPath();
+		for (int side = -1; side <= 1; side += 2) { pen.moveTo(a + V2(side * LADDER_HALF, 0.0f)); pen.lineTo(b + V2(side * LADDER_HALF, 0.0f)); }
+		for (float y = 2.0f; y < len - 0.5f; y += LADDER_RUNG) { pen.moveTo(V2(a.x - LADDER_HALF, a.y - y)); pen.lineTo(V2(a.x + LADDER_HALF, a.y - y)); }
+		if (pass == 0) { pen.strokeColor(0.05f, 0.05f, 0.05f, 0.9f); pen.strokeWidth(1.7f * s); }
+		else { pen.strokeColor(0.80f, 0.82f, 0.86f, 1.0f); pen.strokeWidth(0.8f * s); }
+		pen.stroke();
+	}
+}
+
+/// The props any character can hold, drawn over him: sticks, baton, balls, rod, ladder; and the Zs when asleep.
 static inline void drawProps(Pen& pen, const Rig& r) {
+	if (r.ladder) drawLadder(pen, r);
 	if (r.sticks) drawSticks(pen, r);
 	if (r.baton) drawBaton(pen, r);
 	if (r.juggle >= 0.0f) drawBalls(pen, r);
@@ -1184,7 +1208,7 @@ static inline const Character* characterByKey(const char* key) {
 // ---------------------------------------------------------------------------------------------------------------------
 
 namespace clip {
-static const float MOON_LEGS[3] = {0.25f, -0.12f, 0.7f};   // bent leg's thigh, straight leg's thigh, bent knee
+static const float MOON_LEGS[4] = {0.25f, -0.12f, 0.7f, 0.12f};   // bent leg's thigh, straight leg's thigh (slid back), bent knee, straight leg's thigh before it slides
 static const float EARS_U0 = 2.58f, EARS_E0 = 2.07f, EARS_U1 = 2.5f, EARS_E1 = 2.15f;   // hands on the head (fitted to 0.03 px)
 
 static inline float wave01(float t) { return 0.5f - 0.5f * std::cos(2.0f * PI_F * t); }
@@ -1498,11 +1522,14 @@ static inline Pose robot(float beat, uint32_t count) {
 static inline Pose moonwalk(float beat, uint32_t count, float facing) {
 	Pose p = standSide(facing);
 	p.lean = 0.08f;
-	const float t = smooth01(beat / 0.15f);   // swap legs quickly at the start of the beat
+	// The legs swap in the first quarter of each beat; then, as in the real thing, the straight leg's foot slides
+	// back flat under him while the bent one rests on its toes. Swapping only (in 0.15 of the beat), the legs stood
+	// still for the rest of it while he glided: on a slow beat, a second at a time.
+	const float t = smooth01(beat / 0.25f), slide = smooth01((beat - 0.25f) / 0.75f);
 	const int bent = (int) (count % 2), straight = 1 - bent;
-	const float fwd = MOON_LEGS[0], back = MOON_LEGS[1], bend = MOON_LEGS[2];
+	const float fwd = MOON_LEGS[0], back = MOON_LEGS[1], bend = MOON_LEGS[2], under = MOON_LEGS[3];
 	p.thigh[bent] = fwd * t + back * (1.0f - t); p.knee[bent] = bend * t + 0.05f * (1.0f - t);
-	p.thigh[straight] = back * t + fwd * (1.0f - t); p.knee[straight] = 0.05f * t + bend * (1.0f - t);
+	p.thigh[straight] = under * t + fwd * (1.0f - t) + (back - under) * slide; p.knee[straight] = 0.05f * t + bend * (1.0f - t);
 	p.upperArm[0] = 0.15f + 0.08f * std::sin(PI_F * beat); p.elbow[0] = 0.7f;   // arms loose and close
 	p.upperArm[1] = -0.25f; p.elbow[1] = 0.6f;
 	return p;
@@ -1782,6 +1809,49 @@ static inline Pose getUp(float facing) {
 	return p;
 }
 
+// ---- Over to another island: hanging from the rail and dropping, or a ladder up ----
+
+/// Squatting low on the rail, leaning over, hands on it in front of his toes, about to lower himself over. Side
+/// view, 23 px wide (with hands on the rail no narrower squat was found): drops are only made with the cells beside
+/// him free.
+static inline Pose dropCrouch(float facing) {
+	Pose p = getUp(facing);
+	p.head = 0.4f; p.lean = 0.8f;
+	for (int i = 0; i < 2; i++) { p.thigh[i] = 2.0f; p.knee[i] = 2.05f; }
+	p.upperArm[0] = 0.1f; p.upperArm[1] = 0.0f; p.elbow[0] = p.elbow[1] = 0.0f;
+	return p;
+}
+
+/// Hanging from the rail by his hands, arms straight up, legs dangling and swinging a little, looking down. Side view.
+static inline Pose hang(float t, float facing) {
+	Pose p; p.view = VIEW_SIDE; p.facing = facing;
+	const float w = 2.0f * PI_F * 0.8f * t;
+	p.head = 0.45f;
+	p.upperArm[0] = p.upperArm[1] = PI_F - 0.06f; p.elbow[0] = p.elbow[1] = 0.0f;
+	p.thigh[0] = 0.12f * std::sin(w); p.thigh[1] = 0.12f * std::sin(w + 0.6f);
+	p.knee[0] = 0.15f; p.knee[1] = 0.25f;
+	return p;
+}
+
+/// Let go: dropping, arms still up, knees bending ready for the landing. k 0..1 through the fall.
+static inline Pose dropping(float k, float facing) {
+	Pose p = hang(0.0f, facing);
+	const float b = smooth01(k);
+	p.head = 0.45f - 0.2f * b;
+	p.upperArm[0] = p.upperArm[1] = PI_F - 0.06f - 0.5f * b; p.elbow[0] = p.elbow[1] = 0.3f * b;
+	for (int i = 0; i < 2; i++) { p.thigh[i] = 0.45f * b; p.knee[i] = 0.25f + 0.55f * b; }
+	return p;
+}
+
+static const float HOLD_ARM[4] = {0.3f, 0.15f, 2.4f, 2.5f};   // upper arms, forearms: hands up by his chest, 5 px ahead
+/// Holding the ladder in front of him with both hands (pulling it out, or up after him); up: looking up it, else down.
+static inline Pose ladderHold(float facing, bool up) {
+	Pose p = standSide(facing);
+	p.head = up ? -0.25f : 0.55f;
+	p.upperArm[0] = HOLD_ARM[0]; p.upperArm[1] = HOLD_ARM[1]; p.elbow[0] = HOLD_ARM[2]; p.elbow[1] = HOLD_ARM[3];
+	return p;
+}
+
 /// Back on his feet, shaking it off. t in seconds; the shake fades over 0.6 s.
 static inline Pose shakeHead(float t, float facing) {
 	Pose p = standSide(facing);
@@ -1819,9 +1889,14 @@ struct World {
 	}
 	int c0 = 0, c1 = 0, r0 = 0, r1 = 0;   // grid bounds (inclusive), a margin around the modules
 	std::vector<int> owner;         // per cell: index of the module in it, or -1
+	// Per cell: how far (HP, up to OPEN_MAX) to the nearest module beside it or under it (rows r and r + 1). Out in
+	// the open he goes less often (Figure::nearModules); further out than OPEN_FAR is a trip. Not the row over him:
+	// a module there is 335 px over his head, and counting it had him drop to the rail under an island and stay.
+	std::vector<uint8_t> openDist;
+	static const int OPEN_MAX = 40, OPEN_FAR = 8;
 
 	void build() {
-		if (modules.empty()) { c0 = c1 = r0 = r1 = 0; owner.assign(1, -1); return; }
+		if (modules.empty()) { c0 = c1 = r0 = r1 = 0; owner.assign(1, -1); openDist.assign(1, OPEN_MAX); return; }
 		float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
 		for (const Rect& m : modules) { x0 = std::min(x0, m.x); y0 = std::min(y0, m.y); x1 = std::max(x1, m.x + m.w); y1 = std::max(y1, m.y + m.h); }
 		c0 = (int) std::floor(x0 / HP) - 3; c1 = (int) std::ceil(x1 / HP) + 2;
@@ -1833,7 +1908,19 @@ struct World {
 			const int ra = (int) std::floor(m.y / ROW + 0.01f), rb = (int) std::ceil((m.y + m.h) / ROW - 0.01f) - 1;
 			for (int r = ra; r <= rb; r++) for (int c = ca; c <= cb; c++) if (inside(c, r)) owner[index(c, r)] = (int) i;
 		}
+		// Built every frame: a sweep each way along each row
+		const int most = OPEN_MAX;   // a copy: std::min takes a reference, and the member has no definition
+		openDist.assign(owner.size(), (uint8_t) most);
+		std::vector<char> near((size_t) (c1 - c0 + 1));
+		for (int r = r0; r <= r1; r++) {
+			for (int c = c0; c <= c1; c++) near[(size_t) (c - c0)] = occupied(c, r) || occupied(c, r + 1);
+			int d = most;
+			for (int c = c0; c <= c1; c++) { d = near[(size_t) (c - c0)] ? 0 : std::min(most, d + 1); openDist[index(c, r)] = (uint8_t) d; }
+			d = most;
+			for (int c = c1; c >= c0; c--) { d = near[(size_t) (c - c0)] ? 0 : std::min(most, d + 1); openDist[index(c, r)] = (uint8_t) std::min((int) openDist[index(c, r)], d); }
+		}
 	}
+	bool farOut(size_t i) const { return openDist[i] > OPEN_FAR; }
 	bool inside(int c, int r) const { return c >= c0 && c <= c1 && r >= r0 && r <= r1; }
 	size_t index(int c, int r) const { return (size_t) ((r - r0) * (c1 - c0 + 1) + (c - c0)); }
 	int moduleAt(int c, int r) const { return inside(c, r) ? owner[index(c, r)] : -1; }
@@ -1853,9 +1940,10 @@ struct World {
 	}
 };
 
-/// One leg of a path: walk along a floor, or climb along a module's side.
+/// One leg of a path: walk along a floor, climb along a module's side, jump a gap, walk behind modules, hang from the
+/// rail and drop to the one below, or go up a ladder to the one above.
 struct Leg {
-	enum Kind { WALK, CLIMB_UP, CLIMB_DOWN, JUMP } kind = WALK;
+	enum Kind { WALK, CLIMB_UP, CLIMB_DOWN, JUMP, BEHIND, DROP, LADDER } kind = WALK;
 	int toC = 0, toR = 0;     // floor cell reached
 	float wallX = 0.0f;       // climbs: x of the module side climbed
 	float side = 1.0f;        // climbs: +1 the wall is to his right, -1 to his left. Jumps: the way he jumps
@@ -1865,6 +1953,32 @@ struct Leg {
 };
 
 struct Node { int c, r; };
+
+// Walking behind modules, along the rail of their row, out of sight: the only way into a pocket closed in by
+// modules (a gap in a full row, between full rows above and below), and out of one. Used only where there is no
+// other way: each such leg adds BEHIND_STEP to a path's cost, more than any path without one, so the shortest path
+// to anywhere has as few as possible (and he still climbs over a row he can climb over). A place that takes such
+// a leg is picked BEHIND_CHANCE as often as it would be in plain sight (see Figure::chooseGoal), so he goes into
+// a pocket now and then (not one of fewer than POCKET_SMALLEST cells), and once in there he soon wants out, as
+// most places are outside.
+static const float BEHIND_STEP = 1000000.0f;
+static const float BEHIND_CHANCE = 0.2f;
+static const int BEHIND_LONGEST = 30;     // HP: no further behind modules in one go
+static const int POCKET_SMALLEST = 6;     // cells: a smaller pocket he doesn't go into (he does get out of one)
+static const int ROOMY = 12;              // cells: where he pops up, room enough to roam
+
+// Trips to another island. Out in the open, where there is no module side to climb: hanging from the rail and
+// dropping to the one below, or a ladder up to the one above. Along the same rows: setting off further than
+// World::OPEN_FAR from any module. As with walking behind modules, each adds TRAVEL_STEP to a path's cost (less than
+// BEHIND_STEP, more than any walk and climb: 3300 HP of walking), and a place it takes is picked TRAVEL_CHANCE as
+// often, so he goes over now and then, not back and forth.
+static const float TRAVEL_STEP = 50000.0f;
+static const float TRAVEL_CHANCE = 0.1f;
+static const float OPEN_NEAR = 2.0f, OPEN_FALL = 3.0f;   // HP; see Figure::nearModules
+// Seconds: a drop, all of it (crouch, lower himself, hang, fall, land); pulling the ladder out, and up after him
+static const float DROP_CROUCH = 0.45f, DROP_LOWER = 0.6f, DROP_HANG = 0.8f, DROP_LAND = 0.4f, DROP_G = 1350.0f;
+static const float DROP_SECONDS = DROP_CROUCH + DROP_LOWER + DROP_HANG + 0.7f + DROP_LAND;
+static const float LADDER_OUT = 1.6f, LADDER_IN = 1.3f;
 
 /// Moves from cell (c, r) to other cells. See WHERE HE CAN BE at the top.
 static inline void moves(const World& w, int c, int r, std::vector<Leg>& out) {
@@ -1889,6 +2003,21 @@ static inline void moves(const World& w, int c, int r, std::vector<Leg>& out) {
 			Leg l; l.kind = Leg::CLIMB_DOWN; l.wallX = wallX; l.side = (float) d; l.fromY = (r + 1) * ROW; l.toY = (r + 2) * ROW;
 			l.toC = c; l.toR = r + 1; out.push_back(l);
 		}
+		// behind the modules beside him, to the first empty cell past them
+		if (w.occupied(c + d, r)) {
+			int cc = c + d;
+			while (w.occupied(cc, r) && std::abs(cc - c) <= BEHIND_LONGEST) cc += d;
+			if (w.floor(cc, r)) { Leg l; l.kind = Leg::BEHIND; l.toC = cc; l.toR = r; out.push_back(l); }
+		}
+	}
+	// Only with the cells either side of him free, in his row and the one he goes to: room for the crouch over the
+	// rail (23 px) and the ladder beside him. Next to a module he would climb its side instead.
+	auto free = [&w](int cc, int rr) { return !w.occupied(cc - 1, rr) && !w.occupied(cc + 1, rr); };
+	if (w.floor(c, r + 1) && free(c, r) && free(c, r + 1)) {
+		Leg l; l.kind = Leg::DROP; l.toC = c; l.toR = r + 1; l.fromY = (r + 1) * ROW; l.toY = (r + 2) * ROW; out.push_back(l);
+	}
+	if (w.floor(c, r - 1) && free(c, r) && free(c, r - 1)) {
+		Leg l; l.kind = Leg::LADDER; l.toC = c; l.toR = r - 1; l.fromY = (r + 1) * ROW; l.toY = r * ROW; out.push_back(l);
 	}
 }
 
@@ -1899,8 +2028,58 @@ struct PathMap {
 	std::vector<int> from;    // index of the previous cell, -1 at the start
 };
 
+/// The parts of the rack he can walk and climb between (no walks behind modules, drops or ladders). A pocket is a part
+/// he only gets into behind modules; an island on rows of its own is a part he only gets to by a drop or a ladder.
+struct Parts {
+	std::vector<int> part;    // per cell: its part, or -1 for a module
+	std::vector<int> cells;   // per part: how many cells
+	std::vector<char> closedIn;   // per part: a pocket, with another part behind the modules in one of its rows
+	int biggest = -1;
+	int sizeAt(const World& w, int c, int r) const {
+		const int p = w.inside(c, r) ? part[w.index(c, r)] : -1;
+		return (p < 0) ? 0 : cells[(size_t) p];
+	}
+};
+
+static inline void findParts(const World& w, Parts& out) {
+	out.part.assign(w.owner.size(), -1); out.cells.clear(); out.biggest = -1;
+	std::vector<Leg> legs;
+	std::vector<Node> todo;
+	for (int r = w.r0; r <= w.r1; r++) for (int c = w.c0; c <= w.c1; c++) {
+		if (!w.floor(c, r) || out.part[w.index(c, r)] >= 0) continue;
+		const int p = (int) out.cells.size();
+		out.cells.push_back(0);
+		out.part[w.index(c, r)] = p;
+		todo.push_back({c, r});
+		while (!todo.empty()) {
+			const Node n = todo.back(); todo.pop_back();
+			out.cells[(size_t) p]++;
+			moves(w, n.c, n.r, legs);
+			for (const Leg& l : legs) {
+				if (l.kind == Leg::BEHIND || l.kind == Leg::DROP || l.kind == Leg::LADDER || out.part[w.index(l.toC, l.toR)] >= 0) continue;
+				out.part[w.index(l.toC, l.toR)] = p;
+				todo.push_back({l.toC, l.toR});
+			}
+		}
+		if (out.biggest < 0 || out.cells[(size_t) p] > out.cells[(size_t) out.biggest]) out.biggest = p;
+	}
+	// However far behind modules: the rows end in empty cells (the grid's margin)
+	out.closedIn.assign(out.cells.size(), 0);
+	for (int r = w.r0; r <= w.r1; r++) for (int c = w.c0; c <= w.c1; c++) {
+		if (!w.floor(c, r)) continue;
+		for (int d = -1; d <= 1; d += 2) {
+			if (!w.occupied(c + d, r)) continue;
+			int cc = c + d;
+			while (w.occupied(cc, r)) cc += d;
+			if (w.floor(cc, r) && out.part[w.index(cc, r)] != out.part[w.index(c, r)]) out.closedIn[(size_t) out.part[w.index(c, r)]] = 1;
+		}
+	}
+}
+
 static inline float legCost(const Leg& l, int fromC) {
 	if (l.kind == Leg::WALK) return HP;
+	if (l.kind == Leg::BEHIND) return BEHIND_STEP + HP * std::abs(l.toC - fromC);
+	if (l.kind == Leg::DROP || l.kind == Leg::LADDER) return TRAVEL_STEP + ROW;
 	return std::fabs(l.toY - l.fromY) * 2.0f + HP * std::abs(l.toC - fromC);  // climbing is slower than walking
 }
 
@@ -1924,7 +2103,8 @@ static inline void paths(const World& w, int sc, int sr, PathMap& pm) {
 		moves(w, c, r, legs);
 		for (const Leg& l : legs) {
 			const size_t j = w.index(l.toC, l.toR);
-			const float nd = bd + legCost(l, c);
+			// Setting off far out into the open is a trip, as a drop or a ladder is
+			const float nd = bd + legCost(l, c) + ((w.farOut(j) && !w.farOut(best)) ? TRAVEL_STEP : 0.0f);
 			if (nd < pm.dist[j]) { pm.dist[j] = nd; pm.via[j] = l; pm.from[j] = (int) best; queue.push(Item(nd, j)); }
 		}
 	}
@@ -1944,6 +2124,7 @@ struct Random {
 static const float FORGET_JUMP = 0.125f;   // he forgets 1 in 8 jumps
 static const float MOON_STRIDE = 8.0f;     // px gliding per beat
 static const float LOUD_VOLTS = 8.0f;      // peaks this high (and busy, like audio) make him cover his ears
+static const float MOUSE_NEAR = 60.0f, MOUSE_WAVE = 1.0f;   // px from his head; seconds before he waves
 static const float QUIET_FOR_SLEEP = 30.0f;   // seconds of a quiet rack before he gets sleepy
 static const float SLEEP_LONGEST = 90.0f;     // then he wakes anyway, and may doze off again
 static const float JUMP_HEIGHT = 16.0f;    // px
@@ -2020,8 +2201,10 @@ struct Figure {
 	bool reading = false;
 	float pageAt = -10.0f, pageNext = 6.0f;
 	// Playing catch: with whom (id, -1 none), whether he leads (keeps the clock), the clock, how many tosses,
-	// seconds since the last game and since the last try to start one
-	int catchMate = -1;
+	// seconds since the last game and since the last try to start one. 64 bits, as ids are: Rack's module ids go up
+	// to 2^53, and in an int the mate's id never matched again, so catchPair never ran and the one not leading stood
+	// frozen for good.
+	int64_t catchMate = -1;
 	bool catchLeads = false;
 	float catchT = 0.0f, catchCooldown = 60.0f, catchTimer = 0.0f;
 	int catchTosses = 8;
@@ -2092,14 +2275,15 @@ struct Figure {
 		// After a Rad: glowing for 20 s, hidden or not, with a flicker, fading over the last 5 s
 		glowFor = std::max(0.0f, glowFor - dt);
 		if (state != HIDDEN) {
-			lookAtMouse(dt);
+			lookAtMouse(w, dt);
 			pose.glow = (glowFor > 0.0f) ? std::min(1.0f, glowFor / 5.0f) * (0.85f + 0.15f * std::sin(9.0f * glowFor)) : 0.0f;
 			rig = solve(pose, root);
 			followThrough(dt);
 			float x0, y0, x1, y1;
 			rig.core(x0, y0, x1, y1);
 			visible = true;
-			if (state != PEEK && w.covered(x0, y0, x1, y1)) hide();   // peeking: hiding behind it is the point
+			// Peeking or walking behind modules, being behind them is the point
+			if (state != PEEK && !walkingBehind() && w.covered(x0, y0, x1, y1)) hide();
 		}
 		else haveLast = false;
 	}
@@ -2239,6 +2423,7 @@ struct Figure {
 					const float k = clip::smooth01(stateTime / 0.3f);
 					pose = clip::mix(knockFrom, knockTo, k);   // evenly: the legs first pushed the knees out, 15.6 px
 					root = V2(knockFromX + (to - knockFromX) * k, ground);
+					keepBetweenModules(w);
 				}
 				else if (!afterLanding(stateTime - 0.3f)) chooseGoal(w);
 			} break;
@@ -2250,6 +2435,9 @@ struct Figure {
 			case CATCH:
 				// The poses come from catchPair, from the leader's clock; here only the clock and the end
 				if (!w.floor(c, r) || catchMate < 0) { catchMate = -1; chooseGoal(w); break; }
+				// Not leading, he ends when the leader does (catchPair). In case the leader never says (his module
+				// removed mid-game): no game lasts longer than this.
+				if (!catchLeads && stateTime > (CATCH_MOST + 1) * CATCH_TOSS + 1.0f) { catchMate = -1; chooseGoal(w); break; }
 				if (catchLeads) {
 					catchT += dt;
 					if (catchT >= catchTosses * CATCH_TOSS + 0.3f) { catchMate = -1; catchCooldown = 0.0f; chooseGoal(w); }
@@ -2379,29 +2567,48 @@ struct Figure {
 		root = V2(wallX - listenFacing * (reach + 0.3f), (r + 1) * ROW);
 	}
 
-	/// When the mouse comes within 60 px of his head he looks at it; if it stays 2 s while he stands about, he waves
-	/// at it (at most every 25 s).
-	void lookAtMouse(float dt) {
+	/// When the mouse comes within MOUSE_NEAR px of his head he looks at it, whatever he does on a rail (not while
+	/// listening, peeking or asleep). If it stays MOUSE_WAVE s while he stands about, taps, shrugs or walks, he stops
+	/// (walking: on a cell edge, no jump) and waves at it with the hand on its side (at most every 20 s), then carries on. Only standing about and for
+	/// 2 s, he waved twice in 20 min of the test rack with the mouse resting by him 26 times.
+	void lookAtMouse(const World& w, float dt) {
 		mouseWaveCooldown = std::max(0.0f, mouseWaveCooldown - dt);
-		// Not while listening or shrugging: those lean in to the module and are at the 15 px side-view width already
-		const bool free = state == IDLE || state == TAP || state == WAVE || (state == SIT && !sleeping);
+		const bool walking = state == MOVING && legIndex < path.size() && path[legIndex].kind == Leg::WALK;
+		bool looks = walking;
+		switch (state) {
+			// Not moonwalking: from the side, gliding away from it, looking up took his head 16.3 px wide
+			case IDLE: case TAP: case WAVE: case SHRUG: case DANCE: case FLOAT: case HEADBANG: case ROBOT:
+			case CONDUCT: case AIRDRUM: case JUGGLE: looks = true; break;
+			case SIT: looks = !sleeping; break;
+			default: break;
+		}
 		bool near = false;
-		if (mouseValid && visible && free) {
+		if (mouseValid && visible && looks) {
 			const V2 d = mouse - rig.headCentre;
-			near = d.x * d.x + d.y * d.y < 60.0f * 60.0f;
+			near = d.x * d.x + d.y * d.y < MOUSE_NEAR * MOUSE_NEAR;
 			if (near) mouseDir = d;
 		}
 		mouseNear = near ? mouseNear + dt : 0.0f;
 		mouseLook += ((near ? 1.0f : 0.0f) - mouseLook) * std::min(1.0f, 6.0f * dt);
-		if (mouseLook > 0.01f) {
+		// Turning away, his head comes back: smoothly from the front; from the side at once, as listening, peeking and
+		// climbing are as wide as a 1 HP gap already (and their poses take over just then)
+		if (mouseLook > 0.01f && (looks || pose.view == VIEW_FRONT)) {
 			const auto clampf = [](float v, float lo, float hi) { return std::min(hi, std::max(lo, v)); };
-			if (pose.view == VIEW_FRONT) pose.head += 0.25f * mouseLook * clampf(mouseDir.x / 30.0f, -1.0f, 1.0f);   // tips towards it
-			else if (mouseDir.x * facing > 0.0f) pose.head -= 0.3f * mouseLook * clampf(-mouseDir.y / 30.0f, 0.0f, 1.0f);   // looks up at it
+			if (pose.view == VIEW_FRONT) pose.head += 0.3f * mouseLook * clampf(mouseDir.x / 30.0f, -1.0f, 1.0f);   // tips towards it
+			else if (mouseDir.x * pose.facing > 0.0f) pose.head -= 0.3f * mouseLook * clampf(-mouseDir.y / 30.0f, 0.0f, 1.0f);   // looks up at it
 		}
-		if (mouseNear > 2.0f && mouseWaveCooldown <= 0.0f && (state == IDLE || state == TAP)) {
+		const bool canStop = state == IDLE || state == TAP || state == SHRUG || walking;
+		if (mouseNear > MOUSE_WAVE && mouseWaveCooldown <= 0.0f && canStop && partner < 0) {
+			if (walking) {   // on the next cell edge he crosses with free cells either side, where facing us fits
+				const float edge = std::round(root.x / HP) * HP;
+				const int left = (int) std::round(root.x / HP) - 1;
+				if (std::fabs(root.x - edge) > walkSpeed * dt + 0.01f || !w.floor(left, r) || !w.floor(left + 1, r)) return;
+				if (w.takenBy(left, left + 1, r)) return;   // not where another one stands: walking past him, he had waved there
+				root.x = edge; path.clear();
+			}
 			waveArm = (mouseDir.x < 0.0f) ? 0 : 1;   // the hand on its side
 			setState(WAVE, 2.2f);
-			mouseWaveCooldown = 25.0f;
+			mouseWaveCooldown = 20.0f;
 			pose = clip::wave(0.0f, waveArm);
 		}
 	}
@@ -2443,6 +2650,18 @@ struct Figure {
 		float x0, y0, x1, y1;
 		r.bounds(x0, y0, x1, y1);
 		return -0.5f * (x0 + x1);
+	}
+
+	/// Moves him sideways, if need be, so all of him stays clear of the modules on either side of where he stands.
+	/// Knocked over in a 2 HP gap the forearms' swing took him 2.4 px behind the module on his left.
+	void keepBetweenModules(const World& w) {
+		float x0, y0, x1, y1;
+		solve(pose, root).bounds(x0, y0, x1, y1);
+		int cl = c, cr = c;
+		while (cl > c - 3 && !w.occupied(cl - 1, r)) cl--;
+		while (cr < c + 3 && !w.occupied(cr + 1, r)) cr++;
+		if (w.occupied(cl - 1, r) && x0 < cl * HP) root.x += cl * HP - x0;
+		else if (w.occupied(cr + 1, r) && x1 > (cr + 1) * HP) root.x -= x1 - (cr + 1) * HP;
 	}
 
 	/// Places him so his pelvis is at 'at' (sitting: the feet hang free, so they cannot place him).
@@ -2666,10 +2885,19 @@ struct Figure {
 	/// and moonwalking, both ends of his glide.
 	void claimed(std::vector<V2>& out) const {
 		if (!visible) return;
-		out.push_back(root);
-		if (state == MOVING && !path.empty()) out.push_back(World::feet(path.back().toC, path.back().toR));
+		out.push_back(V2(root.x, (r + 1) * ROW));   // on his rail: sitting on an edge his feet (root) hang below it
+		if (state == MOVING && !path.empty()) {
+			const V2 end = World::feet(path.back().toC, path.back().toR);
+			out.push_back(end);
+			out.push_back(V2(end.x + 0.5f * HP, end.y));   // facing us there he stands on the cell's right edge
+			// and where a moonwalk there will glide to: one tapping there got glided over (4 s in 20 min)
+			if (goal == G_MOONWALK) out.push_back(V2(end.x + 2.0f * HP, end.y));
+		}
 		if (state == MOONWALK) { out.push_back(V2(moonX0, root.y)); out.push_back(V2(moonX0 + 2.0f * HP, root.y)); }
 	}
+
+	/// On a leg behind modules (he is out of sight for most of it).
+	bool walkingBehind() const { return state == MOVING && legIndex < path.size() && path[legIndex].kind == Leg::BEHIND; }
 
 	/// Sets c to a floor cell under his root (front-view moves stand on the edge between two cells; moonwalking and
 	/// walking, c lags behind). False if there is none.
@@ -2714,6 +2942,9 @@ struct Figure {
 		}
 		if (state == STARTLE && pokes < 3) return true;   // startled already: counts towards the third
 		if (!cellUnderRoot(w)) return false;
+		// Startled or knocked over facing the way he is drawn. Listening, 'facing' is still the way he walked there:
+		// turned round to it, the startle's first frame was 8 px into the module he listened to, and he vanished.
+		if (pose.view == VIEW_SIDE) facing = pose.facing;
 		if (pokes >= 3) {
 			pokes = 0;
 			partner = -1; leads = false;
@@ -2909,13 +3140,6 @@ struct Figure {
 	}
 
 	/// How many cells he can reach from (c, r).
-	static int regionSize(const World& w, int cc, int rr) {
-		PathMap pm; paths(w, cc, rr, pm);
-		int n = 0;
-		for (float d : pm.dist) if (d < 1e29f) n++;
-		return n;
-	}
-
 	/// Pops up near where he was, at a place where he can stand facing us (two empty cells side by side), preferring
 	/// a place with room to roam. far: rather somewhere else entirely (leaving a small pocket).
 	void popSomewhere(const World& w, bool far = false) {
@@ -2924,6 +3148,8 @@ struct Figure {
 		std::vector<Spot> spots;
 		for (int rr = w.r0; rr <= w.r1; rr++) for (int cc = w.c0; cc < w.c1; cc++) {
 			if (!w.floor(cc, rr) || !w.floor(cc + 1, rr) || w.takenBy(cc, cc + 1, rr)) continue;
+			// Not far out in the open: popped up on the rail under the whole rack, he took 2 min to walk back
+			if (w.farOut(w.index(cc, rr)) || w.farOut(w.index(cc + 1, rr))) continue;
 			const float dx = (cc - sc) * HP, dy = (rr - sr) * ROW * 0.3f;   // rather a near row than far along
 			float d = dx * dx + dy * dy + rnd.uniform() * 400.0f;
 			if (far) d = rnd.uniform();                                   // anywhere
@@ -2931,10 +3157,14 @@ struct Figure {
 		}
 		if (spots.empty()) { setState(HIDDEN, 1.0f); return; }  // nowhere to stand: try again later
 		std::sort(spots.begin(), spots.end(), [](const Spot& a, const Spot& b) { return a.d < b.d; });
+		// The nearest with room to roam, counted in sight: counted with the walks behind modules, a 2 HP pocket
+		// had the whole rack's room
+		Parts parts;
+		findParts(w, parts);
 		size_t chosen = 0;
-		for (size_t i = 0; i < spots.size() && i < 10; i++) {
+		for (size_t i = 0; i < spots.size(); i++) {
 			if (far && spots[i].c == c && spots[i].r == r) continue;
-			if (regionSize(w, spots[i].c, spots[i].r) >= 12) { chosen = i; break; }
+			if (parts.sizeAt(w, spots[i].c, spots[i].r) >= ROOMY) { chosen = i; break; }
 		}
 		c = spots[chosen].c; r = spots[chosen].r;
 		root = World::feet(c, r) + V2(HP * 0.5f, 0.0f);
@@ -2948,12 +3178,17 @@ struct Figure {
 		meetForCatch = false;
 		PathMap pm;
 		paths(w, c, r, pm);
+		Parts parts;
+		findParts(w, parts);
+		std::vector<float> near(w.owner.size(), 0.0f);
 		struct Cand { int c, r; float cost; float facing; };
 		std::vector<Cand> byKind[NUM_GOALS];
 		for (int rr = w.r0; rr <= w.r1; rr++) for (int cc = w.c0; cc <= w.c1; cc++) {
 			if (!w.floor(cc, rr)) continue;
 			const float d = pm.dist[w.index(cc, rr)];
 			if (d >= 1e29f) continue;
+			if (d >= BEHIND_STEP && parts.sizeAt(w, cc, rr) < POCKET_SMALLEST) continue;   // into a small pocket
+			near[w.index(cc, rr)] = nearModules(w, cc, rr);
 			// Not where someone else is, or is going: two of them stood in one spot (both asleep on one edge, 39 s in
 			// 20 min of a quiet test rack). Meeting and greeting find each other their own way.
 			if (w.takenBy(cc, cc + 1, rr)) continue;
@@ -2990,10 +3225,14 @@ struct Figure {
 				if (w.occupied(cc, rr - 1) || w.occupied(cc + 1, rr - 1)) byKind[G_WAVE].push_back({cc, rr, d, 1.0f});
 			}
 		}
-		// A small pocket: now and then leave it by popping up somewhere bigger
-		int reachable = 0;
-		for (float d : pm.dist) if (d < 1e29f) reachable++;
-		if (reachable < 12 && rnd.uniform() < 0.3f) { hide(); leaveFar = true; return; }
+		// In a pocket he can't walk out of to the biggest part of the rack, not even behind modules (more than
+		// BEHIND_LONGEST HP of them in the way), or anywhere with little room: now and then leave by popping up
+		// somewhere else. So he gets out of any pocket. Not from an island on rows of its own: that is his to roam.
+		bool cutOff = true;
+		for (size_t i = 0; i < pm.dist.size() && cutOff; i++) if (pm.dist[i] < 1e29f && parts.part[i] == parts.biggest) cutOff = false;
+		const int mine = w.floor(c, r) ? parts.part[w.index(c, r)] : -1;
+		const bool small = parts.sizeAt(w, c, r) < ROOMY, pocket = mine >= 0 && parts.closedIn[(size_t) mine];
+		if (cutOff && (small || pocket) && rnd.uniform() < (small ? 0.3f : 0.1f)) { hide(); leaveFar = true; return; }
 		// With a beat he mostly dances; without one, now and then a floaty dance to nothing.
 		// When the whole rack has been quiet a while he mostly falls asleep.
 		// Air drums only where there are drum modules (no candidates otherwise).
@@ -3003,17 +3242,26 @@ struct Figure {
 		static const float onBeat[NUM_GOALS] = {0.04f, 0.13f, 0.07f, 0.05f, 0.17f, 0.07f, 0.09f, 0.04f, 0.09f, 0.07f, 0.07f, 0.00f, 0.12f, 0.03f, 0.02f, 0.05f, 0.00f, 0.03f};
 		static const float hushed[NUM_GOALS] = {0.05f, 0.05f, 0.00f, 0.05f, 0.00f, 0.00f, 0.00f, 0.08f, 0.00f, 0.00f, 0.00f, 0.65f, 0.00f, 0.00f, 0.05f, 0.00f, 0.08f, 0.00f};
 		const float* kindShare = (quiet > QUIET_FOR_SLEEP) ? hushed : beatPresent ? onBeat : noBeat;
+		// A kind he can only do past modules (air drums, with the only drum module in a pocket) gets the same smaller
+		// chance as such places. Picked by its share alone, its place then had to be past modules: in the test rack
+		// he walked behind modules 13 times in 20 min, 6.5 with this.
+		float share[NUM_GOALS];
 		float total = 0.0f;
-		for (int k = 0; k < NUM_GOALS; k++) if (!byKind[k].empty()) total += kindShare[k];
+		for (int k = 0; k < NUM_GOALS; k++) {
+			float best = 0.0f;
+			for (const Cand& cd : byKind[k]) best = std::max(best, wayChance(cd.cost) * near[w.index(cd.c, cd.r)]);
+			share[k] = kindShare[k] * best;
+			total += share[k];
+		}
 		if (total <= 0.0f) { setState(IDLE, 2.0f); return; }
 		float pick = rnd.uniform() * total;
 		int kind = 0;
-		for (int k = 0; k < NUM_GOALS; k++) { if (byKind[k].empty() || kindShare[k] <= 0.0f) continue; kind = k; pick -= kindShare[k]; if (pick <= 0.0f) break; }
+		for (int k = 0; k < NUM_GOALS; k++) { if (share[k] <= 0.0f) continue; kind = k; pick -= share[k]; if (pick <= 0.0f) break; }
 		const std::vector<Cand>& cands = byKind[kind];
 		float wsum = 0.0f;
 		std::vector<float> weight(cands.size());
 		for (size_t i = 0; i < cands.size(); i++) {
-			weight[i] = 1.0f / (1.0f + cands[i].cost / 150.0f);
+			weight[i] = wayChance(cands[i].cost) * near[w.index(cands[i].c, cands[i].r)] / (1.0f + walked(cands[i].cost) / 150.0f);
 			if ((kind == G_SIT || kind == G_SLEEP) && cands[i].facing != 0.0f) weight[i] *= 3.0f;   // an edge to sit on, where there is one
 			wsum += weight[i];
 		}
@@ -3023,6 +3271,26 @@ struct Figure {
 		const Cand& t = cands[chosen];
 		goal = (Goal) kind; listenFacing = t.facing;
 		followPath(w, pm, t.c, t.r);
+	}
+
+	/// How much less often a place is picked for the walks behind modules on the way there (BEHIND_CHANCE each), and
+	/// for being a trip (TRAVEL_CHANCE, once however many drops and ladders and far out it takes).
+	static float wayChance(float cost) {
+		float chance = 1.0f;
+		for (float n = std::floor(cost / BEHIND_STEP); n > 0.0f; n -= 1.0f) chance *= BEHIND_CHANCE;
+		if (std::fmod(cost, BEHIND_STEP) >= TRAVEL_STEP) chance *= TRAVEL_CHANCE;
+		return chance;
+	}
+
+	/// The px walked and climbed on the way, without what the walks behind modules, drops and ladders add.
+	static float walked(float cost) { return std::fmod(std::fmod(cost, BEHIND_STEP), TRAVEL_STEP); }
+
+	/// Out in the open, places are picked less often: 1 within OPEN_NEAR HP of a module (World::openDist), then
+	/// less, a quarter OPEN_FALL HP further out. Between two islands 40 HP apart he spent 25 to 45% of
+	/// his time out in the open; it was every empty spot, there being many.
+	static float nearModules(const World& w, int c, int r) {
+		const float out = std::max(0.0f, (w.openDist[w.index(c, r)] - OPEN_NEAR) / OPEN_FALL);
+		return 1.0f / (1.0f + 3.0f * out * out);
 	}
 
 	/// The legs from where he stands to floor cell (tc, tr), along the paths pm found from him.
@@ -3046,10 +3314,15 @@ struct Figure {
 	/// Seconds these legs take: walking at walkSpeed, climbs at climbSpeed plus the steps to and from the wall.
 	float pathTime(const std::vector<Leg>& legs) const {
 		float t = 0.0f;
+		int at = c;   // the column each leg starts from
 		for (const Leg& l : legs) {
 			if (l.kind == Leg::WALK) t += HP / walkSpeed;
 			else if (l.kind == Leg::JUMP) t += 1.0f;
+			else if (l.kind == Leg::BEHIND) t += HP * std::abs(l.toC - at) / walkSpeed;
+			else if (l.kind == Leg::DROP) t += DROP_SECONDS;
+			else if (l.kind == Leg::LADDER) t += LADDER_OUT + ROW / climbSpeed + LADDER_IN;
 			else t += std::fabs(l.toY - l.fromY) / climbSpeed + HP / walkSpeed;
+			at = l.toC;
 		}
 		return t;
 	}
@@ -3128,7 +3401,13 @@ struct Figure {
 		if (std::fabs(root.y - std::round(root.y / ROW) * ROW) > 0.01f) return false;
 		switch (state) {
 			case IDLE: case TAP: case WAVE: case DANCE: case FLOAT: case LISTEN: case ROBOT: case CONDUCT: case AIRDRUM: return true;
-			case MOVING: return legIndex < path.size() && (path[legIndex].kind == Leg::WALK || stage != 1);
+			case MOVING: {
+				// On a rail: not climbing, not out of sight behind modules, not hanging or on a ladder
+				if (legIndex >= path.size() || walkingBehind()) return false;
+				const Leg::Kind k = path[legIndex].kind;
+				if (k == Leg::DROP || k == Leg::LADDER) return stage == 0;
+				return k == Leg::WALK || stage != 1;
+			}
 			default: return false;
 		}
 	}
@@ -3158,11 +3437,16 @@ struct Figure {
 		if (legIndex >= path.size()) { arrive(w); return; }
 		const Leg& l = path[legIndex];
 		if (!w.floor(l.toC, l.toR)) {
-			if (stage == 0 && w.floor(c, r)) chooseGoal(w); else hide();
+			// Gone behind modules already, a new way from there would start with him walking in plain view where he
+			// can't be: out of sight he just goes (and pops up again later)
+			const bool gone = l.kind == Leg::BEHIND && std::fabs(root.x - World::feet(c, r).x) > 0.5f * HP;
+			if (stage == 0 && w.floor(c, r) && !gone) chooseGoal(w); else hide();
 			return;
 		}
 		if (l.kind == Leg::JUMP) { jump(l, dt); return; }
-		if (l.kind == Leg::WALK) {
+		if (l.kind == Leg::DROP) { drop(l, dt); return; }
+		if (l.kind == Leg::LADDER) { ladder(l, dt); return; }
+		if (l.kind == Leg::WALK || l.kind == Leg::BEHIND) {   // behind modules he just walks on, out of sight
 			const float targetX = World::feet(l.toC, l.toR).x;
 			facing = (targetX > root.x) ? 1.0f : -1.0f;
 			const float step = walkSpeed * dt;
@@ -3210,6 +3494,123 @@ struct Figure {
 	}
 
 	void nextLeg() { legIndex++; legProgress = 0.0f; stage = 0; }
+
+	/// Walks to x on his rail (the first stage of a drop or a ladder). True once there.
+	bool walkTo(float x, float dt) {
+		const float step = walkSpeed * dt;
+		walkPhase += step / 22.0f; walkPhase -= std::floor(walkPhase);
+		root.y = (r + 1) * ROW;
+		if (std::fabs(x - root.x) <= step) { root.x = x; return true; }
+		facing = (x > root.x) ? 1.0f : -1.0f;
+		root.x += facing * step;
+		pose = clip::walk(walkPhase, facing);
+		return false;
+	}
+
+	/// A drop leg: to the middle of his cell, crouch with his hands on the rail, lower himself over it to hang by
+	/// his hands, let go, land on the rail below in a squat and stand up. Each pose's drawing centred in the cell (the
+	/// centring from the poses at rest), the hands kept on the rail while he lowers himself and hangs.
+	void drop(const Leg& l, float dt) {
+		const float rail = (r + 1) * ROW, cx = World::feet(c, r).x;
+		if (stage == 0) { if (walkTo(cx, dt)) { stage = 1; legProgress = 0.0f; } return; }
+		legProgress += dt;
+		const float t = legProgress;
+		const Pose stand = clip::standSide(facing), crouch = clip::dropCrouch(facing), hangs = clip::hang(0.0f, facing);
+		const float cStand = centring(stand), cCrouch = centring(crouch), cHang = centring(hangs);
+		const float handUp = -solve(hangs, V2(0.0f, 0.0f)).hand[0].y;   // hanging: his feet this far below his hands
+		const Rig crouched = solve(crouch, V2(0.0f, 0.0f));
+		const float crouchHand = std::max(crouched.hand[0].y, crouched.hand[1].y);   // 0.1 px: on the rail
+		const float t1 = DROP_CROUCH, t2 = t1 + DROP_LOWER, t3 = t2 + DROP_HANG;
+		if (t < t1) {
+			const float k = clip::smooth01(t / t1);
+			pose = clip::mix(stand, crouch, k);
+			root = V2(cx + cStand + (cCrouch - cStand) * k, rail);
+			return;
+		}
+		if (t < t2) {   // over the rail, hands on it: root placed by them
+			const float k = clip::smooth01((t - t1) / DROP_LOWER);
+			pose = clip::mix(crouch, hangs, k);
+			const float handNow = std::max(solve(pose, V2(0.0f, 0.0f)).hand[0].y, solve(pose, V2(0.0f, 0.0f)).hand[1].y);
+			root = V2(cx + cCrouch + (cHang - cCrouch) * k, std::max(rail, rail - handNow + crouchHand * (1.0f - k)));
+			return;
+		}
+		if (t < t3) { pose = clip::hang(t - t2, facing); root = V2(cx + cHang, rail + handUp); return; }
+		const float fallBy = (l.toR + 1) * ROW - (rail + handUp), T = std::sqrt(2.0f * fallBy / DROP_G);
+		if (t < t3 + T) {
+			const float ft = t - t3;
+			pose = clip::dropping(ft / T, facing);
+			root = V2(cx + cHang, rail + handUp + 0.5f * DROP_G * ft * ft);
+			return;
+		}
+		if (r != l.toR) { c = l.toC; r = l.toR; }
+		const float L = t - t3 - T, ground = (r + 1) * ROW;
+		const Pose squat = clip::getUp(facing);   // lands in the tight squat (15 px): the jump's is 17
+		const float cSquat = centring(squat);
+		if (L < 0.15f) { pose = squat; root = V2(cx + cSquat, ground); return; }
+		if (L < DROP_LAND) {
+			const float k = clip::smooth01((L - 0.15f) / (DROP_LAND - 0.15f));
+			pose = clip::mix(squat, stand, k);
+			root = V2(cx + cSquat + (cStand - cSquat) * k, ground);
+			return;
+		}
+		root = V2(cx, ground);
+		nextLeg();
+	}
+
+	/// The ladder's middle: in front of him, where his hands climbing reach it.
+	float ladderX(float cx) const {
+		static const float reach = climbReach();
+		return cx + facing * (reach - 0.8f);
+	}
+
+	/// A ladder leg: to the middle of his cell, pull a ladder out, it shoots up to the rail above; climb it, step
+	/// off, pull it up after him and put it away. He stays in his column: the ladder stands in front of him, in the
+	/// next one, which is free (LADDER legs are only made where no module is beside him).
+	void ladder(const Leg& l, float dt) {
+		const float rail = (r + 1) * ROW, top = l.toY, cx = World::feet(c, r).x;
+		if (stage == 0) { if (walkTo(cx, dt)) { stage = 1; legProgress = 0.0f; } return; }
+		const float lx = ladderX(cx), over = 8.0f;   // its top stands this far over the rail above
+		const float small = 14.0f;                   // px: folded up, as pulled out and put away
+		pose.ladder = false;
+		if (stage == 1) {   // pull it out, it shoots up
+			legProgress += dt;
+			const float t = legProgress;
+			pose = clip::mix(clip::standSide(facing), clip::ladderHold(facing, true), clip::smooth01(t / 0.35f));
+			root = V2(cx, rail);
+			// Out of his pocket into his hands (folded, its foot by his hands), set down on the rail, then it shoots up
+			const float hands = std::max(solve(pose, V2(0.0f, 0.0f)).hand[0].y, solve(pose, V2(0.0f, 0.0f)).hand[1].y);
+			if (t > 0.3f) {
+				const float foot = rail + hands * (1.0f - clip::smooth01((t - 0.55f) / 0.15f));
+				const float h = small + (rail - top + over - small) * clip::smooth01((t - 0.7f) / 0.7f);
+				pose.ladder = true; pose.ladderFoot = V2(lx, foot); pose.ladderTop = V2(lx, foot - h);
+			}
+			if (t >= LADDER_OUT) { stage = 2; legProgress = 0.0f; }
+			return;
+		}
+		if (stage == 2) {   // up it
+			const float step = climbSpeed * dt;
+			climbPhase += step / 18.0f; climbPhase -= std::floor(climbPhase);
+			root = V2(cx, std::max(top, root.y - step));
+			pose = clip::climb(climbPhase, facing);
+			pose.ladder = true; pose.ladderFoot = V2(lx, rail); pose.ladderTop = V2(lx, top - over);
+			if (root.y <= top) { stage = 3; legProgress = 0.0f; c = l.toC; r = l.toR; }
+			return;
+		}
+		// stage 3: on the rail above, pull it up after him, fold it and put it away
+		legProgress += dt;
+		const float t = legProgress;
+		const Pose hold = clip::ladderHold(facing, false);
+		if (t < 0.3f) pose = clip::mix(clip::climb(climbPhase, facing), hold, clip::smooth01(t / 0.3f));
+		else if (t < 1.0f) pose = hold;
+		else pose = clip::mix(hold, clip::standSide(facing), clip::smooth01((t - 1.0f) / 0.3f));
+		root = V2(cx, top);
+		// Its top comes to his hands, then it is pulled up and folds to them
+		const float hands = top + std::max(solve(hold, V2(0.0f, 0.0f)).hand[0].y, solve(hold, V2(0.0f, 0.0f)).hand[1].y);
+		const float tipY = (top - over) + (hands - small - (top - over)) * clip::smooth01((t - 0.15f) / 0.3f);
+		const float foot = (top + ROW) + (hands - (top + ROW)) * clip::smooth01((t - 0.3f) / 0.55f);
+		if (t < 1.05f) { pose.ladder = true; pose.ladderFoot = V2(lx, std::max(foot, tipY + small)); pose.ladderTop = V2(lx, tipY); }
+		if (t >= LADDER_IN) nextLeg();
+	}
 
 	/// The furthest his drawing reaches forward over a whole climb cycle.
 	static float climbReach() {
@@ -3280,7 +3681,8 @@ static inline bool tryMeet(Figure& a, Figure& b, const World& w) {
 		bool clear = true;
 		for (int cc = std::min(tc, bc); cc <= std::max(tc, bc); cc++) if (!w.floor(cc, b.r)) clear = false;
 		if (!clear) continue;
-		if (pm.dist[w.index(tc, b.r)] >= 1e29f || (tc == a.c && b.r == a.r)) continue;   // no way there, or there
+		// No way there, or not walking and climbing (behind modules, over to another island), or there
+		if (pm.dist[w.index(tc, b.r)] >= TRAVEL_STEP || (tc == a.c && b.r == a.r)) continue;
 		const float trip = a.pathTime(a.pathTo(w, pm, tc, b.r));
 		if (trip > MEET_LONGEST) continue;
 		a.goal = Figure::G_IDLE;
@@ -3313,7 +3715,7 @@ static inline bool tryJoinDance(Figure& a, Figure& b, const World& w) {
 	for (int k = 0; k < 2; k++) {
 		const int side = k ? -nearSide : nearSide;
 		const int sc = (side > 0) ? bl + 2 : bl - 2;
-		if (!w.floor(sc, b.r) || !w.floor(sc + 1, b.r) || pm.dist[w.index(sc, b.r)] >= 1e29f) continue;
+		if (!w.floor(sc, b.r) || !w.floor(sc + 1, b.r) || pm.dist[w.index(sc, b.r)] >= TRAVEL_STEP) continue;   // walking and climbing
 		const float trip = a.pathTime(a.pathTo(w, pm, sc, b.r));
 		if (trip > JOIN_LONGEST) continue;
 		a.partner = b.id; a.leads = false;
@@ -3424,7 +3826,7 @@ static inline bool tryCatch(Figure& a, Figure& b, const World& w) {
 		f.path.clear();
 		f.setState(Figure::CATCH, 1e9f);
 	}
-	a.catchTosses = 6 + (int) (5.0f * a.rnd.uniform());
+	a.catchTosses = std::min(CATCH_MOST, 6 + (int) (5.0f * a.rnd.uniform()));
 	a.meetForCatch = false;
 	catchPair(a, b);
 	return true;
