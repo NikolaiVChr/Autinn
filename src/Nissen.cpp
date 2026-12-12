@@ -333,6 +333,9 @@ struct NissenOverlay : widget::Widget {
 		hear(dt);
 		figure.mouse = fig::V2(APP->scene->rack->getMousePos().x, APP->scene->rack->getMousePos().y);
 		figure.mouseValid = true;
+		// The others, so he does not pick a spot one of them stands on or is going to
+		world.others.clear();
+		for (NissenOverlay* other : all()) if (other != this && other->started) other->figure.claimed(world.others);
 		figure.update(world, dt, [this](int i) { return activity(i); }, beat(dt), quietFor, [this](int i) { return loudness(i); });
 		// Meet the others: greet when close, now and then walk over or join a dance. Each pair is tried from both
 		// sides; the first try that starts something blocks the second.

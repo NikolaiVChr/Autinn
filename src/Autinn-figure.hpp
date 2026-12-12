@@ -1081,7 +1081,7 @@ struct Nisse : StickMan {
 		if (!side) { pen.beginPath(); pen.circle(belt, 0.8f * s); fillWith(pen, nisse_look::BUCKLE); strokeWith(pen, INK, 0.4f * s); }
 	}
 
-	/// The beard, from his cheeks over the chin to a soft point, and his nose (his skin, redder).
+	/// The beard, from his cheeks over the chin to a soft point, his nose (his skin, redder) and his mouth.
 	static void beard(Pen& pen, const Rig& r, Colour skin) {
 		using namespace dressed;
 		const float s = r.scale, R = r.headR;
@@ -1104,6 +1104,11 @@ struct Nisse : StickMan {
 		pen.beginPath(); pen.circle(side ? c + V2(f * 0.85f * R, 0.0f) : c + V2(0.0f, 0.05f * R), 1.0f * s);
 		const Colour nose = {std::min(1.0f, 1.05f * skin.r + 0.1f), 0.75f * skin.g, 0.72f * skin.b, 1.0f};
 		fillWith(pen, nose); strokeWith(pen, INK, 0.4f * s);
+		// His mouth: a short line in the beard under the nose
+		pen.beginPath();
+		if (side) { pen.moveTo(c + V2(f * 0.45f * R, 0.5f * R)); pen.lineTo(c + V2(f * 0.8f * R, 0.5f * R)); }
+		else { pen.moveTo(c + V2(-0.28f * R, 0.5f * R)); pen.lineTo(c + V2(0.28f * R, 0.5f * R)); }
+		strokeWith(pen, INK, 0.5f * s);
 	}
 
 	/// The hat: a cone from a white trim over his brows, its tip flopping over to one side (from the side: back, close
@@ -1804,6 +1809,14 @@ struct World {
 	Kind kindOf(int i) const { return (i >= 0 && i < (int) kinds.size()) ? (Kind) kinds[(size_t) i] : PLAIN; }
 	std::vector<uint8_t> plugged;   // per module: 1 if a cable was plugged into it or pulled out this frame
 	bool pluggedNow(int i) const { return i >= 0 && i < (int) plugged.size() && plugged[(size_t) i]; }
+	// Where the other figures stand, and where those walking are going (their feet, rack px), from the Rack side
+	std::vector<V2> others;
+	/// Someone else stands, or is going to, on cells c0..c1 of row r (or half a cell beside them).
+	bool takenBy(int c0, int c1, int r) const {
+		const float rail = (r + 1) * ROW;
+		for (const V2& o : others) if (std::fabs(o.y - rail) < 1.0f && o.x > (c0 - 0.5f) * HP && o.x < (c1 + 1.5f) * HP) return true;
+		return false;
+	}
 	int c0 = 0, c1 = 0, r0 = 0, r1 = 0;   // grid bounds (inclusive), a margin around the modules
 	std::vector<int> owner;         // per cell: index of the module in it, or -1
 
@@ -2649,6 +2662,15 @@ struct Figure {
 		root = at;
 	}
 
+	/// The places he takes up, for the others to keep off (World::others): where he stands, where he is walking to,
+	/// and moonwalking, both ends of his glide.
+	void claimed(std::vector<V2>& out) const {
+		if (!visible) return;
+		out.push_back(root);
+		if (state == MOVING && !path.empty()) out.push_back(World::feet(path.back().toC, path.back().toR));
+		if (state == MOONWALK) { out.push_back(V2(moonX0, root.y)); out.push_back(V2(moonX0 + 2.0f * HP, root.y)); }
+	}
+
 	/// Sets c to a floor cell under his root (front-view moves stand on the edge between two cells; moonwalking and
 	/// walking, c lags behind). False if there is none.
 	bool cellUnderRoot(const World& w) {
@@ -2901,7 +2923,7 @@ struct Figure {
 		struct Spot { int c, r; float d; };
 		std::vector<Spot> spots;
 		for (int rr = w.r0; rr <= w.r1; rr++) for (int cc = w.c0; cc < w.c1; cc++) {
-			if (!w.floor(cc, rr) || !w.floor(cc + 1, rr)) continue;
+			if (!w.floor(cc, rr) || !w.floor(cc + 1, rr) || w.takenBy(cc, cc + 1, rr)) continue;
 			const float dx = (cc - sc) * HP, dy = (rr - sr) * ROW * 0.3f;   // rather a near row than far along
 			float d = dx * dx + dy * dy + rnd.uniform() * 400.0f;
 			if (far) d = rnd.uniform();                                   // anywhere
@@ -2932,6 +2954,9 @@ struct Figure {
 			if (!w.floor(cc, rr)) continue;
 			const float d = pm.dist[w.index(cc, rr)];
 			if (d >= 1e29f) continue;
+			// Not where someone else is, or is going: two of them stood in one spot (both asleep on one edge, 39 s in
+			// 20 min of a quiet test rack). Meeting and greeting find each other their own way.
+			if (w.takenBy(cc, cc + 1, rr)) continue;
 			for (int side = -1; side <= 1; side += 2) if (w.occupied(cc + side, rr)) {
 				byKind[G_LISTEN].push_back({cc, rr, d, (float) side});
 				byKind[G_PEEK].push_back({cc, rr, d, (float) side});
@@ -2952,7 +2977,7 @@ struct Figure {
 				byKind[G_CONDUCT].push_back({cc, rr, d, 1.0f});
 				byKind[G_JUGGLE].push_back({cc, rr, d, 1.0f});
 				byKind[G_SELFIE].push_back({cc, rr, d, 1.0f});
-				if (w.floor(cc + 2, rr)) byKind[G_MOONWALK].push_back({cc, rr, d, 1.0f});   // three cells to glide over
+				if (w.floor(cc + 2, rr) && !w.takenBy(cc + 2, cc + 2, rr)) byKind[G_MOONWALK].push_back({cc, rr, d, 1.0f});   // three cells to glide over
 				// Air drums next to a drum module, or on top of one
 				const int beside[4] = {w.moduleAt(cc - 1, rr), w.moduleAt(cc + 2, rr), w.moduleAt(cc, rr + 1), w.moduleAt(cc + 1, rr + 1)};
 				for (int m : beside) if (w.kindOf(m) == World::DRUM) { byKind[G_AIRDRUM].push_back({cc, rr, d, 1.0f}); break; }
