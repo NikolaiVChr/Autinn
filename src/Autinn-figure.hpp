@@ -1889,14 +1889,16 @@ struct World {
 	}
 	int c0 = 0, c1 = 0, r0 = 0, r1 = 0;   // grid bounds (inclusive), a margin around the modules
 	std::vector<int> owner;         // per cell: index of the module in it, or -1
-	// Per cell: how far (HP, up to OPEN_MAX) to the nearest module beside it or under it (rows r and r + 1). Out in
-	// the open he goes less often (Figure::nearModules); further out than OPEN_FAR is a trip. Not the row over him:
-	// a module there is 335 px over his head, and counting it had him drop to the rail under an island and stay.
+	// Per cell: how far (HP, up to OPEN_DIST_MOST) to the nearest module beside it or under it (rows r and r + 1).
+	// Out in the open he goes less often (Figure::nearModules); further out than OPEN_DIST_FAR is a trip. Not the row
+	// over him: a module there is 335 px over his head, and counting it had him drop to the rail under an island and
+	// stay.
 	std::vector<uint8_t> openDist;
-	static const int OPEN_MAX = 40, OPEN_FAR = 8;
+	// Not OPEN_MAX: macOS defines that (sys/syslimits.h, open files per process)
+	static const int OPEN_DIST_MOST = 40, OPEN_DIST_FAR = 8;
 
 	void build() {
-		if (modules.empty()) { c0 = c1 = r0 = r1 = 0; owner.assign(1, -1); openDist.assign(1, OPEN_MAX); return; }
+		if (modules.empty()) { c0 = c1 = r0 = r1 = 0; owner.assign(1, -1); openDist.assign(1, OPEN_DIST_MOST); return; }
 		float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
 		for (const Rect& m : modules) { x0 = std::min(x0, m.x); y0 = std::min(y0, m.y); x1 = std::max(x1, m.x + m.w); y1 = std::max(y1, m.y + m.h); }
 		c0 = (int) std::floor(x0 / HP) - 3; c1 = (int) std::ceil(x1 / HP) + 2;
@@ -1909,7 +1911,7 @@ struct World {
 			for (int r = ra; r <= rb; r++) for (int c = ca; c <= cb; c++) if (inside(c, r)) owner[index(c, r)] = (int) i;
 		}
 		// Built every frame: a sweep each way along each row
-		const int most = OPEN_MAX;   // a copy: std::min takes a reference, and the member has no definition
+		const int most = OPEN_DIST_MOST;   // a copy: std::min takes a reference, and the member has no definition
 		openDist.assign(owner.size(), (uint8_t) most);
 		std::vector<char> near((size_t) (c1 - c0 + 1));
 		for (int r = r0; r <= r1; r++) {
@@ -1920,7 +1922,7 @@ struct World {
 			for (int c = c1; c >= c0; c--) { d = near[(size_t) (c - c0)] ? 0 : std::min(most, d + 1); openDist[index(c, r)] = (uint8_t) std::min((int) openDist[index(c, r)], d); }
 		}
 	}
-	bool farOut(size_t i) const { return openDist[i] > OPEN_FAR; }
+	bool farOut(size_t i) const { return openDist[i] > OPEN_DIST_FAR; }
 	bool inside(int c, int r) const { return c >= c0 && c <= c1 && r >= r0 && r <= r1; }
 	size_t index(int c, int r) const { return (size_t) ((r - r0) * (c1 - c0 + 1) + (c - c0)); }
 	int moduleAt(int c, int r) const { return inside(c, r) ? owner[index(c, r)] : -1; }
@@ -1969,7 +1971,7 @@ static const int ROOMY = 12;              // cells: where he pops up, room enoug
 
 // Trips to another island. Out in the open, where there is no module side to climb: hanging from the rail and
 // dropping to the one below, or a ladder up to the one above. Along the same rows: setting off further than
-// World::OPEN_FAR from any module. As with walking behind modules, each adds TRAVEL_STEP to a path's cost (less than
+// World::OPEN_DIST_FAR from any module. As with walking behind modules, each adds TRAVEL_STEP to a path's cost (less than
 // BEHIND_STEP, more than any walk and climb: 3300 HP of walking), and a place it takes is picked TRAVEL_CHANCE as
 // often, so he goes over now and then, not back and forth.
 static const float TRAVEL_STEP = 50000.0f;
@@ -3231,8 +3233,8 @@ struct Figure {
 		bool cutOff = true;
 		for (size_t i = 0; i < pm.dist.size() && cutOff; i++) if (pm.dist[i] < 1e29f && parts.part[i] == parts.biggest) cutOff = false;
 		const int mine = w.floor(c, r) ? parts.part[w.index(c, r)] : -1;
-		const bool small = parts.sizeAt(w, c, r) < ROOMY, pocket = mine >= 0 && parts.closedIn[(size_t) mine];
-		if (cutOff && (small || pocket) && rnd.uniform() < (small ? 0.3f : 0.1f)) { hide(); leaveFar = true; return; }
+		const bool cramped = parts.sizeAt(w, c, r) < ROOMY, pocket = mine >= 0 && parts.closedIn[(size_t) mine];
+		if (cutOff && (cramped || pocket) && rnd.uniform() < (cramped ? 0.3f : 0.1f)) { hide(); leaveFar = true; return; }
 		// With a beat he mostly dances; without one, now and then a floaty dance to nothing.
 		// When the whole rack has been quiet a while he mostly falls asleep.
 		// Air drums only where there are drum modules (no candidates otherwise).
@@ -3570,7 +3572,7 @@ struct Figure {
 		const float rail = (r + 1) * ROW, top = l.toY, cx = World::feet(c, r).x;
 		if (stage == 0) { if (walkTo(cx, dt)) { stage = 1; legProgress = 0.0f; } return; }
 		const float lx = ladderX(cx), over = 8.0f;   // its top stands this far over the rail above
-		const float small = 14.0f;                   // px: folded up, as pulled out and put away
+		const float folded = 14.0f;                   // px: folded up, as pulled out and put away
 		pose.ladder = false;
 		if (stage == 1) {   // pull it out, it shoots up
 			legProgress += dt;
@@ -3581,7 +3583,7 @@ struct Figure {
 			const float hands = std::max(solve(pose, V2(0.0f, 0.0f)).hand[0].y, solve(pose, V2(0.0f, 0.0f)).hand[1].y);
 			if (t > 0.3f) {
 				const float foot = rail + hands * (1.0f - clip::smooth01((t - 0.55f) / 0.15f));
-				const float h = small + (rail - top + over - small) * clip::smooth01((t - 0.7f) / 0.7f);
+				const float h = folded + (rail - top + over - folded) * clip::smooth01((t - 0.7f) / 0.7f);
 				pose.ladder = true; pose.ladderFoot = V2(lx, foot); pose.ladderTop = V2(lx, foot - h);
 			}
 			if (t >= LADDER_OUT) { stage = 2; legProgress = 0.0f; }
@@ -3606,9 +3608,9 @@ struct Figure {
 		root = V2(cx, top);
 		// Its top comes to his hands, then it is pulled up and folds to them
 		const float hands = top + std::max(solve(hold, V2(0.0f, 0.0f)).hand[0].y, solve(hold, V2(0.0f, 0.0f)).hand[1].y);
-		const float tipY = (top - over) + (hands - small - (top - over)) * clip::smooth01((t - 0.15f) / 0.3f);
+		const float tipY = (top - over) + (hands - folded - (top - over)) * clip::smooth01((t - 0.15f) / 0.3f);
 		const float foot = (top + ROW) + (hands - (top + ROW)) * clip::smooth01((t - 0.3f) / 0.55f);
-		if (t < 1.05f) { pose.ladder = true; pose.ladderFoot = V2(lx, std::max(foot, tipY + small)); pose.ladderTop = V2(lx, tipY); }
+		if (t < 1.05f) { pose.ladder = true; pose.ladderFoot = V2(lx, std::max(foot, tipY + folded)); pose.ladderTop = V2(lx, tipY); }
 		if (t >= LADDER_IN) nextLeg();
 	}
 
