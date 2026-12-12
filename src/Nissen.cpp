@@ -24,6 +24,7 @@
 #ifndef METAMODULE
 
 #include "Autinn-figure.hpp"
+#include <tag.hpp>   // tag::findId, for drum modules (rack.hpp leaves it out)
 #include <map>
 #include <set>
 #include <atomic>
@@ -235,9 +236,16 @@ struct NissenOverlay : widget::Widget {
 		Widget::step();
 		if (!module || !APP->scene || !APP->scene->rack) return;
 		world.modules.clear();
+		world.kinds.clear();
 		mods.clear();
+		// Drum modules by Rack's own "Drum" tag, any brand; a Rad by its model
+		static const int drumTag = tag::findId("Drum");
 		for (ModuleWidget* mw : APP->scene->rack->getModules()) {
 			world.modules.push_back(fig::Rect(mw->box.pos.x, mw->box.pos.y, mw->box.size.x, mw->box.size.y));
+			uint8_t kind = fig::World::PLAIN;
+			if (mw->model == modelGeiger) kind = fig::World::RAD;
+			else if (drumTag >= 0 && mw->model) for (int t : mw->model->tagIds) if (t == drumTag) kind = fig::World::DRUM;
+			world.kinds.push_back(kind);
 			mods.push_back(mw->module);
 		}
 		world.build();
@@ -253,6 +261,8 @@ struct NissenOverlay : widget::Widget {
 		float dt = (float) APP->window->getLastFrameDuration();
 		if (!std::isfinite(dt) || dt < 0.0f) dt = 0.0f;
 		hear(dt);
+		figure.mouse = fig::V2(APP->scene->rack->getMousePos().x, APP->scene->rack->getMousePos().y);
+		figure.mouseValid = true;
 		figure.update(world, dt, [this](int i) { return activity(i); }, beat(dt), quietFor, [this](int i) { return loudness(i); });
 		// Meet the others: greet when close, now and then walk over or join a dance. Each pair is tried from both
 		// sides; the first try that starts something blocks the second.
