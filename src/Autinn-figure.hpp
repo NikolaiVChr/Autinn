@@ -238,8 +238,10 @@ struct StickMan : Character {
 		const float s = r.scale;
 		const V2 ear = r.headCentre + V2(0.0f, r.headR * 0.4f);
 		const V2 chest = r.neck + V2(0.0f, 3.0f * s);
-		pen.strokeColor(0.15f, 0.15f, 0.15f, 1.0f); pen.strokeWidth(0.9f * s);
-		pen.beginPath(); pen.moveTo(ear); pen.quadTo(chest, r.hand[0]); pen.stroke();
+		// Light tube with a dark outline, like every other line: a dark tube vanished on the dark rack
+		pen.beginPath(); pen.moveTo(ear); pen.quadTo(chest, r.hand[0]);
+		pen.strokeColor(0.05f, 0.05f, 0.05f, 0.9f); pen.strokeWidth(1.8f * s); pen.stroke();
+		pen.strokeColor(0.72f, 0.72f, 0.76f, 1.0f); pen.strokeWidth(0.8f * s); pen.stroke();
 		pen.beginPath(); pen.circle(r.hand[0], 1.5f * s); pen.fillColor(0.75f, 0.75f, 0.78f, 1.0f); pen.fill();
 		pen.strokeColor(0.15f, 0.15f, 0.15f, 1.0f); pen.strokeWidth(0.6f * s); pen.stroke();
 	}
@@ -248,12 +250,12 @@ struct StickMan : Character {
 /// The dancer's look. At namespace scope, where const has internal linkage: as static constexpr class members, C++11
 /// needs a definition outside the class for each one passed by reference or used in ?: (a link error at -O0).
 namespace dancer_look {
-struct Colour { float r, g, b; };
-const Colour INK = {0.05f, 0.05f, 0.05f};
-const Colour SKIN = {0.92f, 0.92f, 0.92f};   // the stick man's white
-const Colour FAR = {0.62f, 0.62f, 0.62f};    // far limbs, from the side
-const Colour DRESS = {0.80f, 0.16f, 0.20f};
-const Colour HAIR = {0.82f, 0.45f, 0.18f};   // copper
+struct Colour { float r, g, b, a; };
+const Colour INK = {0.05f, 0.05f, 0.05f, 0.9f};   // as the stick man's outlines
+const Colour SKIN = {0.92f, 0.92f, 0.92f, 1.0f};  // the stick man's white
+const Colour FAR = {0.62f, 0.62f, 0.62f, 1.0f};   // far limbs, from the side
+const Colour DRESS = {0.80f, 0.16f, 0.20f, 1.0f};
+const Colour HAIR = {0.82f, 0.45f, 0.18f, 1.0f};  // copper
 // Dress, half widths in px at scale 1, front / side
 const float TOP_F = 3.4f, TOP_S = 2.0f;      // under the shoulders
 const float WAIST_F = 2.7f, WAIST_S = 1.9f;
@@ -271,8 +273,8 @@ struct Dancer : StickMan {
 	float margin() const override { return 6.0f; }
 	typedef dancer_look::Colour Colour;
 
-	static void fillWith(Pen& pen, Colour c) { pen.fillColor(c.r, c.g, c.b, 1.0f); pen.fill(); }
-	static void strokeWith(Pen& pen, Colour c, float w) { pen.strokeColor(c.r, c.g, c.b, 1.0f); pen.strokeWidth(w); pen.stroke(); }
+	static void fillWith(Pen& pen, Colour c) { pen.fillColor(c.r, c.g, c.b, c.a); pen.fill(); }
+	static void strokeWith(Pen& pen, Colour c, float w) { pen.strokeColor(c.r, c.g, c.b, c.a); pen.strokeWidth(w); pen.stroke(); }
 	/// Limbs in two passes, all outlines then all lines, so they join without seams (as the stick man draws).
 	static void limbs(Pen& pen, const Rig& r, const V2* const* chains, int n, Colour c) {
 		for (int pass = 0; pass < 2; pass++) for (int i = 0; i < n; i++) {
@@ -293,7 +295,8 @@ struct Dancer : StickMan {
 		dress(pen, r);
 		{ const V2* arms[2] = {armN, armF}; limbs(pen, r, arms, side ? 1 : 2, dancer_look::SKIN); }
 		if (side) ponytail(pen, r);   // before the head, so it starts behind it
-		pen.beginPath(); pen.circle(r.headCentre, r.headR); strokeWith(pen, dancer_look::INK, 2.6f * s);
+		// Head ring as the stick man draws it, dark then white on top: a 0.6 px dark edge (the dark pass alone left 1.9 px)
+		pen.beginPath(); pen.circle(r.headCentre, r.headR); strokeWith(pen, dancer_look::INK, 2.6f * s); strokeWith(pen, dancer_look::SKIN, 1.4f * s);
 		if (r.stethoscope) drawStethoscope(pen, r);
 		pen.beginPath(); pen.circle(r.headCentre, r.headR - 0.6f * s); fillWith(pen, dancer_look::SKIN);
 		if (!side) flick(pen, r);
@@ -372,7 +375,8 @@ struct Dancer : StickMan {
 
 	/// Hair on the head: over the top with a fringe from the front; over the top and down the back from the side.
 	static void hairCap(Pen& pen, const Rig& r) {
-		const float s = r.scale, R = r.headR + 0.3f * s;
+		// Out to the edge of the head ring's white, so no white shows between hair and outline
+		const float s = r.scale, R = r.headR + 0.7f * s;
 		const V2 c = r.headCentre;
 		const float f = (r.view == VIEW_SIDE) ? r.facing : 1.0f;
 		// A point on the rim, at deg degrees counter-clockwise from the way she faces
@@ -510,6 +514,25 @@ static inline Pose tap(float beat) {
 /// A sharp pulse on the beat that fades over it: 1 at beat 0, about 0.05 at the end.
 static inline float onBeat(float beat) { return std::exp(-3.0f * beat); }
 
+/// For an arm moving from (ua, ea) to (ub, eb), front view: eb, or eb plus or minus a full turn, whichever keeps the
+/// hand nearest the body on the way. The three look the same at the end, but the forearm turns a different way
+/// round to get there: round the outside a stretched arm reaches 17 px out (34 px for both, more than 2 HP); round
+/// the inside a rising hand comes up in front of the chest and a falling one down in front of the face.
+static inline float inwardElbow(float ua, float ea, float ub, float eb) {
+	const Dims d;
+	float best = eb, bestReach = 1e9f;
+	for (int k = -1; k <= 1; k++) {
+		const float e = eb + 2.0f * PI_F * k;
+		float reach = -1e9f;
+		for (int i = 0; i <= 16; i++) {
+			const float t = i / 16.0f, u = ua + (ub - ua) * t, f = u + ea + (e - ea) * t;
+			reach = std::max(reach, d.upperArm * std::sin(u) + d.foreArm * std::sin(f));   // hand, outwards
+		}
+		if (reach < bestReach) { bestReach = reach; best = e; }
+	}
+	return best;
+}
+
 /// Rhythmic dance, front view: knees bounce on every beat, a four-move arm pattern (one move per beat), hips sway.
 /// beat 0..1 within the beat, count = which beat.
 static inline Pose danceRhythmic(float beat, uint32_t count) {
@@ -519,38 +542,46 @@ static inline Pose danceRhythmic(float beat, uint32_t count) {
 	p.knee[0] = p.knee[1] = 0.45f * k;       // knees give on the beat
 	const float side = (count % 2 == 0) ? 1.0f : -1.0f;
 	p.lean = 0.08f * side * (1.0f - beat * 0.5f);
-	// Arm moves: right punch up, left punch up, elbows in, both up. Eased in over the first third of the beat.
+	// Arm moves: right punch up, left punch up, elbows in, both up. Each is hit on its beat and held a moment, then
+	// the arms move all through the rest of the beat into the next one. Moving in the first third and then holding
+	// looked like a jump between poses.
 	struct Arms { float u0, e0, u1, e1; };
 	static const Arms moves[4] = {{0.5f, -1.5f, 2.75f, 0.1f}, {2.75f, 0.1f, 0.5f, -1.5f}, {0.8f, -2.0f, 0.8f, -2.0f}, {2.45f, 0.25f, 2.45f, 0.25f}};
 	const Arms& a = moves[count % 4];
-	const Arms& b = moves[(count + 3) % 4];   // the move before
-	const float e = std::min(1.0f, beat / 0.33f);
+	const Arms& b = moves[(count + 1) % 4];   // the move on the next beat
+	const float HOLD = 0.2f;
+	const float e = std::max(0.0f, (beat - HOLD) / (1.0f - HOLD));
 	const float t = e * e * (3.0f - 2.0f * e);
-	p.upperArm[0] = b.u0 + (a.u0 - b.u0) * t; p.elbow[0] = b.e0 + (a.e0 - b.e0) * t;
-	p.upperArm[1] = b.u1 + (a.u1 - b.u1) * t; p.elbow[1] = b.e1 + (a.e1 - b.e1) * t;
-	// Going straight from one move to the next swings the arms out: 35.6 px wide, more than 2 HP. While an arm
-	// passes, its forearm folds towards the body (up and in when the arm is raised, down and in when it is low).
-	const float fold = std::sin(PI_F * t);
-	for (int i = 0; i < 2; i++) {
-		const float f = p.upperArm[i] + p.elbow[i];   // forearm angle, 0 = down, PI = up
-		const float in = (p.upperArm[i] > 0.5f * PI_F) ? std::max(f, PI_F + 0.2f) : std::min(f, -0.2f);
-		p.elbow[i] += (in - f) * fold;
-	}
+	// The forearms turn round the inside (see inwardElbow). Folding them in by whether the arm was above or below
+	// the shoulder flipped a forearm as its arm passed the shoulder, a jerk in the middle of the move.
+	const float e0 = inwardElbow(a.u0, a.e0, b.u0, b.e0), e1 = inwardElbow(a.u1, a.e1, b.u1, b.e1);
+	p.upperArm[0] = a.u0 + (b.u0 - a.u0) * t; p.elbow[0] = a.e0 + (e0 - a.e0) * t;
+	p.upperArm[1] = a.u1 + (b.u1 - a.u1) * t; p.elbow[1] = a.e1 + (e1 - a.e1) * t;
 	return p;
 }
 
-/// Floaty dance, front view: slow sway, arms flowing like seaweed (the forearm lags the upper arm). phase 0..1 is one
-/// full sway (left and back).
+static const float FLOAT_REACH = 0.85f, FLOAT_LAG = 0.5f;
+/// Floaty dance, front view: slow sway; one arm above the shoulder and one below, slowly swapping (both above
+/// looked like waving at you). The forearm angle swings between low and high round the inside, as inwardElbow
+/// does: a rising hand comes up in front of the chest, a falling one down in front of the face (trailing forearms
+/// swung the hands out to 34 px). phase 0..1 is one full sway (left and back).
 static inline Pose danceFloaty(float phase) {
 	Pose p; p.view = VIEW_FRONT;
 	const float w = 2.0f * PI_F * phase;
 	const float s = std::sin(w);
 	p.lean = 0.12f * s;
 	p.head = -0.08f * s;
-	p.upperArm[0] = 2.05f + 0.5f * std::sin(w);
-	p.elbow[0] = 0.5f + 0.4f * std::sin(w - 1.2f);   // a gentle curl; more folds the hand back onto the head
-	p.upperArm[1] = 2.05f + 0.5f * std::sin(w + PI_F);
-	p.elbow[1] = 0.5f + 0.4f * std::sin(w + PI_F - 1.2f);
+	// Forearm angle (0 down, PI up): LOW hanging a little in at the bottom, HIGH just past straight up at the top,
+	// written a turn lower so that going between them passes the inside (-PI/2, pointing in), not the outside.
+	const float LOW = 0.42f, HIGH = 2.85f - 2.0f * PI_F;
+	const float mid = 0.5f * (LOW + HIGH), amp = 0.5f * (LOW - HIGH);
+	p.upperArm[0] = 0.5f * PI_F + FLOAT_REACH * s;
+	p.upperArm[1] = 0.5f * PI_F - FLOAT_REACH * s;
+	// The forearm trails its upper arm a little: in step, it lay folded back along the upper arm as they passed,
+	// two stubby arms for a moment.
+	const float sl = std::sin(w - FLOAT_LAG);
+	p.elbow[0] = (mid - amp * sl) - p.upperArm[0];
+	p.elbow[1] = (mid + amp * sl) - p.upperArm[1];
 	p.thigh[0] = 0.06f + 0.1f * std::max(0.0f, s);
 	p.thigh[1] = 0.06f + 0.1f * std::max(0.0f, -s);
 	p.knee[0] = 0.25f * std::max(0.0f, s);
@@ -558,17 +589,17 @@ static inline Pose danceFloaty(float phase) {
 	return p;
 }
 
-/// Headbanging, side view. bend 0..1: bending forward at the start (and back up at the end), knees a little bent.
-/// nod 0..1: then only the head moves, down on the beat and up between. Arms hang loose: a fist up by the face looked
-/// like a hand slapped to the forehead.
+/// Headbanging, side view. bend 0..1: leaning a little forward at the start (and back up at the end), knees a little
+/// bent. nod 0..1: then only the head moves, down on the beat and up between. Arms hang loose: a fist up by the face
+/// looked like a hand slapped to the forehead. Leaning 0.42 rad looked like being sick.
 static inline Pose headbang(float beat, float facing, float bend, float nod) {
 	Pose p; p.view = VIEW_SIDE; p.facing = facing;
 	const float c = 0.5f + 0.5f * std::cos(2.0f * PI_F * beat);
 	const float k = c * c;   // a short dip on the beat, up most of the time
-	p.lean = 0.42f * bend;
+	p.lean = 0.15f * bend;
 	p.head = nod * (-0.25f + 0.85f * k);
-	p.thigh[0] = 0.12f * bend; p.knee[0] = 0.25f * bend;
-	p.thigh[1] = -0.06f * bend; p.knee[1] = 0.2f * bend;
+	p.thigh[0] = 0.06f * bend; p.knee[0] = 0.15f * bend;
+	p.thigh[1] = -0.04f * bend; p.knee[1] = 0.12f * bend;
 	p.upperArm[0] = 0.12f + 0.06f * nod * k; p.elbow[0] = 0.2f;   // hanging, swaying a little with the head
 	p.upperArm[1] = 0.04f; p.elbow[1] = 0.25f;
 	return p;
@@ -598,15 +629,15 @@ static inline Pose greet(float t, float facing) {
 }
 
 /// Standing under a module, waving up at it. Front view.
-static inline Pose wave(float t) {
+static inline Pose wave(float t, int arm) {
 	Pose p; p.view = VIEW_FRONT;
 	const float w = std::sin(2.0f * PI_F * 1.6f * t);
-	p.upperArm[0] = 2.55f + 0.25f * w;
-	p.upperArm[1] = 2.55f - 0.25f * w;
-	p.elbow[0] = 0.25f * w;
-	p.elbow[1] = -0.25f * w;
+	const int other = 1 - arm;
+	p.upperArm[arm] = 2.55f + 0.25f * w;   // one hand waves; two looked like cheering
+	p.elbow[arm] = 0.25f * w;
+	p.upperArm[other] = 0.15f; p.elbow[other] = 0.15f;
 	p.thigh[0] = p.thigh[1] = 0.09f;
-	p.shrug = 0.8f;
+	p.shrug = 0.4f;
 	return p;
 }
 
@@ -794,6 +825,7 @@ struct Figure {
 	float beatPhase = 0.0f, beatPeriod = 0.5f;
 	uint32_t beatCount = 0;
 	float floatPhase = 0.0f;     // the floaty dance's sway
+	int waveArm = 0;             // which hand waves
 	float greetCooldown = 30.0f; // seconds since he last greeted someone
 	float sinceWalkOver = 60.0f; // seconds since he last walked over to meet someone
 	float meetTimer = 0.0f;      // seconds since he last thought about walking over
@@ -872,7 +904,7 @@ struct Figure {
 				if (stateTime >= stateLength) chooseGoal(w);
 				break;
 			case HEADBANG: {
-				// Bend forward over 0.6 s, then nod; stop nodding and straighten up over the last 0.4 s
+				// Lean in over 0.6 s, then nod; stop nodding and straighten up over the last 0.4 s
 				const float left = stateLength - stateTime;
 				const float bend = std::max(0.0f, std::min(1.0f, std::min(stateTime / 0.6f, left / 0.4f)));
 				const float nod = std::max(0.0f, std::min(1.0f, std::min((stateTime - 0.6f) / 0.3f, (left - 0.4f) / 0.3f)));
@@ -886,7 +918,7 @@ struct Figure {
 				if (stateTime >= stateLength) chooseGoal(w);
 				break;
 			case WAVE:
-				pose = clip::wave(stateTime);
+				pose = clip::wave(stateTime, waveArm);
 				if (!standingValid(w, true)) { hide(); break; }
 				if (stateTime >= stateLength) chooseGoal(w);
 				break;
@@ -1084,7 +1116,7 @@ struct Figure {
 				setState(LISTEN, 3.0f + 3.0f * rnd.uniform());
 				break;
 			case G_TAP: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); setState(TAP, 2.0f + 2.0f * rnd.uniform()); break;
-			case G_WAVE: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); setState(WAVE, 2.0f + 1.5f * rnd.uniform()); break;
+			case G_WAVE: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); waveArm = (rnd.uniform() < 0.5f) ? 0 : 1; setState(WAVE, 2.0f + 1.5f * rnd.uniform()); break;
 			case G_DANCE: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); setState(DANCE, beatPeriod * (12.0f + 8.0f * rnd.uniform())); break;
 			case G_FLOAT: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); floatPhase = 0.0f; setState(FLOAT, 8.0f + 6.0f * rnd.uniform()); break;
 			case G_HEADBANG:
