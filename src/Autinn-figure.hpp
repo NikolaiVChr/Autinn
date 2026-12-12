@@ -241,6 +241,8 @@ namespace keys {
 static const char* const STICKMAN = "stickman";
 static const char* const DANCER = "dancer";
 static const char* const DISCO = "disco";
+static const char* const LABCOAT = "labcoat";
+static const char* const NISSE = "nisse";
 }
 
 /// Skin colours, chosen per module in the menu. The first, chalk white, is how the stick man was drawn from the start.
@@ -275,12 +277,15 @@ struct Character {
 	virtual float margin() const { return 0.0f; }
 };
 
-/// A conductor's baton in his right hand (arm 0): light with a dark outline, like the other lines.
+/// A conductor's baton in his right hand (arm 0): gold with a dark outline and a white tip. Cream and thin (0.7 px),
+/// it was hard to see on a dark rack, and vanished where it crossed his white head.
 static inline void drawBaton(Pen& pen, const Rig& r) {
 	const float s = r.scale;
-	pen.beginPath(); pen.moveTo(r.hand[0]); pen.lineTo(batonTip(r));
-	pen.strokeColor(0.05f, 0.05f, 0.05f, 0.9f); pen.strokeWidth(1.7f * s); pen.stroke();
-	pen.strokeColor(0.97f, 0.95f, 0.88f, 1.0f); pen.strokeWidth(0.7f * s); pen.stroke();
+	const V2 tip = batonTip(r);
+	pen.beginPath(); pen.moveTo(r.hand[0]); pen.lineTo(tip);
+	pen.strokeColor(0.05f, 0.05f, 0.05f, 0.9f); pen.strokeWidth(2.2f * s); pen.stroke();
+	pen.strokeColor(1.0f, 0.85f, 0.25f, 1.0f); pen.strokeWidth(1.2f * s); pen.stroke();
+	pen.beginPath(); pen.circle(tip, 0.8f * s); pen.fillColor(1.0f, 1.0f, 1.0f, 1.0f); pen.fill();
 }
 
 /// Drumsticks in both hands: wood coloured with a dark outline.
@@ -596,7 +601,10 @@ struct Dancer : StickMan {
 		const float topH = (side ? dancer_look::TOP_S : dancer_look::TOP_F) * s, waistH = (side ? dancer_look::WAIST_S : dancer_look::WAIST_F) * s, hipH = (side ? dancer_look::HIP_S : dancer_look::HIP_F) * s;
 		const float hemH = (side ? dancer_look::HEM_S + dancer_look::FLARE_S * r.skirtFlare : dancer_look::HEM_F + dancer_look::FLARE_F * r.skirtFlare) * s;
 		const V2 top = r.neck + down * (1.6f * s), waist = r.pelvis - down * (4.0f * s);
-		const V2 hips = r.pelvis + V2(0.4f * trail, 0.0f), hem = r.pelvis + thighs * (dancer_look::HEM_DOWN * s) + V2(trail, 0.0f);
+		const V2 hips = r.pelvis + V2(0.4f * trail, 0.0f);
+		V2 hem = r.pelvis + thighs * (dancer_look::HEM_DOWN * s) + V2(trail, 0.0f);
+		// Never below her feet: sitting cross-legged on a module it went 3.5 px into it
+		hem.y = std::min(hem.y, std::max(r.foot[0].y, r.foot[1].y) - 0.5f * s);
 		pen.beginPath();
 		pen.moveTo(top - across * topH);
 		pen.lineTo(waist - across * waistH);
@@ -845,12 +853,315 @@ struct Disco : StickMan {
 	}
 };
 
+/// Drawing helpers for the dressed characters below: a limb in its own colour over a dark outline, a hand in skin.
+namespace dressed {
+typedef dancer_look::Colour Colour;
+const Colour INK = dancer_look::INK;
+static inline void fillWith(Pen& pen, Colour c) { pen.fillColor(c.r, c.g, c.b, c.a); pen.fill(); }
+static inline void strokeWith(Pen& pen, Colour c, float w) { pen.strokeColor(c.r, c.g, c.b, c.a); pen.strokeWidth(w); pen.stroke(); }
+static inline Colour shade(Colour c, float k) { return {c.r * k, c.g * k, c.b * k, c.a}; }
+static inline void limb(Pen& pen, V2 a, V2 b, V2 c, Colour col, float w, float s) {
+	for (int pass = 0; pass < 2; pass++) {
+		pen.beginPath(); pen.moveTo(a); pen.lineTo(b); pen.lineTo(c);
+		strokeWith(pen, pass ? col : INK, (pass ? w : w + 1.2f) * s);
+	}
+}
+static inline void hand(Pen& pen, V2 h, Colour skin, float s) {
+	pen.beginPath(); pen.circle(h, 0.9f * s); fillWith(pen, skin); strokeWith(pen, INK, 0.5f * s);
+}
+/// The head as the others draw it: dark ring, skin ring on top, filled with skin.
+static inline void head(Pen& pen, const Rig& r, Colour skin) {
+	const float s = r.scale;
+	pen.beginPath(); pen.circle(r.headCentre, r.headR); strokeWith(pen, INK, 2.6f * s); strokeWith(pen, skin, 1.4f * s);
+	pen.beginPath(); pen.circle(r.headCentre, r.headR - 0.6f * s); fillWith(pen, skin);
+}
+/// A small shoe or boot along the rail at the foot: halfLength each way, up high, from the side forward by toe.
+static inline void shoe(Pen& pen, const Rig& r, int i, Colour col, float up, float halfLength, float toeForward) {
+	const float s = r.scale, toe = (r.view == VIEW_SIDE) ? r.facing * toeForward * s : 0.0f;
+	const V2 a = r.foot[i] + V2(-halfLength * s + toe, -up * s), b = r.foot[i] + V2(halfLength * s + toe, -up * s);
+	pen.beginPath(); pen.moveTo(a); pen.lineTo(b); strokeWith(pen, INK, (2.0f * up + 0.9f) * s);
+	pen.beginPath(); pen.moveTo(a); pen.lineTo(b); strokeWith(pen, col, (2.0f * up - 0.1f) * s);
+}
+/// The torso's frame: unit down (neck to pelvis), across (to screen right when upright), the thighs' mean direction
+/// and across them (as the dancer's dress hem). ok false when degenerate.
+struct Frame {
+	V2 down, across, thighs, hemAcross; float len = 0.0f; bool ok = false;
+	explicit Frame(const Rig& r) {
+		V2 d = r.pelvis - r.neck; len = std::sqrt(d.x * d.x + d.y * d.y);
+		V2 t = (r.knee[0] - r.hip[0]) + (r.knee[1] - r.hip[1]); const float tl = std::sqrt(t.x * t.x + t.y * t.y);
+		ok = len > 1e-3f && tl > 1e-3f;
+		if (!ok) return;
+		down = d * (1.0f / len); across = V2(down.y, -down.x); thighs = t * (1.0f / tl); hemAcross = V2(thighs.y, -thighs.x);
+	}
+};
+}
+
+/// The lab coat's look (mock-up A): a white coat to just above the knees, open over a teal top, a pen in the breast
+/// pocket and a name badge; navy trousers; dark hair in a bun; round glasses.
+namespace lab_look {
+typedef dancer_look::Colour Colour;
+const Colour COAT = {0.96f, 0.97f, 0.98f, 1.0f};
+const Colour TOP = {0.10f, 0.60f, 0.60f, 1.0f};
+const Colour TROUSERS = {0.15f, 0.20f, 0.35f, 1.0f};
+const Colour SHOES = {0.15f, 0.15f, 0.15f, 1.0f};
+const Colour HAIR = {0.12f, 0.10f, 0.10f, 1.0f};
+const Colour GLASSES = {0.10f, 0.10f, 0.12f, 1.0f};
+const Colour PEN = {0.20f, 0.35f, 0.90f, 1.0f};
+const Colour BADGE = {0.20f, 0.50f, 0.85f, 1.0f};
+const float FAR = 0.75f;          // far sleeve and trouser leg, from the side
+const float HEM_DOWN = 11.0f;     // hem below the hips, along the thighs: just above the knees
+// Coat half widths, front / side
+// (From the side 1.9 and 2.2 at the waist and hips stuck out behind her squatting, getting up: 15.5 px.)
+const float TOP_F = 3.4f, TOP_S = 2.0f, WAIST_F = 3.0f, WAIST_S = 1.7f, HIP_F = 3.5f, HIP_S = 1.9f, HEM_F = 5.0f, HEM_S = 2.4f, FLARE_F = 1.0f;
+const float BUN = 1.6f;           // bun radius: 1.8 made her 15.3 px wide startled, from the side
+}
+
+struct LabCoat : StickMan {
+	const char* key() const override { return keys::LABCOAT; }
+	const char* label() const override { return "Lab coat"; }
+	float margin() const override { return 6.5f; }   // measured: the baton 4.4 px to the side, the coat 6.4 down
+	typedef dancer_look::Colour Colour;
+
+	static void leg(Pen& pen, const Rig& r, int i, float k) {
+		dressed::limb(pen, r.hip[i], r.knee[i], r.foot[i], dressed::shade(lab_look::TROUSERS, k), 1.9f, r.scale);
+		dressed::shoe(pen, r, i, dressed::shade(lab_look::SHOES, k), 0.5f, 0.6f, 0.3f);
+	}
+
+	/// The coat, shoulders to just above the knees, the hem across the thighs; from the front open over her top, with
+	/// lapels, pockets, a pen and a badge.
+	static void coat(Pen& pen, const Rig& r) {
+		using namespace dressed;
+		const float s = r.scale;
+		const bool side = r.view == VIEW_SIDE;
+		const Frame f(r);
+		if (!f.ok) return;
+		const float trail = -1.0f * s * std::max(-1.0f, std::min(1.0f, r.hairSwing));
+		const float topH = (side ? lab_look::TOP_S : lab_look::TOP_F) * s, waistH = (side ? lab_look::WAIST_S : lab_look::WAIST_F) * s;
+		const float hipH = (side ? lab_look::HIP_S : lab_look::HIP_F) * s;
+		const float hemH = (side ? lab_look::HEM_S : lab_look::HEM_F + lab_look::FLARE_F * r.skirtFlare) * s;
+		const V2 top = r.neck + f.down * (0.8f * s), waist = r.pelvis - f.down * (4.0f * s);
+		// Down the thighs to just short of the knees, the rest hanging straight down: all along the thighs, squatting
+		// to get up, it stuck out 3.4 px past her knees (15.3 px wide)
+		const V2 thighA = r.knee[0] - r.hip[0], thighB = r.knee[1] - r.hip[1];
+		const float thighLen = 0.5f * (std::sqrt(thighA.x * thighA.x + thighA.y * thighA.y) + std::sqrt(thighB.x * thighB.x + thighB.y * thighB.y));
+		const float along = std::min(lab_look::HEM_DOWN * s, 0.95f * thighLen);
+		V2 hem = r.pelvis + f.thighs * along + V2(trail, lab_look::HEM_DOWN * s - along);
+		// Never below her feet: sitting cross-legged on a module it went 6.5 px into it
+		hem.y = std::min(hem.y, std::max(r.foot[0].y, r.foot[1].y) - 0.5f * s);
+		const V2 hips = r.pelvis + V2(0.4f * trail, 0.0f);
+		if (side) {
+			pen.beginPath();
+			pen.moveTo(top - f.across * topH); pen.lineTo(waist - f.across * waistH); pen.lineTo(hips - f.hemAcross * hipH); pen.lineTo(hem - f.hemAcross * hemH);
+			pen.lineTo(hem + f.hemAcross * hemH); pen.lineTo(hips + f.hemAcross * hipH); pen.lineTo(waist + f.across * waistH); pen.lineTo(top + f.across * topH); pen.lineTo(top - f.across * topH);
+			fillWith(pen, lab_look::COAT); strokeWith(pen, INK, 0.8f * s);
+			return;
+		}
+		// Her top, in the opening
+		pen.beginPath(); pen.moveTo(top - f.across * (1.6f * s)); pen.lineTo(top + f.across * (1.6f * s)); pen.lineTo(waist + f.across * (1.4f * s)); pen.lineTo(waist - f.across * (1.4f * s)); pen.lineTo(top - f.across * (1.6f * s));
+		fillWith(pen, lab_look::TOP);
+		const Colour seam = shade(lab_look::COAT, 0.6f);
+		for (float side2 = -1.0f; side2 <= 1.0f; side2 += 2.0f) {   // two panels, open between them
+			const V2 inTop = top + f.across * (side2 * 0.6f * s), inWaist = waist + f.across * (side2 * 0.5f * s), inHem = hem + f.hemAcross * (side2 * 0.4f * s);
+			pen.beginPath();
+			pen.moveTo(inTop); pen.lineTo(top + f.across * (side2 * topH)); pen.lineTo(waist + f.across * (side2 * waistH)); pen.lineTo(hips + f.hemAcross * (side2 * hipH));
+			pen.lineTo(hem + f.hemAcross * (side2 * hemH)); pen.lineTo(inHem); pen.lineTo(inWaist); pen.lineTo(inTop);
+			fillWith(pen, lab_look::COAT); strokeWith(pen, INK, 0.8f * s);
+			pen.beginPath(); pen.moveTo(top + f.across * (side2 * 0.6f * s)); pen.lineTo(top + f.across * (side2 * 2.4f * s) + f.down * (1.2f * s)); pen.lineTo(top + f.across * (side2 * 1.0f * s) + f.down * (3.6f * s));
+			strokeWith(pen, seam, 0.5f * s);   // lapel
+			pen.beginPath(); pen.moveTo(hips + f.hemAcross * (side2 * 1.4f * s) + f.thighs * (2.5f * s)); pen.lineTo(hips + f.hemAcross * (side2 * 3.2f * s) + f.thighs * (2.5f * s));
+			strokeWith(pen, seam, 0.5f * s);   // pocket
+		}
+		const V2 pocket = top + f.across * (-2.2f * s) + f.down * (2.8f * s);
+		pen.beginPath(); pen.moveTo(pocket); pen.lineTo(pocket - f.down * (1.4f * s)); strokeWith(pen, lab_look::PEN, 0.6f * s);
+		const V2 badge = top + f.across * (2.2f * s) + f.down * (2.6f * s);
+		pen.beginPath(); pen.moveTo(badge - f.across * (0.8f * s)); pen.lineTo(badge + f.across * (0.8f * s)); strokeWith(pen, lab_look::BADGE, 1.0f * s);
+	}
+
+	/// The bun: high on the back of her head from the side, on top from the front.
+	static void bun(Pen& pen, const Rig& r) {
+		const float s = r.scale, R = r.headR;
+		const V2 c = (r.view == VIEW_SIDE) ? r.headCentre + V2(-r.facing * (R - 0.7f * s), -0.75f * R) : r.headCentre + V2(0.0f, -R - 0.8f * s);
+		pen.beginPath(); pen.circle(c, lab_look::BUN * s); dressed::fillWith(pen, lab_look::HAIR); dressed::strokeWith(pen, dressed::INK, 0.7f * s);
+	}
+
+	/// Hair over the top of her head, parted in the middle from the front; round glasses.
+	static void hairAndGlasses(Pen& pen, const Rig& r) {
+		using namespace dressed;
+		const float s = r.scale, R = r.headR + 0.7f * s;   // out to the edge of the head ring
+		const V2 c = r.headCentre;
+		const bool side = r.view == VIEW_SIDE;
+		const float f = side ? r.facing : 1.0f;
+		auto rim = [&](float deg) { const float a = deg * PI_F / 180.0f; return c + V2(f * std::cos(a) * R, -std::sin(a) * R); };
+		pen.beginPath();
+		if (side) {
+			pen.moveTo(rim(45.0f));
+			for (int deg = 60; deg <= 230; deg += 15) pen.lineTo(rim((float) deg));
+			pen.quadTo(c + V2(-f * 0.2f * R, -0.1f * R), c + V2(f * 0.35f * R, -0.45f * R)); pen.lineTo(rim(45.0f));
+		}
+		else {
+			pen.moveTo(rim(185.0f));
+			for (int deg = 180; deg >= 0; deg -= 15) pen.lineTo(rim((float) deg));
+			pen.lineTo(rim(-5.0f));
+			pen.quadTo(c + V2(0.4f * R, -0.3f * R), c + V2(0.05f * R, -0.5f * R)); pen.quadTo(c + V2(-0.4f * R, -0.3f * R), rim(185.0f));
+		}
+		fillWith(pen, lab_look::HAIR); strokeWith(pen, INK, 0.7f * s);
+		const float y = 0.1f * r.headR;
+		if (side) { pen.beginPath(); pen.circle(c + V2(f * 0.62f * r.headR, y), 1.05f * s); strokeWith(pen, lab_look::GLASSES, 0.45f * s); return; }
+		for (float side2 = -1.0f; side2 <= 1.0f; side2 += 2.0f) { pen.beginPath(); pen.circle(c + V2(side2 * 0.38f * r.headR, y), 1.05f * s); strokeWith(pen, lab_look::GLASSES, 0.45f * s); }
+		pen.beginPath(); pen.moveTo(c + V2(-0.1f * r.headR, y)); pen.lineTo(c + V2(0.1f * r.headR, y)); strokeWith(pen, lab_look::GLASSES, 0.4f * s);
+	}
+
+	void draw(Pen& pen, const Rig& r) const override {
+		using namespace dressed;
+		const float s = r.scale;
+		const bool side = r.view == VIEW_SIDE;
+		float skinNear[3], skinFar[3];
+		skinColours(r, skinNear, skinFar);
+		const Colour skin = {skinNear[0], skinNear[1], skinNear[2], 1.0f}, farSkin = {skinFar[0], skinFar[1], skinFar[2], 1.0f};
+		bun(pen, r);
+		if (side) {
+			dressed::limb(pen, r.shoulder[1], r.elbow[1], r.hand[1], shade(lab_look::COAT, lab_look::FAR), 1.6f, s); hand(pen, r.hand[1], farSkin, s);
+			leg(pen, r, 1, lab_look::FAR);
+		}
+		leg(pen, r, 0, 1.0f);
+		if (!side) leg(pen, r, 1, 1.0f);
+		coat(pen, r);
+		dressed::limb(pen, r.shoulder[0], r.elbow[0], r.hand[0], lab_look::COAT, 1.6f, s); hand(pen, r.hand[0], skin, s);
+		if (!side) { dressed::limb(pen, r.shoulder[1], r.elbow[1], r.hand[1], lab_look::COAT, 1.6f, s); hand(pen, r.hand[1], skin, s); }
+		head(pen, r, skin);
+		if (r.stethoscope) drawStethoscope(pen, r);
+		hairAndGlasses(pen, r);
+		drawProps(pen, r);
+	}
+};
+
+/// The nisse's look (mock-up B): a red jacket with a black belt and gold buckle, dark trousers and boots, a long red
+/// hat with a white trim and a pompom on its tip, a white beard and a round nose.
+namespace nisse_look {
+typedef dancer_look::Colour Colour;
+const Colour RED = {0.85f, 0.13f, 0.13f, 1.0f};
+const Colour WHITE = {0.97f, 0.97f, 0.97f, 1.0f};
+const Colour BELT = {0.08f, 0.08f, 0.08f, 1.0f};
+const Colour BUCKLE = {1.00f, 0.80f, 0.20f, 1.0f};
+const Colour TROUSERS = {0.20f, 0.20f, 0.22f, 1.0f};
+const Colour BOOTS = {0.10f, 0.10f, 0.10f, 1.0f};
+const float FAR = 0.72f;
+}
+
+struct Nisse : StickMan {
+	const char* key() const override { return keys::NISSE; }
+	const char* label() const override { return "Nisse"; }
+	float margin() const override { return 9.0f; }   // the hat stands 8.4 px over his head
+	typedef dancer_look::Colour Colour;
+
+	static void leg(Pen& pen, const Rig& r, int i, float k) {
+		dressed::limb(pen, r.hip[i], r.knee[i], r.foot[i], dressed::shade(nisse_look::TROUSERS, k), 1.7f, r.scale);   // 2.0: 15.3 px walking
+		dressed::shoe(pen, r, i, dressed::shade(nisse_look::BOOTS, k), 0.5f, 0.4f, 0.0f);   // longer, higher or toe forward: 15.3 px walking
+	}
+
+	/// The jacket, neck to below the hips, with the belt and (from the front) its buckle.
+	static void jacket(Pen& pen, const Rig& r) {
+		using namespace dressed;
+		const float s = r.scale;
+		const bool side = r.view == VIEW_SIDE;
+		const Frame f(r);
+		if (!f.ok) return;
+		const float topH = (side ? 2.0f : 3.3f) * s, botH = (side ? 2.3f : 3.8f) * s;
+		const V2 top = r.neck + f.down * (0.6f * s), bottom = r.pelvis + f.thighs * (3.0f * s);
+		pen.beginPath();
+		pen.moveTo(top - f.across * topH); pen.lineTo(r.pelvis - f.hemAcross * (0.95f * botH)); pen.lineTo(bottom - f.hemAcross * botH);
+		pen.lineTo(bottom + f.hemAcross * botH); pen.lineTo(r.pelvis + f.hemAcross * (0.95f * botH)); pen.lineTo(top + f.across * topH); pen.lineTo(top - f.across * topH);
+		fillWith(pen, nisse_look::RED); strokeWith(pen, INK, 0.8f * s);
+		const V2 belt = r.pelvis - f.down * (2.0f * s);
+		const float bw = (side ? 2.1f : 3.4f) * s;
+		for (int pass = 0; pass < 2; pass++) {
+			pen.beginPath(); pen.moveTo(belt - f.across * bw); pen.lineTo(belt + f.across * bw);
+			strokeWith(pen, pass ? nisse_look::BELT : INK, (pass ? 1.0f : 1.8f) * s);
+		}
+		if (!side) { pen.beginPath(); pen.circle(belt, 0.8f * s); fillWith(pen, nisse_look::BUCKLE); strokeWith(pen, INK, 0.4f * s); }
+	}
+
+	/// The beard, from his cheeks over the chin to a soft point, and his nose (his skin, redder).
+	static void beard(Pen& pen, const Rig& r, Colour skin) {
+		using namespace dressed;
+		const float s = r.scale, R = r.headR;
+		const V2 c = r.headCentre;
+		const bool side = r.view == VIEW_SIDE;
+		const float f = side ? r.facing : 1.0f;
+		pen.beginPath();
+		if (side) {
+			pen.moveTo(c + V2(-f * 0.2f * R, 0.15f * R));
+			pen.quadTo(c + V2(f * 1.15f * R, 0.0f), c + V2(f * 0.7f * R, R + 2.6f * s));
+			pen.quadTo(c + V2(0.0f, R + 1.0f * s), c + V2(-f * 0.2f * R, 0.15f * R));
+		}
+		else {
+			pen.moveTo(c + V2(-0.95f * R, 0.0f));
+			pen.quadTo(c + V2(-0.95f * R, R + 1.5f * s), c + V2(0.0f, R + 3.2f * s));
+			pen.quadTo(c + V2(0.95f * R, R + 1.5f * s), c + V2(0.95f * R, 0.0f));
+			pen.quadTo(c + V2(0.0f, 0.45f * R), c + V2(-0.95f * R, 0.0f));
+		}
+		fillWith(pen, nisse_look::WHITE); strokeWith(pen, INK, 0.6f * s);
+		pen.beginPath(); pen.circle(side ? c + V2(f * 0.85f * R, 0.0f) : c + V2(0.0f, 0.05f * R), 1.0f * s);
+		const Colour nose = {std::min(1.0f, 1.05f * skin.r + 0.1f), 0.75f * skin.g, 0.72f * skin.b, 1.0f};
+		fillWith(pen, nose); strokeWith(pen, INK, 0.4f * s);
+	}
+
+	/// The hat: a cone from a white trim over his brows, its tip flopping over to one side (from the side: back, close
+	/// to his head, so he stays 15 px wide), swinging with his moves, a pompom on the tip.
+	static void hat(Pen& pen, const Rig& r) {
+		using namespace dressed;
+		const float s = r.scale, R = r.headR + 0.7f * s;
+		const V2 c = r.headCentre;
+		const bool side = r.view == VIEW_SIDE;
+		const float f = side ? r.facing : 1.0f;
+		const float swing = std::max(-0.7f, std::min(0.7f, r.hairSwing));
+		auto rim = [&](float deg) { const float a = deg * PI_F / 180.0f; return c + V2(f * std::cos(a) * R, -std::sin(a) * R); };
+		V2 a, b, peak, tip;
+		if (side) { a = rim(20.0f); b = rim(200.0f); peak = c + V2(-f * 0.4f * R, -R - 7.0f * s); tip = c + V2(-f * (R - 1.6f * s) + 0.8f * s * swing, -0.35f * R); }
+		else { a = rim(185.0f); b = rim(-5.0f); peak = c + V2(1.5f * s, -R - 7.5f * s); tip = c + V2(R + 1.3f * s + 0.8f * s * swing, -0.3f * R); }   // further out, 30.9 px picking up a ball
+		pen.beginPath();
+		pen.moveTo(a); pen.quadTo(c + V2(0.0f, -1.5f * R), peak); pen.quadTo(peak + (tip - peak) * 0.3f + V2(0.0f, -1.0f * s), tip);
+		pen.quadTo((peak + b) * 0.5f + V2(0.0f, -0.6f * s), b); pen.quadTo(c + V2(0.0f, -0.35f * R), a);
+		fillWith(pen, nisse_look::RED); strokeWith(pen, INK, 0.7f * s);
+		for (int pass = 0; pass < 2; pass++) {
+			pen.beginPath(); pen.moveTo(a); pen.quadTo(c + V2(0.0f, -0.25f * R), b);
+			strokeWith(pen, pass ? nisse_look::WHITE : INK, (pass ? 1.2f : 2.0f) * s);
+		}
+		pen.beginPath(); pen.circle(tip, 1.2f * s); fillWith(pen, nisse_look::WHITE); strokeWith(pen, INK, 0.5f * s);
+	}
+
+	void draw(Pen& pen, const Rig& r) const override {
+		using namespace dressed;
+		const float s = r.scale;
+		const bool side = r.view == VIEW_SIDE;
+		float skinNear[3], skinFar[3];
+		skinColours(r, skinNear, skinFar);
+		const Colour skin = {skinNear[0], skinNear[1], skinNear[2], 1.0f}, farSkin = {skinFar[0], skinFar[1], skinFar[2], 1.0f};
+		if (side) {
+			dressed::limb(pen, r.shoulder[1], r.elbow[1], r.hand[1], shade(nisse_look::RED, nisse_look::FAR), 1.7f, s); hand(pen, r.hand[1], farSkin, s);
+			leg(pen, r, 1, nisse_look::FAR);
+		}
+		leg(pen, r, 0, 1.0f);
+		if (!side) leg(pen, r, 1, 1.0f);
+		jacket(pen, r);
+		dressed::limb(pen, r.shoulder[0], r.elbow[0], r.hand[0], nisse_look::RED, 1.7f, s); hand(pen, r.hand[0], skin, s);
+		if (!side) { dressed::limb(pen, r.shoulder[1], r.elbow[1], r.hand[1], nisse_look::RED, 1.7f, s); hand(pen, r.hand[1], skin, s); }
+		head(pen, r, skin);
+		if (r.stethoscope) drawStethoscope(pen, r);
+		beard(pen, r, skin);
+		hat(pen, r);
+		drawProps(pen, r);
+	}
+};
+
 /// All characters, in menu order. Add new ones at the end.
 static inline const std::vector<const Character*>& characters() {
 	static StickMan stickMan;
 	static Dancer dancer;
 	static Disco disco;
-	static std::vector<const Character*> list = {&stickMan, &dancer, &disco};
+	static LabCoat labCoat;
+	static Nisse nisse;
+	static std::vector<const Character*> list = {&stickMan, &dancer, &disco, &labCoat, &nisse};
 	return list;
 }
 
