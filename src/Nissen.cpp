@@ -30,6 +30,8 @@
 
 namespace fig = autinn_figure;
 
+static const char* const JSON_CHARACTER = "character";   // key in the module's saved data
+
 struct Nissen : Module {
 	enum ParamIds { NUM_PARAMS };
 	enum InputIds { BEAT_INPUT, NUM_INPUTS };
@@ -37,7 +39,7 @@ struct Nissen : Module {
 	enum LightIds { NUM_LIGHTS };
 
 	// Key of the character (fig::Character::key()), saved in patches. Set from the context menu, read by the UI.
-	std::string character = "stickman";
+	std::string character = fig::keys::STICKMAN;
 
 	// Beat detection runs here at audio rate, so a beat is caught to the sample whatever the frame rate; the UI reads
 	// the result from these atomics.
@@ -95,17 +97,17 @@ struct Nissen : Module {
 
 	void onReset(const ResetEvent& e) override {
 		Module::onReset(e);
-		character = "stickman";
+		character = fig::keys::STICKMAN;
 	}
 
 	json_t* dataToJson() override {
 		json_t* rootJ = json_object();
-		json_object_set_new(rootJ, "character", json_string(character.c_str()));
+		json_object_set_new(rootJ, JSON_CHARACTER, json_string(character.c_str()));
 		return rootJ;
 	}
 
 	void dataFromJson(json_t* rootJ) override {
-		json_t* characterJ = json_object_get(rootJ, "character");
+		json_t* characterJ = json_object_get(rootJ, JSON_CHARACTER);
 		const char* key = json_string_value(characterJ);   // null if missing or not text
 		if (key) character = key;                           // an unknown key draws the first character
 	}
@@ -219,11 +221,17 @@ struct NissenOverlay : widget::Widget {
 			figure.rnd.seed((uint32_t) (module->id * 2654435761u) ^ 0x5bd1e995u);
 			started = true;
 		}
-		const float dt = (float) APP->window->getLastFrameDuration();
+		// Rack has no frame duration on its very first frame (NaN): a patch opened at startup is built then, and a NaN
+		// here stopped the figure's clock for good, so he never popped up.
+		float dt = (float) APP->window->getLastFrameDuration();
+		if (!std::isfinite(dt) || dt < 0.0f) dt = 0.0f;
 		figure.update(world, dt, [this](int i) { return activity(i); }, beat(dt));
-		// Meet the others. Each pair is tried from both sides; the first try that starts a greeting blocks the second.
+		// Meet the others: greet when close, now and then walk over. Each pair is tried from both sides; the first try
+		// that starts a greeting blocks the second.
 		for (NissenOverlay* other : all()) {
-			if (other != this && other->started) fig::tryGreet(figure, other->figure, world);
+			if (other == this || !other->started) continue;
+			fig::tryMeet(figure, other->figure, world);
+			fig::tryGreet(figure, other->figure, world);
 		}
 		if (figure.visible) {
 			float x0, y0, x1, y1;
