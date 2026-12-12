@@ -66,9 +66,7 @@ struct Nissen : Module {
 	std::atomic<uint32_t> beatCount {0};     // beats so far
 	std::atomic<float> beatPeriod {0.0f};   // seconds per beat, 0 until two beats came
 	std::atomic<float> sinceBeat {1e9f};    // seconds since the last beat
-	float envelope = 0.0f;
-	float peak = 0.0f;                      // loudest recent hits, falls back over about 1.5 s
-	bool high = false;
+	bool high = false;                      // the clock or gate is high
 	uint32_t samplesSince = UINT32_MAX;     // since the last beat; counted in samples, since adding up a float
 	                                        // sample time drifts 0.1 % over 2 s
 	float intervals[5] = {};
@@ -76,26 +74,20 @@ struct Nissen : Module {
 
 	Nissen() {
 		config(NUM_PARAMS, NUM_INPUTS, NUM_OUTPUTS, NUM_LIGHTS);
-		configInput(BEAT_INPUT, "Beat (clock, gates or drums)");
+		configInput(BEAT_INPUT, "Beat (clock or gates)");
 	}
 
 	void process(const ProcessArgs& args) override {
 		if (!inputs[BEAT_INPUT].isConnected()) {
-			if (samplesSince != UINT32_MAX) { high = false; envelope = peak = 0.0f; samplesSince = UINT32_MAX; intervalCount = 0; beatPeriod.store(0.0f); sinceBeat.store(1e9f); }
+			if (samplesSince != UINT32_MAX) { high = false; samplesSince = UINT32_MAX; intervalCount = 0; beatPeriod.store(0.0f); sinceBeat.store(1e9f); }
 			return;
 		}
-		// Positive side only, so a bipolar square counts once per cycle. A 25 ms release turns a drum hit into one
-		// bump instead of a burst of half waves: between the half waves of a 40 Hz kick it falls to 37 %, above the
-		// quarter where it lets go (10 ms fell to 20 %, and a 60 Hz kick counted twice). A trigger lets go in 35 ms.
-		const float x = std::max(inputs[BEAT_INPUT].getVoltage(), 0.0f);
-		envelope = std::max(x, envelope - envelope * args.sampleTime / 0.025f);
-		peak = std::max(envelope, peak - peak * args.sampleTime / 1.5f);
+		// A clock or gates: a beat on each rise past 1 V, ready again once it falls under 0.1 V (Rack's voltage
+		// standards for trigger inputs). The patch sends the beat it wants danced to; no beat is looked for in audio.
+		const float x = inputs[BEAT_INPUT].getVoltage();
 		if (samplesSince != UINT32_MAX) samplesSince++;
 		const float since = (samplesSince == UINT32_MAX) ? 1e9f : samplesSince * args.sampleTime;
-		// Up at half the recent peak and down at a quarter, never below 1 V and 0.5 V: hats at a fifth of the kick
-		// do not count, a 10 V clock or gate does. At most one beat per 50 ms (16th notes at 300 BPM).
-		const float up = std::max(1.0f, 0.5f * peak), down = std::max(0.5f, 0.25f * peak);
-		if (!high && envelope >= up && since >= 0.050f) {
+		if (!high && x >= 1.0f) {
 			high = true;
 			if (since < 3.0f) {
 				intervals[intervalNext] = since;
@@ -111,7 +103,7 @@ struct Nissen : Module {
 			samplesSince = 0;
 			beatCount.fetch_add(1);
 		}
-		else if (high && envelope < down) high = false;
+		else if (high && x <= 0.1f) high = false;
 		sinceBeat.store(samplesSince == UINT32_MAX ? 1e9f : samplesSince * args.sampleTime, std::memory_order_relaxed);
 	}
 
@@ -182,7 +174,8 @@ struct NissenOverlay : widget::Widget {
 	uint32_t homeSeen = 0;   // the module's homeRequests already acted on
 
 	/// The BEAT input as the dance hears it. Very fast or slow clocks are folded into 0.3..1.2 s per beat (50..200
-	/// BPM): a 16th note clock dances on every fourth pulse, a whole note clock gets beats in between.
+	/// BPM): a 16th note clock dances on every fourth pulse, a whole note clock gets beats in between, a 96 PPQN clock
+	/// (4.5 ms at 140 BPM) on every 64th.
 	fig::Beat beat(float dt) {
 		fig::Beat b;
 		// A beat can land between the reads: read until the count is the same before and after
@@ -202,7 +195,7 @@ struct NissenOverlay : widget::Widget {
 		b.present = true;
 		if (period < 0.3f) {
 			uint32_t m = 1;
-			while (period * m < 0.3f && m < 16) m *= 2;
+			while (period * m < 0.3f && m < 128) m *= 2;
 			b.period = period * m;
 			b.phase = ((count - 1) % m + std::min(since / period, 0.999f)) / m;
 			b.count = (count - 1) / m;

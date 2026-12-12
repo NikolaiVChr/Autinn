@@ -1,16 +1,16 @@
 A small person who lives in your rack. Visual only: makes no sound.
 
-He walks the rails between modules, climbs their sides and jumps small gaps (now and then he forgets, and falls). He listens to modules, dances, juggles, fishes, reads, takes selfies, and falls asleep when the whole rack has been quiet for a while. Now and then he travels to another group of modules: he drops down to a lower rail, or pulls out a ladder to a higher one.
+It walks the rails between modules, climbs their sides and jumps small gaps (now and then he forgets, and falls). It listens to modules, dances, juggles, fishes, reads, takes selfies, and falls asleep when the whole rack has been quiet for a while. Now and then it travels to another group of modules: it drops down to a lower rail, or pulls out a ladder to a higher one.
 
-BEAT: a clock, gates or a drum loop. He dances in time to it.
+BEAT input: a clock or gates. It dances in time to it.
 
-What he notices:
-* A busy module: he listens with his stethoscope. Very loud: he covers his ears.
-* Modules tagged as drums: he plays air drums.
+What it notices:
+* A busy module: it listens with his stethoscope. Very loud: it covers his ears.
+* Modules tagged as drums: it plays air drums.
 * A Rad Module: better not get too close.
-* A cable plugged in or pulled out next to him: he jumps.
-* The mouse close by: he looks at it, and may wave.
-* Clicking him: he jumps. Three clicks in a row knock him over. A click wakes him up.
+* A cable plugged in or pulled out next to him: it jumps.
+* The mouse close by: it looks at it, and may wave.
+* Clicking him: it jumps. Three clicks in a row knock him over. A click wakes him up.
 
 Add more Nissen modules and they meet, greet, dance together and play catch.
 
