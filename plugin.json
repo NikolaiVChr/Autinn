@@ -387,6 +387,16 @@
       "tags": [
         "Polyphonic"
       ]
+    },
+    {
+      "slug": "Nissen",
+      "name": "Nissen",
+      "description": "A small person",
+      "keywords": "",
+      "hidden": false,
+      "tags": [
+        "Visual"
+      ]
     }
   ]
 }

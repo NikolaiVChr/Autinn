@@ -76,4 +76,7 @@ void init(rack::Plugin *plugin) {
 	plugin->addModel(modelTrace);
 	plugin->addModel(modelAu);
 	plugin->addModel(modelMyria);
+#ifndef METAMODULE
+	plugin->addModel(modelNissen);
+#endif
 }
