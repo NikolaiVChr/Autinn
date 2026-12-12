@@ -1,6 +1,7 @@
 #include "Autinn.hpp"
 #include "Autinn-resampler.hpp"
 #include "Autinn-dsp.hpp"
+#include <atomic>
 #include <cmath>
 #include <string>
 
@@ -183,7 +184,7 @@ struct Bass : Module {
 
 	// Json saved options ==============
 	float priority = 1.0f;// If 1.0f then will compensate for passband lowering at high resonances. If 0.0f then its just the raw filter.
-	int current_oversample = OVERSAMPLE_DEFAULT;// 2 for minimal anti-aliasing or 4 for better if you can spare the CPU time.
+	std::atomic<int> current_oversample {OVERSAMPLE_DEFAULT};// 2 for minimal anti-aliasing or 4 for better if you can spare the CPU time.
 	bool tunedResonance = false;// If true then resonance power will be tuned to equal power no matter the cutoff. However for this module it sounds best to have this false.
 	bool firstPoleOneOctHigher = false;// For more accurate physical sim of TB-303 filter. However a 24dB transistor filter sounds better than what 303 had, so keeping it at false.
 	bool useOctaveEnvMod = true;// for backwards compat of ENVMOD type.
@@ -295,7 +296,7 @@ struct Bass : Module {
 	json_t *dataToJson() override {
 		json_t *root = json_object();
 		json_object_set_new(root, "gateInput", json_boolean(gateInputType));
-		json_object_set_new(root, "oversample", json_integer(current_oversample));
+		json_object_set_new(root, "oversample", json_integer(current_oversample.load()));
 		json_object_set_new(root, "envmod_oct", json_boolean(useOctaveEnvMod));
 		json_object_set_new(root, "accentTiming", json_integer(accentTiming));
 		json_object_set_new(root, "cutoffTuning", json_integer(cutoffTuning));
@@ -309,10 +310,8 @@ struct Bass : Module {
 			gateInputType = json_boolean_value(ext);
 		json_t *ext3 = json_object_get(rootJ, "oversample");
 		if (ext3) {
-			current_oversample = json_integer_value(ext3);
-			if (current_oversample != oversample2 and current_oversample != oversample4) {
-				current_oversample = OVERSAMPLE_DEFAULT;
-			}
+			const json_int_t os = json_integer_value(ext3);
+			current_oversample.store((os == oversample2 or os == oversample4) ? (int) os : OVERSAMPLE_DEFAULT, std::memory_order_relaxed);
 		}
 		json_t *ext_env = json_object_get(rootJ, "envmod_oct");
 		if (ext_env) {
@@ -338,7 +337,7 @@ struct Bass : Module {
 	void onReset(const ResetEvent& e) override {
 		priority = 1.0f;
 		gateInputType = true;
-		current_oversample = OVERSAMPLE_DEFAULT;
+		current_oversample.store(OVERSAMPLE_DEFAULT);
 		accentTiming = ACCENT_TIMING_LATEST;
 		cutoffTuning = CUTOFF_TUNING_LATEST;
 		setEnvMod(true);
@@ -422,7 +421,7 @@ void Bass::process(const ProcessArgs &args) {
 	if (!outputs[BASS_OUTPUT].isConnected()) {
 		return;
 	}
-	int oversample_protected = current_oversample;// to be sure its not modified from another thread inside step.
+	const int oversample_protected = current_oversample.load(std::memory_order_relaxed);
 	if (oversample_protected != oversampleUsed) {
 		// The oversampling was changed (menu, Initialize or patch load). Reset the resamplers here, on the
 		// audio thread: the switch then never plays stale history, and the UI thread never touches them
@@ -1106,12 +1105,11 @@ struct BassWidget : ModuleWidget {
 
 		menu->addChild(new MenuLabel());
 		// process() resets the resamplers when it sees the change (see Bass::oversampleUsed).
-		menu->addChild(createCheckMenuItem("Oversample x2", "",
-			[=]() { return a->current_oversample == oversample2; },
-			[=]() { a->current_oversample = oversample2; }));
-		menu->addChild(createCheckMenuItem("Oversample x4", "",
-			[=]() { return a->current_oversample == oversample4; },
-			[=]() { a->current_oversample = oversample4; }));
+		for (int os : {2, 4}) {
+			menu->addChild(createCheckMenuItem(string::f("Oversample x%d", os), "",
+				[=]() { return a->current_oversample.load(std::memory_order_relaxed) == os; },
+				[=]() { a->current_oversample.store(os, std::memory_order_relaxed); }));
+		}
 		menu->addChild(new MenuLabel());
 		// Shown as versions like "Late accent", but saved as the bool "envmod_oct" as before.
 		// setEnvMod() also changes the knob's unit and display, so this goes through it instead of a pointer.

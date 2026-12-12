@@ -1,6 +1,7 @@
 #include "Autinn.hpp"
 #include "Autinn-resampler.hpp"
 #include "Autinn-dsp.hpp"
+#include <atomic>
 #include <cmath>
 
 /*
@@ -26,6 +27,7 @@
 static constexpr int oversample2 = 2;
 static constexpr int oversample4 = 4;
 static constexpr int oversample8 = 8;
+static constexpr int default_oversample = 4;
 
 #define DRIVE_MAX 25.0f
 #define DRIVE_MIN 0.0f
@@ -75,8 +77,8 @@ struct Fil : Module {
 		}
 	}
 
-	int current_oversample = 4;// set by the menu (UI thread)
-	int oversampleUsed = 4;// what process() last ran with, see process()
+	std::atomic<int> current_oversample {default_oversample};// set by the menu (UI thread)
+	int oversampleUsed = default_oversample;// what process() last ran with, see process()
 	float th=1.0f/3.0f;
 
 	DCBlocker dcBlocker[16];
@@ -101,22 +103,20 @@ struct Fil : Module {
 
 	json_t *dataToJson() override {
 		json_t *root = json_object();
-		json_object_set_new(root, "oversample", json_integer(current_oversample));
+		json_object_set_new(root, "oversample", json_integer(current_oversample.load()));
 		return root;
 	}
 
 	void dataFromJson(json_t *rootJ) override {
 		json_t *ext3 = json_object_get(rootJ, "oversample");
 		if (ext3) {
-			current_oversample = json_integer_value(ext3);
-			if (current_oversample != 2 and current_oversample != 4 and current_oversample != 8) {
-				current_oversample = 4;
-			}
+			const json_int_t os = json_integer_value(ext3);
+			current_oversample.store((os == 2 or os == 4 or os == 8) ? (int) os : default_oversample, std::memory_order_relaxed);
 		}
 	}
 
 	void onReset(const ResetEvent& e) override {
-		current_oversample = 4;
+		current_oversample.store(default_oversample);
 		for (int ch = 0; ch < 16; ch++) {
 			dcBlocker[ch].reset();
 		}
@@ -144,7 +144,7 @@ void Fil::process(const ProcessArgs &args) {
 	// The menu changes current_oversample from the UI thread. Read it once, so all of this sample uses one
 	// factor, and reset the resamplers here when it changes: resetting them from the menu raced with this
 	// function, which may be using them at that moment.
-	const int oversample = current_oversample;
+	const int oversample = current_oversample.load(std::memory_order_relaxed);
 	if (oversample != oversampleUsed) {
 		for (int c = 0; c < 16; c++) {
 			upsampler2[c].reset();
@@ -258,8 +258,8 @@ struct FilWidget : ModuleWidget {
 		// process() resets the resamplers when it sees the change (see Fil::oversampleUsed).
 		for (int os : {2, 4, 8}) {
 			menu->addChild(createCheckMenuItem(string::f("Oversample x%d", os), "",
-				[=]() { return a->current_oversample == os; },
-				[=]() { a->current_oversample = os; }));
+				[=]() { return a->current_oversample.load(std::memory_order_relaxed) == os; },
+				[=]() { a->current_oversample.store(os, std::memory_order_relaxed); }));
 		}
 	}
 };
