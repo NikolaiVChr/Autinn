@@ -306,28 +306,33 @@ struct Dancer : StickMan {
 	static float clampf(float v, float lo, float hi) { return std::min(hi, std::max(lo, v)); }
 
 	/// One shape from under the shoulders to mid thigh: fitted down to the hips, then a bell skirt. The bodice follows
-	/// the torso, the hem hangs level and trails the movement (a hem square to the torso poked out behind her when
-	/// she leans in to listen).
+	/// the torso; the skirt follows the thighs, with its hem across them, so standing it hangs level and sitting it
+	/// lies along the lap. It trails the movement. (A hem square to the torso poked out behind her when she leaned in
+	/// to listen.)
 	static void dress(Pen& pen, const Rig& r) {
 		const float s = r.scale;
 		const bool side = r.view == VIEW_SIDE;
 		V2 down = r.pelvis - r.neck;
 		const float len = std::sqrt(down.x * down.x + down.y * down.y);
-		if (len < 1e-3f) return;
+		V2 thighs = (r.knee[0] - r.hip[0]) + (r.knee[1] - r.hip[1]);
+		const float tl = std::sqrt(thighs.x * thighs.x + thighs.y * thighs.y);
+		if (len < 1e-3f || tl < 1e-3f) return;
 		down = down * (1.0f / len);
-		const V2 across(down.y, -down.x);   // to screen right when upright
+		thighs = thighs * (1.0f / tl);
+		const V2 across(down.y, -down.x);      // to screen right when upright
+		const V2 hemAcross(thighs.y, -thighs.x);   // along the hem: across the thighs
 		const float trail = -1.2f * s * clampf(r.hairSwing, -1.0f, 1.0f);
 		const float topH = (side ? dancer_look::TOP_S : dancer_look::TOP_F) * s, waistH = (side ? dancer_look::WAIST_S : dancer_look::WAIST_F) * s, hipH = (side ? dancer_look::HIP_S : dancer_look::HIP_F) * s;
 		const float hemH = (side ? dancer_look::HEM_S + dancer_look::FLARE_S * r.skirtFlare : dancer_look::HEM_F + dancer_look::FLARE_F * r.skirtFlare) * s;
 		const V2 top = r.neck + down * (1.6f * s), waist = r.pelvis - down * (4.0f * s);
-		const V2 hips = r.pelvis + V2(0.4f * trail, 0.0f), hem = r.pelvis + V2(trail, dancer_look::HEM_DOWN * s);
+		const V2 hips = r.pelvis + V2(0.4f * trail, 0.0f), hem = r.pelvis + thighs * (dancer_look::HEM_DOWN * s) + V2(trail, 0.0f);
 		pen.beginPath();
 		pen.moveTo(top - across * topH);
 		pen.lineTo(waist - across * waistH);
-		pen.lineTo(hips - V2(hipH, 0.0f));
-		pen.quadTo(hem + V2(-0.85f * hemH, -3.5f * s), hem - V2(hemH, 0.0f));   // the bell
-		pen.quadTo(hem + V2(0.0f, 1.5f * s), hem + V2(hemH, 0.0f));             // hem curves down a little in the middle
-		pen.quadTo(hem + V2(0.85f * hemH, -3.5f * s), hips + V2(hipH, 0.0f));
+		pen.lineTo(hips - hemAcross * hipH);
+		pen.quadTo(hem - hemAcross * (0.85f * hemH) - thighs * (3.5f * s), hem - hemAcross * hemH);   // the bell
+		pen.quadTo(hem + thighs * (1.5f * s), hem + hemAcross * hemH);                               // hem curves out a little in the middle
+		pen.quadTo(hem + hemAcross * (0.85f * hemH) - thighs * (3.5f * s), hips + hemAcross * hipH);
 		pen.lineTo(waist + across * waistH);
 		pen.lineTo(top + across * topH);
 		pen.quadTo(r.neck + down * (0.6f * s), top - across * topH);              // scooped neckline
@@ -654,6 +659,153 @@ static inline Pose pop(float t) {
 	return p;
 }
 
+// ---- Helpers for blending and pairs ----
+
+static inline float smooth01(float t) { t = std::max(0.0f, std::min(1.0f, t)); return t * t * (3.0f - 2.0f * t); }
+
+/// Blend two poses of the same view (view and facing from a).
+static inline Pose mix(const Pose& a, const Pose& b, float t) {
+	Pose p = a;
+	auto l = [t](float x, float y) { return x + (y - x) * t; };
+	p.lean = l(a.lean, b.lean); p.head = l(a.head, b.head); p.shrug = l(a.shrug, b.shrug);
+	for (int i = 0; i < 2; i++) {
+		p.upperArm[i] = l(a.upperArm[i], b.upperArm[i]); p.elbow[i] = l(a.elbow[i], b.elbow[i]);
+		p.thigh[i] = l(a.thigh[i], b.thigh[i]); p.knee[i] = l(a.knee[i], b.knee[i]);
+	}
+	return p;
+}
+
+/// Front view, left and right swapped: the partner in a pair dance.
+static inline Pose mirror(const Pose& a) {
+	Pose p = a;
+	p.lean = -a.lean; p.head = -a.head;
+	for (int i = 0; i < 2; i++) {
+		p.upperArm[i] = a.upperArm[1 - i]; p.elbow[i] = a.elbow[1 - i];
+		p.thigh[i] = a.thigh[1 - i]; p.knee[i] = a.knee[1 - i];
+	}
+	return p;
+}
+
+/// Standing still. Side view.
+static inline Pose standSide(float facing) {
+	Pose p; p.view = VIEW_SIDE; p.facing = facing;
+	p.upperArm[0] = 0.1f; p.upperArm[1] = -0.1f; p.elbow[0] = p.elbow[1] = 0.2f;
+	return p;
+}
+
+/// Standing still. Front view.
+static inline Pose standFront() {
+	Pose p; p.view = VIEW_FRONT;
+	p.upperArm[0] = p.upperArm[1] = 0.15f; p.elbow[0] = p.elbow[1] = 0.15f;
+	return p;
+}
+
+// ---- Sitting ----
+
+/// On a module's side edge, facing out over the drop: thighs along the top, legs hanging, feet swinging in turn.
+/// swing 0..1 is one swing of each foot. t in seconds, for looking around.
+static inline Pose sitEdge(float t, float swing, float facing) {
+	Pose p; p.view = VIEW_SIDE; p.facing = facing;
+	p.lean = 0.05f + 0.03f * std::sin(0.7f * t);
+	p.head = 0.12f * std::sin(0.45f * t) - 0.05f;   // looks around, slowly
+	for (int i = 0; i < 2; i++) {
+		p.thigh[i] = 0.5f * PI_F - 0.08f;
+		const float shin = 0.35f * std::sin(2.0f * PI_F * swing + i * PI_F) + 0.1f;
+		p.knee[i] = p.thigh[i] - shin;
+	}
+	p.upperArm[0] = -0.45f; p.elbow[0] = 0.35f;   // hands on the edge beside the hips
+	p.upperArm[1] = -0.55f; p.elbow[1] = 0.45f;
+	return p;
+}
+
+/// Cross-legged on a module top, front view, swaying a little. Knees out, shins in and nearly flat, so the legs stay
+/// above the module's top edge (he is drawn behind it).
+static inline Pose sitCross(float t) {
+	Pose p; p.view = VIEW_FRONT;
+	p.lean = 0.05f * std::sin(0.9f * t); p.head = -0.06f * std::sin(0.9f * t + 0.5f);
+	for (int i = 0; i < 2; i++) { p.thigh[i] = 1.3f; p.knee[i] = 2.75f; }
+	for (int i = 0; i < 2; i++) { p.upperArm[i] = 0.5f; p.elbow[i] = -0.1f; }   // hands on the thighs
+	return p;
+}
+
+// ---- Jumping a gap, and forgetting to ----
+
+/// Crouched: before taking off, and landing.
+static inline Pose jumpCrouch(float facing) {
+	Pose p = standSide(facing);
+	p.lean = 0.35f;
+	for (int i = 0; i < 2; i++) { p.thigh[i] = 0.7f; p.knee[i] = 1.3f; }
+	p.upperArm[0] = -0.7f; p.upperArm[1] = -0.6f; p.elbow[0] = p.elbow[1] = 0.3f;
+	return p;
+}
+
+/// In the air, k 0..1 through the flight: tucked with arms up, then reaching for the landing.
+static inline Pose jumpAir(float k, float facing) {
+	Pose up = standSide(facing);
+	up.lean = 0.15f; up.thigh[0] = 1.0f; up.knee[0] = 1.5f; up.thigh[1] = 0.4f; up.knee[1] = 1.2f;
+	up.upperArm[0] = 2.3f; up.upperArm[1] = 2.0f; up.elbow[0] = up.elbow[1] = 0.3f;
+	Pose down = standSide(facing);
+	down.lean = 0.1f; down.thigh[0] = 0.6f; down.knee[0] = 0.5f; down.thigh[1] = 0.3f; down.knee[1] = 0.6f;
+	down.upperArm[0] = 1.4f; down.upperArm[1] = 1.2f; down.elbow[0] = down.elbow[1] = 0.2f;
+	return mix(up, down, smooth01(k));
+}
+
+/// Out over the gap, he notices: looks down. k 0..1 into the look.
+static inline Pose lookDown(float k, float facing) {
+	Pose p = standSide(facing);
+	p.head = 0.9f * k; p.lean = 0.12f * k;
+	p.upperArm[0] = 0.5f; p.upperArm[1] = 0.4f;
+	return p;
+}
+
+/// ...and looks at you. Front view, shoulders up, a little shake of the head.
+static inline Pose oops(float t) {
+	Pose p = standFront();
+	p.upperArm[0] = p.upperArm[1] = 0.6f; p.elbow[0] = p.elbow[1] = 0.6f;
+	p.shrug = 1.0f; p.head = 0.06f * std::sin(14.0f * t);
+	return p;
+}
+
+/// Falling, side view: arms up, wiggling, legs kicking. Side-on and 12 px wide, so it fits a 1 HP gap (from the
+/// front the dancer's dress alone is 16 px wide; bigger kicks made it 17.7 px).
+static inline Pose fallFlail(float t, float facing) {
+	Pose p; p.view = VIEW_SIDE; p.facing = facing;
+	const float w = 2.0f * PI_F * 5.0f * t;
+	p.upperArm[0] = 2.95f + 0.12f * std::sin(w); p.upperArm[1] = 3.2f + 0.12f * std::sin(w + 2.0f);
+	p.elbow[0] = 0.15f * std::sin(w + 1.0f); p.elbow[1] = 0.15f * std::sin(w + 3.0f);
+	p.thigh[0] = 0.12f * std::sin(w + 0.5f); p.thigh[1] = -0.12f * std::sin(w + 0.5f);
+	p.knee[0] = 0.3f + 0.1f * std::sin(w); p.knee[1] = 0.3f - 0.1f * std::sin(w);
+	return p;
+}
+
+/// Landed in a heap: sitting on the rail hugging his knees, head wobbling. Side view, 14.1 px wide with its lines,
+/// for a 1 HP gap.
+static inline Pose dazed(float t, float facing) {
+	Pose p; p.view = VIEW_SIDE; p.facing = facing;
+	p.lean = -0.05f; p.head = 0.15f * std::sin(6.0f * t);
+	p.thigh[0] = 2.75f; p.knee[0] = 3.1f; p.thigh[1] = 2.65f; p.knee[1] = 3.05f;   // knees up to the chest, feet flat
+	p.upperArm[0] = p.upperArm[1] = 0.2f; p.elbow[0] = p.elbow[1] = 0.5f;   // hands on the shins
+	return p;
+}
+
+/// Landing from a fall, and getting up from the heap, in a tight spot: a squat leaning forward, shins upright, feet
+/// under him. Within 15 px
+/// (going straight from the heap to standing swung the legs out level, 9 px behind the modules of a 1 HP gap).
+static inline Pose getUp(float facing) {
+	Pose p = standSide(facing);
+	p.lean = 0.35f;
+	for (int i = 0; i < 2; i++) { p.thigh[i] = 1.25f; p.knee[i] = 1.3f; }
+	p.upperArm[0] = 0.25f; p.upperArm[1] = 0.15f; p.elbow[0] = p.elbow[1] = 0.2f;   // hands near the knees
+	return p;
+}
+
+/// Back on his feet, shaking it off. t in seconds; the shake fades over 0.6 s.
+static inline Pose shakeHead(float t, float facing) {
+	Pose p = standSide(facing);
+	p.head = 0.25f * std::sin(2.0f * PI_F * 3.0f * t) * (1.0f - smooth01(t / 0.6f));
+	return p;
+}
+
 } // namespace clip
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -707,11 +859,13 @@ struct World {
 
 /// One leg of a path: walk along a floor, or climb along a module's side.
 struct Leg {
-	enum Kind { WALK, CLIMB_UP, CLIMB_DOWN } kind = WALK;
+	enum Kind { WALK, CLIMB_UP, CLIMB_DOWN, JUMP } kind = WALK;
 	int toC = 0, toR = 0;     // floor cell reached
 	float wallX = 0.0f;       // climbs: x of the module side climbed
-	float side = 1.0f;        // climbs: +1 the wall is to his right, -1 to his left
+	float side = 1.0f;        // climbs: +1 the wall is to his right, -1 to his left. Jumps: the way he jumps
 	float fromY = 0.0f, toY = 0.0f;   // climbs: feet y at start and end
+	int gapC = 0;             // jumps: the first cell of the gap
+	bool forgot = false;      // jumps: he forgets, walks out over the gap and falls through
 };
 
 struct Node { int c, r; };
@@ -791,6 +945,9 @@ struct Random {
 	float uniform() { s ^= s << 13; s ^= s >> 17; s ^= s << 5; return (s >> 8) * (1.0f / 16777216.0f); }
 };
 
+static const float FORGET_JUMP = 0.125f;   // he forgets 1 in 8 jumps
+static const float JUMP_HEIGHT = 16.0f;    // px
+
 /// What the Rack side hears on the module's BEAT input.
 struct Beat {
 	bool present = false;    // a beat came recently
@@ -800,7 +957,7 @@ struct Beat {
 };
 
 struct Figure {
-	enum State { HIDDEN, POP, IDLE, MOVING, LISTEN, SHRUG, TAP, WAVE, DANCE, FLOAT, HEADBANG, GREET };
+	enum State { HIDDEN, POP, IDLE, MOVING, LISTEN, SHRUG, TAP, WAVE, DANCE, FLOAT, HEADBANG, GREET, SIT, FALL };
 	State state = HIDDEN;
 	float stateTime = 0.0f, stateLength = 0.6f;
 	int c = 0, r = 0;            // floor cell he stands on (when not moving)
@@ -811,7 +968,7 @@ struct Figure {
 	size_t legIndex = 0;
 	float legProgress = 0.0f;    // px done of the current leg
 	int stage = 0;               // climbs: 0 = to the wall, 1 = up/down, 2 = step off
-	enum Goal { G_IDLE = 0, G_LISTEN = 1, G_TAP = 2, G_WAVE = 3, G_DANCE = 4, G_FLOAT = 5, G_HEADBANG = 6, NUM_GOALS = 7 } goal = G_IDLE;
+	enum Goal { G_IDLE = 0, G_LISTEN = 1, G_TAP = 2, G_WAVE = 3, G_DANCE = 4, G_FLOAT = 5, G_HEADBANG = 6, G_SIT = 7, NUM_GOALS = 8 } goal = G_IDLE;
 	int listenModule = -1;       // index into World::modules while listening
 	float listenFacing = 1.0f;
 	float heard = 0.0f;          // the most activity heard during this listen
@@ -826,6 +983,17 @@ struct Figure {
 	uint32_t beatCount = 0;
 	float floatPhase = 0.0f;     // the floaty dance's sway
 	int waveArm = 0;             // which hand waves
+	// Sitting: sitSide -1/+1 on that side edge of a module, legs over the drop; 0 cross-legged on the top
+	int sitSide = 0;
+	float sitApproach = 0.0f;    // seconds of walking to the edge before sitting down
+	V2 sitFrom;                  // where he stood when he arrived
+	// Falling through a gap
+	V2 fallAt;                   // feet before the fall
+	bool landed = false;
+	// Dancing together: the Rack side gives every figure an id. partner is the other one's id, or -1
+	int64_t id = -1, partner = -1;
+	bool leads = false;          // in a pair: the one who was dancing first; the other mirrors him
+	float joinTimer = 0.0f;      // seconds since he last thought about joining a dance
 	float greetCooldown = 30.0f; // seconds since he last greeted someone
 	float sinceWalkOver = 60.0f; // seconds since he last walked over to meet someone
 	float meetTimer = 0.0f;      // seconds since he last thought about walking over
@@ -848,6 +1016,7 @@ struct Figure {
 		greetCooldown += dt;
 		sinceWalkOver += dt;
 		meetTimer += dt;
+		joinTimer += dt;
 		advanceBeat(beat, dt);
 		// When the state changes during a frame, the new state runs once more at once (with no time passing), so it
 		// is not drawn for a frame with the old state's pose: a greeting pose on a walk is 15.5 px wide from the side.
@@ -891,7 +1060,7 @@ struct Figure {
 				if (stateTime >= stateLength) chooseGoal(w);
 				break;
 			case DANCE:
-				pose = clip::danceRhythmic(beatPhase, beatCount);
+				poseDance();
 				if (!standingValid(w, true)) { hide(); break; }
 				if (stateTime >= stateLength) chooseGoal(w);
 				break;
@@ -899,9 +1068,17 @@ struct Figure {
 				// One sway per two beats, or every 2.4 s without a beat
 				floatPhase += dt / (beatPresent ? 2.0f * beatPeriod : 2.4f);
 				floatPhase -= std::floor(floatPhase);
-				pose = clip::danceFloaty(floatPhase);
+				poseDance();
 				if (!standingValid(w, true)) { hide(); break; }
 				if (stateTime >= stateLength) chooseGoal(w);
+				break;
+			case SIT:
+				if (!sitValid(w)) { hide(); break; }
+				poseSit();
+				if (stateTime >= stateLength) chooseGoal(w);
+				break;
+			case FALL:
+				fall(w);
 				break;
 			case HEADBANG: {
 				// Lean in over 0.6 s, then nod; stop nodding and straighten up over the last 0.4 s
@@ -977,7 +1154,7 @@ struct Figure {
 	}
 
 	void setState(State s, float length) { state = s; stateTime = 0.0f; stateLength = length; }
-	void hide() { setState(HIDDEN, 0.6f); visible = false; path.clear(); }
+	void hide() { setState(HIDDEN, 0.6f); visible = false; path.clear(); partner = -1; leads = false; }
 
 	/// Front-view activities need two floor cells side by side (he is 2 HP wide from the front); he stands on their
 	/// shared edge, root.x. Side-view needs the one he stands in.
@@ -1001,6 +1178,203 @@ struct Figure {
 		const float reach = test.frontReach(0.0f);
 		const float wallX = (listenFacing > 0.0f) ? (c + 1) * HP : c * HP;
 		root = V2(wallX - listenFacing * (reach + 0.3f), (r + 1) * ROW);
+	}
+
+	/// Offset for root.x that centres this pose's drawing (its lines included) on root.x.
+	static float centring(const Pose& p) {
+		const Rig r = solve(p, V2(0.0f, 0.0f));
+		float x0, y0, x1, y1;
+		r.bounds(x0, y0, x1, y1);
+		return -0.5f * (x0 + x1);
+	}
+
+	/// Places him so his pelvis is at 'at' (sitting: the feet hang free, so they cannot place him).
+	void placePelvis(V2 at) { root = at - solve(pose, V2(0.0f, 0.0f)).pelvis; }
+
+	/// Dancing, alone or in a pair. In a pair the one who joined mirrors the one who leads, on his beat (dancePair
+	/// copies it over each frame).
+	void poseDance() {
+		pose = (state == DANCE) ? clip::danceRhythmic(beatPhase, beatCount) : clip::danceFloaty(floatPhase);
+		if (partner >= 0 && !leads) pose = clip::mirror(pose);
+	}
+
+	/// Sitting needs: cross-legged, the module tops under both cells; on an edge, the module under him and nothing
+	/// beside it, in his row and the row below, for the legs.
+	bool sitValid(const World& w) const {
+		if (sitSide == 0) {
+			const int left = (int) std::floor(root.x / HP + 0.5f) - 1;
+			return w.onModule(left, r) && w.onModule(left + 1, r);
+		}
+		return w.onModule(c, r) && w.floor(c + sitSide, r) && !w.occupied(c + sitSide, r + 1);
+	}
+
+	/// Sitting: walk the last few px to the edge (edge only), sit down over 0.5 s, sit, stand up over the last 0.5 s.
+	void poseSit() {
+		const float t = stateTime - sitApproach, sitLength = stateLength - sitApproach;
+		// Feet swing on the beat when there is one: each foot once per two beats, in turn
+		const float swing = beatPresent ? 0.5f * ((float) (beatCount % 2) + beatPhase) : 0.6f * stateTime;
+		const float k = clip::smooth01(t / 0.5f) * (1.0f - clip::smooth01((t - (sitLength - 0.5f)) / 0.5f));
+		// The pelvis follows late (k cubed): the legs swing out over the edge before he settles. Lowering it with k
+		// dipped the feet 1.95 px into the module he sits on.
+		const float kp = k * k * k;
+		if (sitSide != 0) {
+			facing = (float) sitSide;
+			const float edgeX = (sitSide > 0) ? (c + 1) * HP : c * HP;
+			const V2 standAt(edgeX - sitSide * 4.0f, (r + 1) * ROW);
+			if (t < 0.0f) {
+				root = sitFrom + (standAt - sitFrom) * (stateTime / std::max(sitApproach, 1e-3f));
+				walkPhase = std::fabs(root.x - sitFrom.x) / 22.0f; walkPhase -= std::floor(walkPhase);
+				pose = clip::walk(walkPhase, facing);
+				return;
+			}
+			pose = clip::mix(clip::standSide(facing), clip::sitEdge(t, swing, facing), k);
+			// Bottom on the module's top, just in from the edge; thighs out over it
+			const V2 standPelvis = solve(clip::standSide(facing), standAt).pelvis;
+			const V2 sitPelvis(edgeX - sitSide * 2.5f, (r + 1) * ROW - 1.5f);
+			placePelvis(standPelvis + (sitPelvis - standPelvis) * kp);
+			return;
+		}
+		const V2 standAt = World::feet(c, r) + V2(HP * 0.5f, 0.0f);
+		pose = clip::mix(clip::standFront(), clip::sitCross(t), k);
+		const V2 standPelvis = solve(clip::standFront(), standAt).pelvis;
+		const V2 sitPelvis(standAt.x, standAt.y - 4.5f);   // high enough that the legs stay above the module's top
+		placePelvis(standPelvis + (sitPelvis - standPelvis) * kp);
+	}
+
+	/// He forgot to jump: out over the gap he looks down, looks at you, falls to the rail below, sits there dazed,
+	/// gets up and shakes it off. Then on from there.
+	void startFall() {
+		fallAt = root;
+		landed = false;
+		path.clear();
+		setState(FALL, 1e9f);
+	}
+	void fall(const World& w) {
+		const float g = 1350.0f, T = std::sqrt(2.0f * ROW / g);   // one row down: 0.75 s
+		const float tLook = 0.6f, tOops = tLook + 0.5f, tFall = tOops + T, tLand = tFall + 0.15f;
+		const float tDazed = tLand + 1.35f, tUp = tDazed + 0.5f, tShake = tUp + 0.6f;
+		const float t = stateTime;
+		if (!w.floor(c, r) || (!landed && !w.floor(c, r + 1))) { hide(); return; }
+		if (t < tLook) { pose = clip::lookDown(clip::smooth01(t / 0.25f), facing); root = fallAt; return; }
+		if (t < tOops) { pose = clip::oops(t - tLook); root = fallAt; return; }
+		// From here he is in the gap, which can be 1 HP: each pose's drawing is centred on the middle of the cell (all
+		// are 14.5 px wide or less). The centring is taken from the poses at rest, so a wobbling head does not slide him.
+		const float cx = World::feet(c, r).x;
+		const float cFall = centring(clip::fallFlail(0.0f, facing));
+		const float cHeap = centring(clip::dazed(0.0f, facing)), cSquat = centring(clip::getUp(facing));
+		const float cStand = centring(clip::standSide(facing));
+		if (t < tFall) {
+			const float ft = t - tOops;
+			pose = clip::fallFlail(ft, facing);
+			root = V2(cx + cFall, fallAt.y + 0.5f * g * ft * ft);
+			return;
+		}
+		if (!landed) { landed = true; r += 1; }
+		const float ground = (r + 1) * ROW;
+		// Lands in the squat he gets up through, shins upright: blending any wider squat into the heap swung the
+		// thighs out level, 2 px past a 1 HP gap's sides
+		if (t < tLand) { pose = clip::getUp(facing); root = V2(cx + cSquat, ground); return; }
+		if (t < tDazed) {
+			const float k = clip::smooth01((t - tLand) / 0.25f);
+			pose = clip::mix(clip::getUp(facing), clip::dazed(t, facing), k);
+			root = V2(cx + cSquat + (cHeap - cSquat) * k, ground);
+			return;
+		}
+		if (t < tUp) {   // up through a squat: feet under him, then stand
+			const float u = (t - tDazed) / 0.5f;
+			if (u < 0.5f) {
+				const float k = clip::smooth01(u * 2.0f);
+				pose = clip::mix(clip::dazed(t, facing), clip::getUp(facing), k);
+				root = V2(cx + cHeap + (cSquat - cHeap) * k, ground);
+			}
+			else {
+				const float k = clip::smooth01(u * 2.0f - 1.0f);
+				pose = clip::mix(clip::getUp(facing), clip::standSide(facing), k);
+				root = V2(cx + cSquat + (cStand - cSquat) * k, ground);
+			}
+			return;
+		}
+		root = V2(cx + cStand, ground);
+		if (t < tShake) { pose = clip::shakeHead(t - tUp, facing); return; }
+		chooseGoal(w);
+	}
+
+	/// Where a path crosses a gap of 1 to 3 cells between two module tops on the same rail, he jumps it: those walk
+	/// legs become a jump and a step to the middle of the landing cell. Now and then he forgets (then the path ends
+	/// there: he falls). Wider gaps he walks across on the rail.
+	void markJumps(const World& w) {
+		std::vector<Leg> out;
+		int cc = c, rr = r;   // where he is before each leg
+		for (size_t i = 0; i < path.size(); ) {
+			const Leg& l = path[i];
+			if (l.kind == Leg::WALK && l.toR == rr && w.onModule(cc, rr) && w.floor(l.toC, rr) && !w.onModule(l.toC, rr)) {
+				const int dir = l.toC - cc;
+				int k = 0;
+				while (k < 3 && i + k < path.size()) {
+					const Leg& g = path[i + k];
+					const int gc = cc + dir * (k + 1);
+					if (g.kind != Leg::WALK || g.toR != rr || g.toC != gc || !w.floor(gc, rr) || w.onModule(gc, rr)) break;
+					k++;
+				}
+				const int land = cc + dir * (k + 1);
+				if (k >= 1 && i + k < path.size() && path[i + k].kind == Leg::WALK && path[i + k].toR == rr && path[i + k].toC == land && w.onModule(land, rr)) {
+					Leg j;
+					j.kind = Leg::JUMP; j.toC = land; j.toR = rr; j.side = (float) dir; j.gapC = cc + dir;
+					j.forgot = rnd.uniform() < FORGET_JUMP;
+					out.push_back(j);
+					if (j.forgot) break;   // he will not get further than the gap
+					Leg step; step.kind = Leg::WALK; step.toC = land; step.toR = rr;
+					out.push_back(step);
+					cc = land; i += (size_t) k + 1;
+					continue;
+				}
+			}
+			out.push_back(l);
+			cc = l.toC; rr = l.toR; i++;
+		}
+		path = out;
+	}
+
+	/// A jump leg: walk to the take-off point, crouch, fly, land. Having forgotten: walk on out over the gap, and fall.
+	void jump(const Leg& l, float dt) {
+		const float dir = l.side, rail = (r + 1) * ROW;
+		facing = dir;
+		const float edgeX = (dir > 0.0f) ? (c + 1) * HP : c * HP;
+		const float landEdgeX = (dir > 0.0f) ? l.toC * HP : (l.toC + 1) * HP;
+		const float takeoffX = edgeX - dir * 3.0f, landX = landEdgeX + dir * 3.0f;
+		if (stage == 0) {
+			const float targetX = l.forgot ? World::feet(l.gapC, r).x : takeoffX;
+			const float step = walkSpeed * dt;
+			walkPhase += step / 22.0f; walkPhase -= std::floor(walkPhase);
+			root.y = rail;
+			if (std::fabs(targetX - root.x) <= step) {
+				root.x = targetX;
+				if (l.forgot) { c = l.gapC; startFall(); return; }
+				stage = 1; legProgress = 0.0f;
+			}
+			else root.x += ((targetX > root.x) ? 1.0f : -1.0f) * step;
+			pose = clip::walk(walkPhase, facing);
+			return;
+		}
+		legProgress += dt;
+		if (stage == 1) {   // crouch
+			pose = clip::mix(clip::standSide(facing), clip::jumpCrouch(facing), clip::smooth01(legProgress / 0.12f));
+			root = V2(takeoffX, rail);
+			if (legProgress >= 0.15f) { stage = 2; legProgress = 0.0f; }
+			return;
+		}
+		if (stage == 2) {   // in the air: a parabola JUMP_HEIGHT px high
+			const float k = std::min(1.0f, legProgress / 0.55f);
+			pose = clip::jumpAir(k, facing);
+			root = V2(takeoffX + (landX - takeoffX) * k, rail - 4.0f * JUMP_HEIGHT * k * (1.0f - k));
+			if (k >= 1.0f) { stage = 3; legProgress = 0.0f; }
+			return;
+		}
+		// stage 3: land and give
+		const float k = legProgress / 0.25f;
+		pose = clip::mix(clip::jumpCrouch(facing), clip::standSide(facing), clip::smooth01(k * 1.3f - 0.3f));
+		root = V2(landX, rail);
+		if (k >= 1.0f) { c = l.toC; nextLeg(); }
 	}
 
 	/// How many cells he can reach from (c, r).
@@ -1039,6 +1413,7 @@ struct Figure {
 
 	/// Picks something to do somewhere reachable: first the kind, then the place, nearer places more often.
 	void chooseGoal(const World& w) {
+		partner = -1; leads = false;   // a pair dance ends when either of them moves on
 		PathMap pm;
 		paths(w, c, r, pm);
 		struct Cand { int c, r; float cost; float facing; };
@@ -1048,12 +1423,19 @@ struct Figure {
 			const float d = pm.dist[w.index(cc, rr)];
 			if (d >= 1e29f) continue;
 			for (int side = -1; side <= 1; side += 2) if (w.occupied(cc + side, rr)) byKind[G_LISTEN].push_back({cc, rr, d, (float) side});
+			// Sitting on a module's side edge: nothing beside it in this row or the next, for the legs to hang in
+			if (w.onModule(cc, rr)) for (int side = -1; side <= 1; side += 2) {
+				if (w.floor(cc + side, rr) && !w.occupied(cc + side, rr + 1)) byKind[G_SIT].push_back({cc, rr, d, (float) side});
+			}
 			if (w.floor(cc + 1, rr)) {
 				byKind[G_HEADBANG].push_back({cc, rr, d, (rnd.uniform() < 0.5f) ? -1.0f : 1.0f});
 				byKind[G_IDLE].push_back({cc, rr, d, 1.0f});
 				byKind[G_DANCE].push_back({cc, rr, d, 1.0f});
 				byKind[G_FLOAT].push_back({cc, rr, d, 1.0f});
-				if (w.onModule(cc, rr) && w.onModule(cc + 1, rr)) byKind[G_TAP].push_back({cc, rr, d, 1.0f});
+				if (w.onModule(cc, rr) && w.onModule(cc + 1, rr)) {
+					byKind[G_TAP].push_back({cc, rr, d, 1.0f});
+					byKind[G_SIT].push_back({cc, rr, d, 0.0f});   // cross-legged
+				}
 				if (w.occupied(cc, rr - 1) || w.occupied(cc + 1, rr - 1)) byKind[G_WAVE].push_back({cc, rr, d, 1.0f});
 			}
 		}
@@ -1062,9 +1444,9 @@ struct Figure {
 		for (float d : pm.dist) if (d < 1e29f) reachable++;
 		if (reachable < 12 && rnd.uniform() < 0.3f) { hide(); leaveFar = true; return; }
 		// With a beat he mostly dances; without one, now and then a floaty dance to nothing.
-		//                                  idle  listen tap   wave  dance float headbang
-		static const float noBeat[NUM_GOALS] = {0.15f, 0.40f, 0.20f, 0.15f, 0.00f, 0.10f, 0.00f};
-		static const float onBeat[NUM_GOALS] = {0.05f, 0.20f, 0.10f, 0.10f, 0.30f, 0.10f, 0.15f};
+		//                                       idle   listen tap    wave   dance  float  headbang sit
+		static const float noBeat[NUM_GOALS] = {0.12f, 0.36f, 0.18f, 0.13f, 0.00f, 0.10f, 0.00f, 0.11f};
+		static const float onBeat[NUM_GOALS] = {0.05f, 0.18f, 0.10f, 0.08f, 0.30f, 0.10f, 0.14f, 0.05f};
 		const float* kindShare = beatPresent ? onBeat : noBeat;
 		float total = 0.0f;
 		for (int k = 0; k < NUM_GOALS; k++) if (!byKind[k].empty()) total += kindShare[k];
@@ -1075,7 +1457,11 @@ struct Figure {
 		const std::vector<Cand>& cands = byKind[kind];
 		float wsum = 0.0f;
 		std::vector<float> weight(cands.size());
-		for (size_t i = 0; i < cands.size(); i++) { weight[i] = 1.0f / (1.0f + cands[i].cost / 150.0f); wsum += weight[i]; }
+		for (size_t i = 0; i < cands.size(); i++) {
+			weight[i] = 1.0f / (1.0f + cands[i].cost / 150.0f);
+			if (kind == G_SIT && cands[i].facing != 0.0f) weight[i] *= 3.0f;   // an edge to sit on, where there is one
+			wsum += weight[i];
+		}
 		float p = rnd.uniform() * wsum;
 		size_t chosen = cands.size() - 1;
 		for (size_t i = 0; i < cands.size(); i++) { p -= weight[i]; if (p <= 0.0f) { chosen = i; break; } }
@@ -1097,6 +1483,7 @@ struct Figure {
 	/// Set off along the path pm found to floor cell (tc, tr), for the goal already set.
 	void followPath(const World& w, const PathMap& pm, int tc, int tr) {
 		path = pathTo(w, pm, tc, tr);
+		markJumps(w);
 		legIndex = 0; legProgress = 0.0f; stage = 0;
 		if (path.empty()) arrive(w); else setState(MOVING, 1e9f);
 	}
@@ -1104,7 +1491,11 @@ struct Figure {
 	/// Seconds these legs take: walking at walkSpeed, climbs at climbSpeed plus the steps to and from the wall.
 	float pathTime(const std::vector<Leg>& legs) const {
 		float t = 0.0f;
-		for (const Leg& l : legs) t += (l.kind == Leg::WALK) ? HP / walkSpeed : std::fabs(l.toY - l.fromY) / climbSpeed + HP / walkSpeed;
+		for (const Leg& l : legs) {
+			if (l.kind == Leg::WALK) t += HP / walkSpeed;
+			else if (l.kind == Leg::JUMP) t += 1.0f;
+			else t += std::fabs(l.toY - l.fromY) / climbSpeed + HP / walkSpeed;
+		}
 		return t;
 	}
 
@@ -1125,6 +1516,17 @@ struct Figure {
 				root = World::feet(c, r) + V2(HP * 0.5f * (1.0f - facing), 0.0f);
 				setState(HEADBANG, beatPeriod * (8.0f + 8.0f * rnd.uniform()));
 				break;
+			case G_SIT:
+				sitSide = (int) listenFacing;
+				sitFrom = root;
+				sitApproach = 0.0f;
+				if (sitSide != 0) {
+					const float edgeX = (sitSide > 0) ? (c + 1) * HP : c * HP;
+					sitApproach = std::fabs(edgeX - sitSide * 4.0f - root.x) / walkSpeed;
+				}
+				else root = World::feet(c, r) + V2(HP * 0.5f, 0.0f);
+				setState(SIT, sitApproach + 6.0f + 9.0f * rnd.uniform());
+				break;
 			default: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); setState(IDLE, 1.5f + 2.0f * rnd.uniform()); break;
 		}
 	}
@@ -1139,7 +1541,7 @@ struct Figure {
 
 	/// Free to stop and greet: on a rail (not climbing), not popping up or shrugging, and not greeted lately.
 	bool canGreet() const {
-		if (!visible || greetCooldown < 40.0f) return false;
+		if (!visible || greetCooldown < 40.0f || partner >= 0) return false;
 		if (std::fabs(root.y - std::round(root.y / ROW) * ROW) > 0.01f) return false;
 		switch (state) {
 			case IDLE: case TAP: case WAVE: case DANCE: case FLOAT: case LISTEN: return true;
@@ -1175,6 +1577,7 @@ struct Figure {
 			if (stage == 0 && w.floor(c, r)) chooseGoal(w); else hide();
 			return;
 		}
+		if (l.kind == Leg::JUMP) { jump(l, dt); return; }
 		if (l.kind == Leg::WALK) {
 			const float targetX = World::feet(l.toC, l.toR).x;
 			facing = (targetX > root.x) ? 1.0f : -1.0f;
@@ -1264,6 +1667,7 @@ static inline bool tryMeet(Figure& a, Figure& b, const World& w) {
 	if (a.meetTimer < MEET_EVERY) return false;
 	a.meetTimer = 0.0f;
 	if (!a.visible || !b.visible || a.sinceWalkOver < MEET_COOLDOWN || a.greetCooldown < MEET_COOLDOWN || b.greetCooldown < 45.0f) return false;
+	if (a.partner >= 0 || b.partner >= 0) return false;
 	// a leaves what he is doing if he stands still; b must stand still too, so the target stays put. Not a shrug:
 	// waiting stretches the state, and a stretched shrug is a slow shrug. Not headbanging: leaving it would snap him
 	// upright in one frame.
@@ -1293,6 +1697,63 @@ static inline bool tryMeet(Figure& a, Figure& b, const World& w) {
 		return true;
 	}
 	return false;
+}
+
+/// Now and then a free figure, a, goes to dance next to one who dances, b: mirrored, on b's beat, and they stop
+/// together. Thought about every 4 s; b keeps dancing until they have danced together for a while.
+static const float JOIN_EVERY = 4.0f, JOIN_CHANCE = 0.4f, JOIN_LONGEST = 15.0f;
+static inline bool tryJoinDance(Figure& a, Figure& b, const World& w) {
+	if (a.joinTimer < JOIN_EVERY) return false;
+	a.joinTimer = 0.0f;
+	if (!a.visible || !b.visible || a.id < 0 || b.id < 0 || a.partner >= 0 || b.partner >= 0) return false;
+	if (b.state != Figure::DANCE && b.state != Figure::FLOAT) return false;
+	const Figure::State s = a.state;
+	if (s != Figure::IDLE && s != Figure::TAP && s != Figure::WAVE && s != Figure::LISTEN && s != Figure::DANCE && s != Figure::FLOAT) return false;
+	if (a.rnd.uniform() >= JOIN_CHANCE) return false;   // before the path search, the costly part
+	// b stands on the line between cells bl and bl + 1; the spots beside him are bl + 2, bl + 3 and bl - 2, bl - 1
+	const int bl = (int) std::floor(b.root.x / HP + 0.5f) - 1;
+	PathMap pm;
+	paths(w, a.c, a.r, pm);
+	const int nearSide = (a.root.x > b.root.x) ? 1 : -1;
+	for (int k = 0; k < 2; k++) {
+		const int side = k ? -nearSide : nearSide;
+		const int sc = (side > 0) ? bl + 2 : bl - 2;
+		if (!w.floor(sc, b.r) || !w.floor(sc + 1, b.r) || pm.dist[w.index(sc, b.r)] >= 1e29f) continue;
+		const float trip = a.pathTime(a.pathTo(w, pm, sc, b.r));
+		if (trip > JOIN_LONGEST) continue;
+		a.partner = b.id; a.leads = false;
+		b.partner = a.id; b.leads = true;
+		b.stateLength = std::max(b.stateLength, b.stateTime + trip + 8.0f);
+		a.goal = (b.state == Figure::DANCE) ? Figure::G_DANCE : Figure::G_FLOAT;
+		a.followPath(w, pm, sc, b.r);
+		// Called after update(): pose him now
+		if (a.state == Figure::MOVING) a.move(w, 0.0f); else a.poseDance();
+		a.solveNow();
+		return true;
+	}
+	return false;
+}
+
+/// Keeps a pair dance in step: the one who joined takes the leader's beat and sway, mirrors him and stops when he
+/// does. Clears the pair when either has moved on. The Rack side calls it for every two figures, each frame.
+static inline void dancePair(Figure& x, Figure& y) {
+	if (x.partner == y.id && y.partner != x.id) { x.partner = -1; x.leads = false; }
+	if (y.partner == x.id && x.partner != y.id) { y.partner = -1; y.leads = false; }
+	if (x.partner != y.id || y.partner != x.id) return;
+	Figure& lead = x.leads ? x : y;
+	Figure& follow = x.leads ? y : x;
+	if (lead.state != Figure::DANCE && lead.state != Figure::FLOAT) {
+		lead.partner = follow.partner = -1;
+		lead.leads = follow.leads = false;
+		return;
+	}
+	if (follow.state != lead.state) return;   // still on his way
+	follow.beatPresent = lead.beatPresent; follow.beatPhase = lead.beatPhase;
+	follow.beatPeriod = lead.beatPeriod; follow.beatCount = lead.beatCount;
+	follow.floatPhase = lead.floatPhase;
+	follow.stateLength = follow.stateTime + (lead.stateLength - lead.stateTime);
+	follow.poseDance();
+	follow.solveNow();
 }
 
 } // namespace autinn_figure

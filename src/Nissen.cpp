@@ -219,6 +219,7 @@ struct NissenOverlay : widget::Widget {
 			// Start just to the right of his own panel; the first pop up finds a free place near there
 			figure.root = fig::V2(home->box.pos.x + home->box.size.x + 7.5f, home->box.pos.y + home->box.size.y);
 			figure.rnd.seed((uint32_t) (module->id * 2654435761u) ^ 0x5bd1e995u);
+			figure.id = module->id;   // to know each other by, when dancing as a pair
 			started = true;
 		}
 		// Rack has no frame duration on its very first frame (NaN): a patch opened at startup is built then, and a NaN
@@ -226,13 +227,18 @@ struct NissenOverlay : widget::Widget {
 		float dt = (float) APP->window->getLastFrameDuration();
 		if (!std::isfinite(dt) || dt < 0.0f) dt = 0.0f;
 		figure.update(world, dt, [this](int i) { return activity(i); }, beat(dt));
-		// Meet the others: greet when close, now and then walk over. Each pair is tried from both sides; the first try
-		// that starts a greeting blocks the second.
+		// Meet the others: greet when close, now and then walk over or join a dance. Each pair is tried from both
+		// sides; the first try that starts something blocks the second.
+		bool partnerHere = false;
 		for (NissenOverlay* other : all()) {
 			if (other == this || !other->started) continue;
 			fig::tryMeet(figure, other->figure, world);
+			fig::tryJoinDance(figure, other->figure, world);
 			fig::tryGreet(figure, other->figure, world);
+			fig::dancePair(figure, other->figure);
+			if (other->figure.id == figure.partner) partnerHere = true;
 		}
+		if (!partnerHere) { figure.partner = -1; figure.leads = false; }   // his partner's module was removed
 		if (figure.visible) {
 			float x0, y0, x1, y1;
 			figure.rig.bounds(x0, y0, x1, y1);
