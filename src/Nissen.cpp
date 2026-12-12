@@ -138,7 +138,8 @@ struct NissenOverlay : widget::Widget {
 	std::vector<Module*> mods;      // parallel to world.modules
 	bool started = false;
 	// What he hears, per module id: last frame's output voltages and a smoothed level 0..1
-	struct Ear { std::vector<float> last; float level = 0.0f; };
+	struct Ear { std::vector<float> last; float level = 0.0f; float peak = 0.0f; };
+	float quietFor = 0.0f;   // seconds every module in the rack has been still
 	std::map<int64_t, Ear> ears;
 
 	// All Nissens in the rack, so they can meet. Only touched from the UI thread. Never freed, so no overlay can
@@ -187,22 +188,47 @@ struct NissenOverlay : widget::Widget {
 	}
 
 	/// How busy module i's outputs are, 0..1: how much they changed since the last frame, smoothed.
+	/// Listens to every module once per frame: how busy its outputs are (frame to frame change; 2 V counts as fully
+	/// busy) and how high they peak (falling back over 0.5 s). Once per frame, because the change is measured
+	/// against the last time: asking twice in a frame would hear no change the second time.
+	void hear(float dt) {
+		float busiest = 0.0f;
+		std::vector<float> now;
+		for (Module* m : mods) {
+			if (!m) continue;
+			Ear& ear = ears[m->id];
+			now.clear();
+			float top = 0.0f;
+			for (Output& out : m->outputs) {
+				if (!out.isConnected()) continue;
+				const int n = std::max(1, out.getChannels());
+				for (int c = 0; c < n; c++) { const float v = out.getVoltage(c); now.push_back(v); top = std::max(top, std::fabs(v)); }
+			}
+			float change = 0.0f;
+			if (now.size() == ear.last.size()) for (size_t k = 0; k < now.size(); k++) change = std::max(change, std::fabs(now[k] - ear.last[k]));
+			ear.last = now;
+			const float target = clamp(change / 2.0f, 0.0f, 1.0f);
+			ear.level += (target - ear.level) * ((target > ear.level) ? 0.5f : 0.05f);
+			ear.peak = std::max(top, ear.peak * std::exp(-dt / 0.5f));
+			busiest = std::max(busiest, ear.level);
+		}
+		// Quiet: nothing in the rack moves more than 0.04 V a frame (a paused engine, or a bypassed patch, too)
+		quietFor = (busiest < 0.02f) ? quietFor + dt : 0.0f;
+		if (ears.size() > 2 * mods.size() + 16) {   // forget modules that are gone
+			std::map<int64_t, Ear> kept;
+			for (Module* m : mods) if (m && ears.count(m->id)) kept[m->id] = ears[m->id];
+			ears.swap(kept);
+		}
+	}
+
 	float activity(int i) {
 		if (i < 0 || i >= (int) mods.size() || !mods[(size_t) i]) return 0.0f;
-		Module* m = mods[(size_t) i];
-		Ear& ear = ears[m->id];
-		std::vector<float> now;
-		for (Output& out : m->outputs) {
-			if (!out.isConnected()) continue;
-			const int n = std::max(1, out.getChannels());
-			for (int c = 0; c < n; c++) now.push_back(out.getVoltage(c));
-		}
-		float change = 0.0f;
-		if (now.size() == ear.last.size()) for (size_t k = 0; k < now.size(); k++) change = std::max(change, std::fabs(now[k] - ear.last[k]));
-		ear.last = now;
-		const float target = clamp(change / 2.0f, 0.0f, 1.0f);   // 2 V of change between frames counts as fully busy
-		ear.level += (target - ear.level) * ((target > ear.level) ? 0.5f : 0.05f);
-		return ear.level;
+		return ears[mods[(size_t) i]->id].level;
+	}
+
+	float loudness(int i) {
+		if (i < 0 || i >= (int) mods.size() || !mods[(size_t) i]) return 0.0f;
+		return ears[mods[(size_t) i]->id].peak;
 	}
 
 	void step() override {
@@ -226,7 +252,8 @@ struct NissenOverlay : widget::Widget {
 		// here stopped the figure's clock for good, so he never popped up.
 		float dt = (float) APP->window->getLastFrameDuration();
 		if (!std::isfinite(dt) || dt < 0.0f) dt = 0.0f;
-		figure.update(world, dt, [this](int i) { return activity(i); }, beat(dt));
+		hear(dt);
+		figure.update(world, dt, [this](int i) { return activity(i); }, beat(dt), quietFor, [this](int i) { return loudness(i); });
 		// Meet the others: greet when close, now and then walk over or join a dance. Each pair is tried from both
 		// sides; the first try that starts something blocks the second.
 		bool partnerHere = false;
@@ -242,7 +269,8 @@ struct NissenOverlay : widget::Widget {
 		if (figure.visible) {
 			float x0, y0, x1, y1;
 			figure.rig.bounds(x0, y0, x1, y1);
-			const float m = 2.0f + fig::characterByKey(module->character.c_str())->margin() * figure.rig.scale;
+			// Zs rise up to 25 px above his head and 13 px to the side when he sleeps
+			const float m = 2.0f + fig::characterByKey(module->character.c_str())->margin() * figure.rig.scale + ((figure.rig.zzz >= 0.0f) ? 25.0f : 0.0f);
 			box = math::Rect(math::Vec(x0 - m, y0 - m), math::Vec(x1 - x0 + 2.0f * m, y1 - y0 + 2.0f * m));
 		}
 		else {

@@ -73,6 +73,8 @@ struct Pose {
 	float shrug = 0.0f;    // shoulders raised, px
 	float scale = 1.0f;    // whole figure, for popping up
 	bool stethoscope = false;
+	bool baton = false;    // conducting: a baton in his right hand (arm 0)
+	float zzz = -1.0f;     // asleep: seconds since he fell asleep, for the Zs rising from his head; < 0 awake
 };
 
 /// Lengths in px. About 45 px tall standing.
@@ -97,6 +99,8 @@ struct Rig {
 	float headR = 4.5f;
 	V2 shoulder[2], elbow[2], hand[2], hip[2], knee[2], foot[2];
 	bool stethoscope = false;
+	bool baton = false;
+	float zzz = -1.0f;
 	float lineHalf = 1.3f;    // half the drawn line width, for size checks
 	// Follow-through, for characters that want it (set by Figure from how the body moves): hair swings behind the
 	// head (radians, + towards screen right) and a skirt flares (0..1).
@@ -134,9 +138,21 @@ static inline V2 limbDir(const Pose& p, int i, float a) {
 }
 
 /// Pose to points. root is where the lowest foot touches: the figure is placed so its lowest foot is at root.y.
+/// The baton's tip: 7 px from the hand, pointing mostly up and tilted with the forearm (two parts up to one part
+/// forearm), as a conductor's wrist holds it. Along the forearm it stuck 7 px out sideways on the outward stroke.
+static inline V2 batonTip(const Rig& r) {
+	V2 f = r.hand[0] - r.elbow[0];
+	const float l = std::sqrt(f.x * f.x + f.y * f.y);
+	if (l > 1e-3f) f = f * (1.0f / l);
+	V2 d = f + V2(0.0f, -2.0f);
+	const float dl = std::sqrt(d.x * d.x + d.y * d.y);
+	d = (dl > 1e-3f) ? d * (1.0f / dl) : V2(0.0f, -1.0f);
+	return r.hand[0] + d * (7.0f * r.scale);
+}
+
 static inline Rig solve(const Pose& p, V2 root, const Dims& d = Dims()) {
 	Rig r;
-	r.view = p.view; r.facing = p.facing; r.scale = p.scale; r.stethoscope = p.stethoscope;
+	r.view = p.view; r.facing = p.facing; r.scale = p.scale; r.stethoscope = p.stethoscope; r.baton = p.baton; r.zzz = p.zzz;
 	const float s = p.scale;
 	// Legs from a pelvis at (0, 0) first, then shift so the lowest foot is at root.
 	V2 pelvis(0.0f, 0.0f);
@@ -191,6 +207,32 @@ struct Character {
 };
 
 /// A plain stick man: dark outline under a light line, so he shows on dark and light backgrounds alike.
+/// A conductor's baton in his right hand (arm 0): light with a dark outline, like the other lines.
+static inline void drawBaton(Pen& pen, const Rig& r) {
+	const float s = r.scale;
+	pen.beginPath(); pen.moveTo(r.hand[0]); pen.lineTo(batonTip(r));
+	pen.strokeColor(0.05f, 0.05f, 0.05f, 0.9f); pen.strokeWidth(1.7f * s); pen.stroke();
+	pen.strokeColor(0.97f, 0.95f, 0.88f, 1.0f); pen.strokeWidth(0.7f * s); pen.stroke();
+}
+
+/// Asleep: three Zs rising from his head, one after another, growing and fading. Each takes 3 s to rise 16 px.
+static inline void drawZzz(Pen& pen, const Rig& r) {
+	const float s = r.scale;
+	for (int i = 0; i < 3; i++) {
+		const float k = std::fmod(r.zzz / 3.0f + i / 3.0f, 1.0f);   // 0..1 along its way up
+		const float size = (1.2f + 1.3f * k) * s;
+		const float alpha = std::sin(PI_F * k);
+		const V2 c = r.headCentre + V2((5.0f + 6.0f * k) * s, (-6.0f - 16.0f * k) * s);
+		for (int pass = 0; pass < 2; pass++) {
+			pen.beginPath();
+			pen.moveTo(c + V2(-size, -size)); pen.lineTo(c + V2(size, -size)); pen.lineTo(c + V2(-size, size)); pen.lineTo(c + V2(size, size));
+			if (pass == 0) { pen.strokeColor(0.05f, 0.05f, 0.05f, 0.9f * alpha); pen.strokeWidth(1.6f * s); }
+			else { pen.strokeColor(0.92f, 0.92f, 0.92f, alpha); pen.strokeWidth(0.7f * s); }
+			pen.stroke();
+		}
+	}
+}
+
 struct StickMan : Character {
 	const char* key() const override { return keys::STICKMAN; }
 	const char* label() const override { return "Stick man"; }
@@ -231,6 +273,8 @@ struct StickMan : Character {
 		if (r.stethoscope) drawStethoscope(pen, r);
 		// Head filled, so the background does not show through the face
 		pen.beginPath(); pen.circle(r.headCentre, r.headR - 0.6f * s); pen.fillColor(0.92f, 0.92f, 0.92f, 1.0f); pen.fill();
+		if (r.baton) drawBaton(pen, r);
+		if (r.zzz >= 0.0f) drawZzz(pen, r);
 	}
 
 	/// Shared prop: tubes from the ears to the chest piece in the near hand. Other characters can call it too.
@@ -301,6 +345,8 @@ struct Dancer : StickMan {
 		pen.beginPath(); pen.circle(r.headCentre, r.headR - 0.6f * s); fillWith(pen, dancer_look::SKIN);
 		if (!side) flick(pen, r);
 		hairCap(pen, r);
+		if (r.baton) drawBaton(pen, r);
+		if (r.zzz >= 0.0f) drawZzz(pen, r);
 	}
 
 	static float clampf(float v, float lo, float hi) { return std::min(hi, std::max(lo, v)); }
@@ -427,6 +473,11 @@ static inline const Character* characterByKey(const char* key) {
 // ---------------------------------------------------------------------------------------------------------------------
 
 namespace clip {
+// Conducting: upper arm and elbow on beats 1..4, solved for the hand low in front, across the chest, out to his
+// right and up (an angle-guessed 'in' stroke never came in: its forearm still pointed out)
+static const float CONDUCT_KEYS[8] = {0.58f, -1.07f, 0.33f, -1.76f, 1.50f, -1.58f, 2.05f, 1.89f};
+static const float MOON_LEGS[3] = {0.25f, -0.12f, 0.7f};   // bent leg's thigh, straight leg's thigh, bent knee
+static const float EARS_U0 = 2.58f, EARS_E0 = 2.07f, EARS_U1 = 2.5f, EARS_E1 = 2.15f;   // hands on the head (fitted to 0.03 px)
 
 static inline float wave01(float t) { return 0.5f - 0.5f * std::cos(2.0f * PI_F * t); }
 
@@ -700,6 +751,83 @@ static inline Pose standFront() {
 	return p;
 }
 
+// ---- Robot dance, moonwalk, conducting ----
+
+/// Robot dance, front view: stiff poses that snap into place on each beat (in its first 12 %) and hold; the head
+/// ticks from side to side and a knee pops on the off-beat.
+static inline Pose robot(float beat, uint32_t count) {
+	Pose p; p.view = VIEW_FRONT;
+	struct Arms { float u0, e0, u1, e1; };
+	static const Arms moves[4] = {
+		{1.57f, 1.57f, 1.57f, 1.57f},     // upper arms out, forearms up
+		{1.57f, 1.57f, 1.57f, -1.57f},    // one forearm up, one down
+		{0.8f, -2.37f, 0.8f, -2.37f},     // forearms across the belly
+		{1.57f, -1.57f, 1.57f, 1.57f}};   // the other one up
+	const Arms& a = moves[(count + 3) % 4];   // the move before
+	const Arms& b = moves[count % 4];
+	const float t = smooth01(beat / 0.12f);
+	const float e0 = inwardElbow(a.u0, a.e0, b.u0, b.e0), e1 = inwardElbow(a.u1, a.e1, b.u1, b.e1);
+	p.upperArm[0] = a.u0 + (b.u0 - a.u0) * t; p.elbow[0] = a.e0 + (e0 - a.e0) * t;
+	p.upperArm[1] = a.u1 + (b.u1 - a.u1) * t; p.elbow[1] = a.e1 + (e1 - a.e1) * t;
+	const float tick = (count % 2) ? 0.12f : -0.12f;
+	p.head = -tick + 2.0f * tick * t;
+	const float pop = smooth01((beat - 0.5f) / 0.06f) * (1.0f - smooth01((beat - 0.8f) / 0.06f));
+	p.thigh[0] = p.thigh[1] = 0.04f;
+	p.knee[count % 2] = 0.4f * pop;
+	return p;
+}
+
+/// Moonwalk, side view: one knee bent with the heel up, the other leg straight and sliding back; they swap on each
+/// beat. The body glides backwards: Figure moves him.
+static inline Pose moonwalk(float beat, uint32_t count, float facing) {
+	Pose p = standSide(facing);
+	p.lean = 0.08f;
+	const float t = smooth01(beat / 0.15f);   // swap legs quickly at the start of the beat
+	const int bent = (int) (count % 2), straight = 1 - bent;
+	const float fwd = MOON_LEGS[0], back = MOON_LEGS[1], bend = MOON_LEGS[2];
+	p.thigh[bent] = fwd * t + back * (1.0f - t); p.knee[bent] = bend * t + 0.05f * (1.0f - t);
+	p.thigh[straight] = back * t + fwd * (1.0f - t); p.knee[straight] = 0.05f * t + bend * (1.0f - t);
+	p.upperArm[0] = 0.15f + 0.08f * std::sin(PI_F * beat); p.elbow[0] = 0.7f;   // arms loose and close
+	p.upperArm[1] = -0.25f; p.elbow[1] = 0.6f;
+	return p;
+}
+
+/// Conducting 4/4, front view, a baton in his right hand (arm 0, on screen left): down, in, out, up. Each stroke
+/// speeds up into its beat and rebounds a little. The left hand comes up on beats 7 and 8 of every 8, to cue.
+static inline Pose conduct(float beat, uint32_t count) {
+	Pose p; p.view = VIEW_FRONT; p.baton = true;
+	struct Key { float u, e; };
+	static const Key keys[4] = {{CONDUCT_KEYS[0], CONDUCT_KEYS[1]}, {CONDUCT_KEYS[2], CONDUCT_KEYS[3]}, {CONDUCT_KEYS[4], CONDUCT_KEYS[5]}, {CONDUCT_KEYS[6], CONDUCT_KEYS[7]}};   // where the hand is on beats 1..4
+	const Key& a = keys[(count + 3) % 4];
+	const Key& b = keys[count % 4];
+	// From the last beat's place to this beat's: arriving fast, on the beat (beat 0 is the arrival)
+	const Key& c = keys[(count + 1) % 4];
+	const float k = beat * beat;
+	const float ce = inwardElbow(b.u, b.e, c.u, c.e);   // the forearm turns round the inside (see inwardElbow)
+	p.upperArm[0] = b.u + (c.u - b.u) * k + 0.15f * std::sin(PI_F * std::min(1.0f, beat / 0.3f));
+	p.elbow[0] = b.e + (ce - b.e) * k;
+	(void) a;
+	const float cue = smooth01(((float) (count % 8) + beat - 6.0f) / 0.5f) * (1.0f - smooth01(((float) (count % 8) + beat - 7.6f) / 0.4f));
+	// The cueing hand comes up in front of the chest: the forearm folds up while the arm passes the shoulder (straight
+	// up it swung out level, 16 px)
+	p.upperArm[1] = 0.25f + 1.75f * cue; p.elbow[1] = 0.4f + 0.4f * cue + 1.6f * std::sin(PI_F * std::sqrt(cue));   // folds early
+	p.head = 0.05f * (1.0f - beat);
+	return p;
+}
+
+// ---- Too loud, and asleep ----
+
+/// Hands over his ears, leaning back from the module, head shaking. Side view.
+static inline Pose ears(float t, float facing) {
+	Pose p = standSide(facing);
+	p.lean = -0.18f;
+	p.head = -0.1f + 0.06f * std::sin(25.0f * t);
+	p.upperArm[0] = EARS_U0; p.elbow[0] = EARS_E0;
+	p.upperArm[1] = EARS_U1; p.elbow[1] = EARS_E1;
+	p.thigh[0] = 0.1f; p.knee[0] = 0.2f; p.thigh[1] = -0.1f; p.knee[1] = 0.1f;
+	return p;
+}
+
 // ---- Sitting ----
 
 /// On a module's side edge, facing out over the drop: thighs along the top, legs hanging, feet swinging in turn.
@@ -946,6 +1074,10 @@ struct Random {
 };
 
 static const float FORGET_JUMP = 0.125f;   // he forgets 1 in 8 jumps
+static const float MOON_STRIDE = 8.0f;     // px gliding per beat
+static const float LOUD_VOLTS = 8.0f;      // peaks this high (and busy, like audio) make him cover his ears
+static const float QUIET_FOR_SLEEP = 30.0f;   // seconds of a quiet rack before he gets sleepy
+static const float SLEEP_LONGEST = 90.0f;     // then he wakes anyway, and may doze off again
 static const float JUMP_HEIGHT = 16.0f;    // px
 
 /// What the Rack side hears on the module's BEAT input.
@@ -956,8 +1088,11 @@ struct Beat {
 	uint32_t count = 0;      // beats so far
 };
 
+/// For callers that do not measure loudness.
+struct NoLevel { float operator()(int) const { return 0.0f; } };
+
 struct Figure {
-	enum State { HIDDEN, POP, IDLE, MOVING, LISTEN, SHRUG, TAP, WAVE, DANCE, FLOAT, HEADBANG, GREET, SIT, FALL };
+	enum State { HIDDEN, POP, IDLE, MOVING, LISTEN, SHRUG, TAP, WAVE, DANCE, FLOAT, HEADBANG, GREET, SIT, FALL, ROBOT, MOONWALK, CONDUCT, EARS };
 	State state = HIDDEN;
 	float stateTime = 0.0f, stateLength = 0.6f;
 	int c = 0, r = 0;            // floor cell he stands on (when not moving)
@@ -968,7 +1103,7 @@ struct Figure {
 	size_t legIndex = 0;
 	float legProgress = 0.0f;    // px done of the current leg
 	int stage = 0;               // climbs: 0 = to the wall, 1 = up/down, 2 = step off
-	enum Goal { G_IDLE = 0, G_LISTEN = 1, G_TAP = 2, G_WAVE = 3, G_DANCE = 4, G_FLOAT = 5, G_HEADBANG = 6, G_SIT = 7, NUM_GOALS = 8 } goal = G_IDLE;
+	enum Goal { G_IDLE, G_LISTEN, G_TAP, G_WAVE, G_DANCE, G_FLOAT, G_HEADBANG, G_SIT, G_ROBOT, G_MOONWALK, G_CONDUCT, G_SLEEP, NUM_GOALS } goal = G_IDLE;
 	int listenModule = -1;       // index into World::modules while listening
 	float listenFacing = 1.0f;
 	float heard = 0.0f;          // the most activity heard during this listen
@@ -994,6 +1129,13 @@ struct Figure {
 	int64_t id = -1, partner = -1;
 	bool leads = false;          // in a pair: the one who was dancing first; the other mirrors him
 	float joinTimer = 0.0f;      // seconds since he last thought about joining a dance
+	// Moonwalk: gliding back and forth over three cells starting at moonX0
+	float moonX0 = 0.0f, moonBeats = 0.0f;
+	// Too loud, and asleep
+	float loudFor = 0.0f;        // seconds the module he listens to has been very loud
+	float quiet = 0.0f;          // seconds the whole rack has been quiet (from the Rack side)
+	bool sleeping = false, waking = false;
+	float wakeAt = 0.0f;         // stateTime when he woke up
 	float greetCooldown = 30.0f; // seconds since he last greeted someone
 	float sinceWalkOver = 60.0f; // seconds since he last walked over to meet someone
 	float meetTimer = 0.0f;      // seconds since he last thought about walking over
@@ -1007,8 +1149,10 @@ struct Figure {
 	float climbSpeed = 90.0f;     // a 380 px row in about 4 s
 
 	/// activity(i) gives 0..1 for how busy module i's outputs are (the Rack side measures it). beat: the BEAT input.
-	template <typename Activity>
-	void update(const World& w, float dt, Activity activity, const Beat& beat = Beat()) {
+	/// activity(i) gives 0..1 for how busy module i's outputs are, level(i) their peak in volts lately (the Rack side
+	/// measures both). quietFor: seconds the whole rack has been quiet.
+	template <typename Activity, typename Level = NoLevel>
+	void update(const World& w, float dt, Activity activity, const Beat& beat = Beat(), float quietFor = 0.0f, Level level = Level()) {
 		// Not a number fails every comparison, so std::max/min would pass it on, and stateTime would stay NaN for good
 		if (!(dt > 0.0f)) dt = 0.0f;
 		dt = std::min(dt, 0.1f);
@@ -1017,12 +1161,13 @@ struct Figure {
 		sinceWalkOver += dt;
 		meetTimer += dt;
 		joinTimer += dt;
+		quiet = quietFor;
 		advanceBeat(beat, dt);
 		// When the state changes during a frame, the new state runs once more at once (with no time passing), so it
 		// is not drawn for a frame with the old state's pose: a greeting pose on a walk is 15.5 px wide from the side.
 		for (int pass = 0; pass < 3; pass++) {
 			const State before = state;
-			runState(w, (pass == 0) ? dt : 0.0f, activity);
+			runState(w, (pass == 0) ? dt : 0.0f, activity, level);
 			if (state == before) break;
 		}
 		if (state != HIDDEN) {
@@ -1037,8 +1182,8 @@ struct Figure {
 	}
 
 	/// One frame of the current state: its pose, and what comes next.
-	template <typename Activity>
-	void runState(const World& w, float dt, Activity& activity) {
+	template <typename Activity, typename Level>
+	void runState(const World& w, float dt, Activity& activity, Level& level) {
 		switch (state) {
 			case HIDDEN:
 				visible = false;
@@ -1074,7 +1219,38 @@ struct Figure {
 				break;
 			case SIT:
 				if (!sitValid(w)) { hide(); break; }
+				// Asleep: wakes when the rack makes a sound, or after a while anyway; stretches, then gets up
+				if (sleeping && !waking && (quiet < 0.5f || stateTime - sitApproach > SLEEP_LONGEST)) {
+					waking = true; wakeAt = stateTime; stateLength = stateTime + 1.7f;
+				}
 				poseSit();
+				if (stateTime >= stateLength) { sleeping = waking = false; chooseGoal(w); }
+				break;
+			case ROBOT:
+				poseDance();
+				if (!standingValid(w, true)) { hide(); break; }
+				if (stateTime >= stateLength) chooseGoal(w);
+				break;
+			case CONDUCT:
+				pose = clip::conduct(beatPhase, beatCount);
+				if (!standingValid(w, true)) { hide(); break; }
+				if (stateTime >= stateLength) chooseGoal(w);
+				break;
+			case MOONWALK: {
+				// Glides MOON_STRIDE px per beat over three cells and back: facing away from where he glides
+				moonBeats += dt / beatPeriod;
+				const float span = 2.0f * HP, d = std::fmod(MOON_STRIDE * moonBeats, 2.0f * span);
+				const bool out = d < span;
+				root = V2(moonX0 + (out ? d : 2.0f * span - d), (r + 1) * ROW);
+				facing = out ? -1.0f : 1.0f;
+				pose = clip::moonwalk(beatPhase, beatCount, facing);
+				const int c0 = (int) std::floor(moonX0 / HP);
+				if (!w.floor(c0, r) || !w.floor(c0 + 1, r) || !w.floor(c0 + 2, r)) { hide(); break; }
+				if (stateTime >= stateLength) { c = (int) std::floor(root.x / HP); chooseGoal(w); }
+			} break;
+			case EARS:
+				pose = clip::ears(stateTime, facing);
+				if (!standingValid(w, false)) { hide(); break; }
 				if (stateTime >= stateLength) chooseGoal(w);
 				break;
 			case FALL:
@@ -1104,6 +1280,9 @@ struct Figure {
 				if (!standingValid(w, false) || target < 0) { hide(); break; }
 				const float a = activity(target);
 				heard = std::max(heard, a);
+				// Very loud (hot audio, 8 V peaks): he covers his ears
+				loudFor = (level(target) >= LOUD_VOLTS && a >= 0.5f) ? loudFor + dt : 0.0f;
+				if (loudFor >= 0.4f) { loudFor = 0.0f; facing = listenFacing; setState(EARS, 1.5f + rnd.uniform()); pose = clip::ears(0.0f, facing); break; }
 				pose = clip::listen(stateTime, listenFacing, a);
 				// Stand so the chest piece touches the module's side
 				placeForListen();
@@ -1194,7 +1373,7 @@ struct Figure {
 	/// Dancing, alone or in a pair. In a pair the one who joined mirrors the one who leads, on his beat (dancePair
 	/// copies it over each frame).
 	void poseDance() {
-		pose = (state == DANCE) ? clip::danceRhythmic(beatPhase, beatCount) : clip::danceFloaty(floatPhase);
+		pose = (state == DANCE) ? clip::danceRhythmic(beatPhase, beatCount) : (state == ROBOT) ? clip::robot(beatPhase, beatCount) : clip::danceFloaty(floatPhase);
 		if (partner >= 0 && !leads) pose = clip::mirror(pose);
 	}
 
@@ -1208,8 +1387,15 @@ struct Figure {
 		return w.onModule(c, r) && w.floor(c + sitSide, r) && !w.occupied(c + sitSide, r + 1);
 	}
 
-	/// Sitting: walk the last few px to the edge (edge only), sit down over 0.5 s, sit, stand up over the last 0.5 s.
+	/// Sitting (or asleep sitting): as sitPose, plus the Zs once he is fast asleep.
 	void poseSit() {
+		sitPose();
+		const float t = stateTime - sitApproach;
+		pose.zzz = (sleeping && !waking && t > 2.0f) ? t - 2.0f : -1.0f;
+	}
+
+	/// Sitting: walk the last few px to the edge (edge only), sit down over 0.5 s, sit, stand up over the last 0.5 s.
+	void sitPose() {
 		const float t = stateTime - sitApproach, sitLength = stateLength - sitApproach;
 		// Feet swing on the beat when there is one: each foot once per two beats, in turn
 		const float swing = beatPresent ? 0.5f * ((float) (beatCount % 2) + beatPhase) : 0.6f * stateTime;
@@ -1217,6 +1403,18 @@ struct Figure {
 		// The pelvis follows late (k cubed): the legs swing out over the edge before he settles. Lowering it with k
 		// dipped the feet 1.95 px into the module he sits on.
 		const float kp = k * k * k;
+		// Asleep: dozes off over 1.5 s after sitting down; on waking, a stretch (0.4 s up, 0.4 s held, 0.4 s down)
+		float sleepK = 0.0f, stretchK = 0.0f;
+		if (sleeping) {
+			const float asleep = clip::smooth01((t - 0.5f) / 1.5f);
+			if (!waking) sleepK = asleep;
+			else {
+				const float wt = stateTime - wakeAt;
+				sleepK = asleep * (1.0f - clip::smooth01(wt / 0.4f));
+				stretchK = clip::smooth01(wt / 0.4f) * (1.0f - clip::smooth01((wt - 0.8f) / 0.4f));
+			}
+		}
+		const float breath = std::sin(2.0f * PI_F * stateTime / 3.5f);
 		if (sitSide != 0) {
 			facing = (float) sitSide;
 			const float edgeX = (sitSide > 0) ? (c + 1) * HP : c * HP;
@@ -1228,6 +1426,15 @@ struct Figure {
 				return;
 			}
 			pose = clip::mix(clip::standSide(facing), clip::sitEdge(t, swing, facing), k);
+			if (sleepK > 0.0f || stretchK > 0.0f) {
+				Pose asleep = pose;
+				asleep.head = 0.7f; asleep.lean = 0.17f + 0.03f * breath;   // head drops forward
+				for (int i = 0; i < 2; i++) asleep.knee[i] = asleep.thigh[i] - 0.1f;   // feet still
+				Pose stretch = pose;
+				stretch.head = -0.15f; stretch.lean = -0.05f;
+				stretch.upperArm[0] = stretch.upperArm[1] = 2.7f; stretch.elbow[0] = stretch.elbow[1] = 0.1f;
+				pose = clip::mix(clip::mix(pose, asleep, sleepK), stretch, stretchK);
+			}
 			// Bottom on the module's top, just in from the edge; thighs out over it
 			const V2 standPelvis = solve(clip::standSide(facing), standAt).pelvis;
 			const V2 sitPelvis(edgeX - sitSide * 2.5f, (r + 1) * ROW - 1.5f);
@@ -1236,6 +1443,17 @@ struct Figure {
 		}
 		const V2 standAt = World::feet(c, r) + V2(HP * 0.5f, 0.0f);
 		pose = clip::mix(clip::standFront(), clip::sitCross(t), k);
+		if (sleepK > 0.0f || stretchK > 0.0f) {
+			Pose asleep = pose;
+			asleep.head = 0.45f; asleep.lean = 0.0f; asleep.shrug = 0.5f * breath;   // head to one side, breathing
+			for (int i = 0; i < 2; i++) { asleep.upperArm[i] = 0.4f; asleep.elbow[i] = -1.0f; }   // hands in the lap
+			Pose stretch = pose;
+			stretch.head = -0.1f;
+			// Hands up in front of the chest, not out to the sides (out they reached 1.7 px behind the modules
+			// beside him): the elbow turns round the inside, see inwardElbow
+			for (int i = 0; i < 2; i++) { stretch.upperArm[i] = 2.95f; stretch.elbow[i] = clip::inwardElbow(asleep.upperArm[i], asleep.elbow[i], 2.95f, 0.0f); }
+			pose = clip::mix(clip::mix(pose, asleep, sleepK), stretch, stretchK);
+		}
 		const V2 standPelvis = solve(clip::standFront(), standAt).pelvis;
 		const V2 sitPelvis(standAt.x, standAt.y - 4.5f);   // high enough that the legs stay above the module's top
 		placePelvis(standPelvis + (sitPelvis - standPelvis) * kp);
@@ -1425,16 +1643,20 @@ struct Figure {
 			for (int side = -1; side <= 1; side += 2) if (w.occupied(cc + side, rr)) byKind[G_LISTEN].push_back({cc, rr, d, (float) side});
 			// Sitting on a module's side edge: nothing beside it in this row or the next, for the legs to hang in
 			if (w.onModule(cc, rr)) for (int side = -1; side <= 1; side += 2) {
-				if (w.floor(cc + side, rr) && !w.occupied(cc + side, rr + 1)) byKind[G_SIT].push_back({cc, rr, d, (float) side});
+				if (w.floor(cc + side, rr) && !w.occupied(cc + side, rr + 1)) { byKind[G_SIT].push_back({cc, rr, d, (float) side}); byKind[G_SLEEP].push_back({cc, rr, d, (float) side}); }
 			}
 			if (w.floor(cc + 1, rr)) {
 				byKind[G_HEADBANG].push_back({cc, rr, d, (rnd.uniform() < 0.5f) ? -1.0f : 1.0f});
 				byKind[G_IDLE].push_back({cc, rr, d, 1.0f});
 				byKind[G_DANCE].push_back({cc, rr, d, 1.0f});
 				byKind[G_FLOAT].push_back({cc, rr, d, 1.0f});
+				byKind[G_ROBOT].push_back({cc, rr, d, 1.0f});
+				byKind[G_CONDUCT].push_back({cc, rr, d, 1.0f});
+				if (w.floor(cc + 2, rr)) byKind[G_MOONWALK].push_back({cc, rr, d, 1.0f});   // three cells to glide over
 				if (w.onModule(cc, rr) && w.onModule(cc + 1, rr)) {
 					byKind[G_TAP].push_back({cc, rr, d, 1.0f});
 					byKind[G_SIT].push_back({cc, rr, d, 0.0f});   // cross-legged
+					byKind[G_SLEEP].push_back({cc, rr, d, 0.0f});
 				}
 				if (w.occupied(cc, rr - 1) || w.occupied(cc + 1, rr - 1)) byKind[G_WAVE].push_back({cc, rr, d, 1.0f});
 			}
@@ -1444,10 +1666,12 @@ struct Figure {
 		for (float d : pm.dist) if (d < 1e29f) reachable++;
 		if (reachable < 12 && rnd.uniform() < 0.3f) { hide(); leaveFar = true; return; }
 		// With a beat he mostly dances; without one, now and then a floaty dance to nothing.
-		//                                       idle   listen tap    wave   dance  float  headbang sit
-		static const float noBeat[NUM_GOALS] = {0.12f, 0.36f, 0.18f, 0.13f, 0.00f, 0.10f, 0.00f, 0.11f};
-		static const float onBeat[NUM_GOALS] = {0.05f, 0.18f, 0.10f, 0.08f, 0.30f, 0.10f, 0.14f, 0.05f};
-		const float* kindShare = beatPresent ? onBeat : noBeat;
+		// When the whole rack has been quiet a while he mostly falls asleep.
+		//                                       idle   listen tap    wave   dance  float  headbang sit    robot  moon   conduct sleep
+		static const float noBeat[NUM_GOALS] = {0.10f, 0.33f, 0.15f, 0.11f, 0.00f, 0.08f, 0.00f, 0.10f, 0.04f, 0.04f, 0.03f, 0.00f};
+		static const float onBeat[NUM_GOALS] = {0.04f, 0.14f, 0.08f, 0.06f, 0.20f, 0.08f, 0.10f, 0.04f, 0.10f, 0.08f, 0.08f, 0.00f};
+		static const float hushed[NUM_GOALS] = {0.05f, 0.05f, 0.00f, 0.05f, 0.00f, 0.00f, 0.00f, 0.10f, 0.00f, 0.00f, 0.00f, 0.75f};
+		const float* kindShare = (quiet > QUIET_FOR_SLEEP) ? hushed : beatPresent ? onBeat : noBeat;
 		float total = 0.0f;
 		for (int k = 0; k < NUM_GOALS; k++) if (!byKind[k].empty()) total += kindShare[k];
 		if (total <= 0.0f) { setState(IDLE, 2.0f); return; }
@@ -1459,7 +1683,7 @@ struct Figure {
 		std::vector<float> weight(cands.size());
 		for (size_t i = 0; i < cands.size(); i++) {
 			weight[i] = 1.0f / (1.0f + cands[i].cost / 150.0f);
-			if (kind == G_SIT && cands[i].facing != 0.0f) weight[i] *= 3.0f;   // an edge to sit on, where there is one
+			if ((kind == G_SIT || kind == G_SLEEP) && cands[i].facing != 0.0f) weight[i] *= 3.0f;   // an edge to sit on, where there is one
 			wsum += weight[i];
 		}
 		float p = rnd.uniform() * wsum;
@@ -1506,17 +1730,26 @@ struct Figure {
 				listenModule = w.moduleAt(c + (int) listenFacing, r);
 				setState(LISTEN, 3.0f + 3.0f * rnd.uniform());
 				break;
-			case G_TAP: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); setState(TAP, 2.0f + 2.0f * rnd.uniform()); break;
+			case G_TAP: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); setState(TAP, 6.0f + 6.0f * rnd.uniform()); break;
 			case G_WAVE: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); waveArm = (rnd.uniform() < 0.5f) ? 0 : 1; setState(WAVE, 2.0f + 1.5f * rnd.uniform()); break;
-			case G_DANCE: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); setState(DANCE, beatPeriod * (12.0f + 8.0f * rnd.uniform())); break;
-			case G_FLOAT: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); floatPhase = 0.0f; setState(FLOAT, 8.0f + 6.0f * rnd.uniform()); break;
+			case G_DANCE: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); setState(DANCE, beatPeriod * (36.0f + 24.0f * rnd.uniform())); break;
+			case G_FLOAT: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); floatPhase = 0.0f; setState(FLOAT, 24.0f + 18.0f * rnd.uniform()); break;
 			case G_HEADBANG:
 				// Side view, but he leans 14 px forward: he stands in the back one of two cells and bangs into the other
 				facing = listenFacing;
 				root = World::feet(c, r) + V2(HP * 0.5f * (1.0f - facing), 0.0f);
-				setState(HEADBANG, beatPeriod * (8.0f + 8.0f * rnd.uniform()));
+				setState(HEADBANG, beatPeriod * (24.0f + 24.0f * rnd.uniform()));
 				break;
+			case G_ROBOT: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); setState(ROBOT, beatPeriod * (36.0f + 24.0f * rnd.uniform())); break;
+			case G_CONDUCT: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); setState(CONDUCT, beatPeriod * 4.0f * (8.0f + (float) (int) (8.0f * rnd.uniform()))); break;
+			case G_MOONWALK:
+				moonX0 = World::feet(c, r).x; moonBeats = 0.0f;
+				root = World::feet(c, r);
+				setState(MOONWALK, beatPeriod * (24.0f + 24.0f * rnd.uniform()));
+				break;
+			case G_SLEEP:
 			case G_SIT:
+				sleeping = (goal == G_SLEEP); waking = false;
 				sitSide = (int) listenFacing;
 				sitFrom = root;
 				sitApproach = 0.0f;
@@ -1525,7 +1758,7 @@ struct Figure {
 					sitApproach = std::fabs(edgeX - sitSide * 4.0f - root.x) / walkSpeed;
 				}
 				else root = World::feet(c, r) + V2(HP * 0.5f, 0.0f);
-				setState(SIT, sitApproach + 6.0f + 9.0f * rnd.uniform());
+				setState(SIT, sitApproach + (sleeping ? 1e6f : 6.0f + 9.0f * rnd.uniform()));   // asleep: until he wakes
 				break;
 			default: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); setState(IDLE, 1.5f + 2.0f * rnd.uniform()); break;
 		}
@@ -1544,7 +1777,7 @@ struct Figure {
 		if (!visible || greetCooldown < 40.0f || partner >= 0) return false;
 		if (std::fabs(root.y - std::round(root.y / ROW) * ROW) > 0.01f) return false;
 		switch (state) {
-			case IDLE: case TAP: case WAVE: case DANCE: case FLOAT: case LISTEN: return true;
+			case IDLE: case TAP: case WAVE: case DANCE: case FLOAT: case LISTEN: case ROBOT: case CONDUCT: return true;
 			case MOVING: return legIndex < path.size() && (path[legIndex].kind == Leg::WALK || stage != 1);
 			default: return false;
 		}
@@ -1671,7 +1904,7 @@ static inline bool tryMeet(Figure& a, Figure& b, const World& w) {
 	// a leaves what he is doing if he stands still; b must stand still too, so the target stays put. Not a shrug:
 	// waiting stretches the state, and a stretched shrug is a slow shrug. Not headbanging: leaving it would snap him
 	// upright in one frame.
-	auto standing = [](Figure::State s) { return s == Figure::IDLE || s == Figure::TAP || s == Figure::WAVE || s == Figure::DANCE || s == Figure::FLOAT || s == Figure::LISTEN; };
+	auto standing = [](Figure::State s) { return s == Figure::IDLE || s == Figure::TAP || s == Figure::WAVE || s == Figure::DANCE || s == Figure::FLOAT || s == Figure::LISTEN || s == Figure::ROBOT || s == Figure::CONDUCT; };
 	if (!standing(a.state) || !standing(b.state)) return false;
 	if (a.rnd.uniform() >= MEET_CHANCE) return false;   // before the path search, the costly part
 	PathMap pm;
@@ -1706,7 +1939,7 @@ static inline bool tryJoinDance(Figure& a, Figure& b, const World& w) {
 	if (a.joinTimer < JOIN_EVERY) return false;
 	a.joinTimer = 0.0f;
 	if (!a.visible || !b.visible || a.id < 0 || b.id < 0 || a.partner >= 0 || b.partner >= 0) return false;
-	if (b.state != Figure::DANCE && b.state != Figure::FLOAT) return false;
+	if (b.state != Figure::DANCE && b.state != Figure::FLOAT && b.state != Figure::ROBOT) return false;
 	const Figure::State s = a.state;
 	if (s != Figure::IDLE && s != Figure::TAP && s != Figure::WAVE && s != Figure::LISTEN && s != Figure::DANCE && s != Figure::FLOAT) return false;
 	if (a.rnd.uniform() >= JOIN_CHANCE) return false;   // before the path search, the costly part
@@ -1724,7 +1957,7 @@ static inline bool tryJoinDance(Figure& a, Figure& b, const World& w) {
 		a.partner = b.id; a.leads = false;
 		b.partner = a.id; b.leads = true;
 		b.stateLength = std::max(b.stateLength, b.stateTime + trip + 8.0f);
-		a.goal = (b.state == Figure::DANCE) ? Figure::G_DANCE : Figure::G_FLOAT;
+		a.goal = (b.state == Figure::DANCE) ? Figure::G_DANCE : (b.state == Figure::ROBOT) ? Figure::G_ROBOT : Figure::G_FLOAT;
 		a.followPath(w, pm, sc, b.r);
 		// Called after update(): pose him now
 		if (a.state == Figure::MOVING) a.move(w, 0.0f); else a.poseDance();
@@ -1742,7 +1975,7 @@ static inline void dancePair(Figure& x, Figure& y) {
 	if (x.partner != y.id || y.partner != x.id) return;
 	Figure& lead = x.leads ? x : y;
 	Figure& follow = x.leads ? y : x;
-	if (lead.state != Figure::DANCE && lead.state != Figure::FLOAT) {
+	if (lead.state != Figure::DANCE && lead.state != Figure::FLOAT && lead.state != Figure::ROBOT) {
 		lead.partner = follow.partner = -1;
 		lead.leads = follow.leads = false;
 		return;
