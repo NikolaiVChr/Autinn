@@ -1971,11 +1971,11 @@ static const int ROOMY = 12;              // cells: where he pops up, room enoug
 
 // Trips to another island. Out in the open, where there is no module side to climb: hanging from the rail and
 // dropping to the one below, or a ladder up to the one above. Along the same rows: setting off further than
-// World::OPEN_DIST_FAR from any module. As with walking behind modules, each adds TRAVEL_STEP to a path's cost (less than
-// BEHIND_STEP, more than any walk and climb: 3300 HP of walking), and a place it takes is picked TRAVEL_CHANCE as
-// often, so he goes over now and then, not back and forth.
+// World::OPEN_DIST_FAR from any module. As with walking behind modules, each adds TRAVEL_STEP to a path's cost (less
+// than BEHIND_STEP, more than any walk and climb: 3300 HP of walking), and a place it takes is picked TRAVEL_CHANCE as
+// often, so he goes over now and then, not back and forth: with two 30 HP islands, 1.6 to 6 trips an hour.
 static const float TRAVEL_STEP = 50000.0f;
-static const float TRAVEL_CHANCE = 0.1f;
+static const float TRAVEL_CHANCE = 0.3f;
 static const float OPEN_NEAR = 2.0f, OPEN_FALL = 3.0f;   // HP; see Figure::nearModules
 // Seconds: a drop, all of it (crouch, lower himself, hang, fall, land); pulling the ladder out, and up after him
 static const float DROP_CROUCH = 0.45f, DROP_LOWER = 0.6f, DROP_HANG = 0.8f, DROP_LAND = 0.4f, DROP_G = 1350.0f;
@@ -2081,7 +2081,9 @@ static inline void findParts(const World& w, Parts& out) {
 static inline float legCost(const Leg& l, int fromC) {
 	if (l.kind == Leg::WALK) return HP;
 	if (l.kind == Leg::BEHIND) return BEHIND_STEP + HP * std::abs(l.toC - fromC);
-	if (l.kind == Leg::DROP || l.kind == Leg::LADDER) return TRAVEL_STEP + ROW;
+	// As a climb (2 x the height); the ladder slower. A trip on top only far out in the open (see paths)
+	if (l.kind == Leg::DROP) return 2.0f * ROW;
+	if (l.kind == Leg::LADDER) return 3.0f * ROW;
 	return std::fabs(l.toY - l.fromY) * 2.0f + HP * std::abs(l.toC - fromC);  // climbing is slower than walking
 }
 
@@ -2105,8 +2107,12 @@ static inline void paths(const World& w, int sc, int sr, PathMap& pm) {
 		moves(w, c, r, legs);
 		for (const Leg& l : legs) {
 			const size_t j = w.index(l.toC, l.toR);
-			// Setting off far out into the open is a trip, as a drop or a ladder is
-			const float nd = bd + legCost(l, c) + ((w.farOut(j) && !w.farOut(best)) ? TRAVEL_STEP : 0.0f);
+			// A trip: setting off far out into the open, or a drop or a ladder from or to far out. Not a drop or a
+			// ladder near modules: down the overhang of a diamond-shaped island, its lower half was a trip away and
+			// he spent 5 to 17 % of his time there.
+			const bool travel = l.kind == Leg::DROP || l.kind == Leg::LADDER;
+			const bool trip = (w.farOut(j) && !w.farOut(best)) || (travel && (w.farOut(j) || w.farOut(best)));
+			const float nd = bd + legCost(l, c) + (trip ? TRAVEL_STEP : 0.0f);
 			if (nd < pm.dist[j]) { pm.dist[j] = nd; pm.via[j] = l; pm.from[j] = (int) best; queue.push(Item(nd, j)); }
 		}
 	}
@@ -2126,6 +2132,11 @@ struct Random {
 static const float FORGET_JUMP = 0.125f;   // he forgets 1 in 8 jumps
 static const float MOON_STRIDE = 8.0f;     // px gliding per beat
 static const float LOUD_VOLTS = 8.0f;      // peaks this high (and busy, like audio) make him cover his ears
+// How far he goes for the next thing (px walked, a climb counting twice its height). A place PLACE_NEAR away is
+// picked half as often as one where he stands, three times as far a tenth as often: with 1 / (1 + px / 150) the
+// spots further out, more of them, added up to long walks, and he walked 46 to 56 % of the time in a 4 x 70 HP rack.
+// A kind of thing gets less often the further its nearest place is: half at KIND_NEAR.
+static const float PLACE_NEAR = 200.0f, KIND_NEAR = 400.0f;
 static const float MOUSE_NEAR = 60.0f, MOUSE_WAVE = 1.0f;   // px from his head; seconds before he waves
 static const float QUIET_FOR_SLEEP = 30.0f;   // seconds of a quiet rack before he gets sleepy
 static const float SLEEP_LONGEST = 90.0f;     // then he wakes anyway, and may doze off again
@@ -3233,6 +3244,8 @@ struct Figure {
 		bool cutOff = true;
 		for (size_t i = 0; i < pm.dist.size() && cutOff; i++) if (pm.dist[i] < 1e29f && parts.part[i] == parts.biggest) cutOff = false;
 		const int mine = w.floor(c, r) ? parts.part[w.index(c, r)] : -1;
+		// In a pocket, out is where he is meant to go: walks behind modules on the way don't make a place rarer
+		const bool inPocket = mine >= 0 && parts.closedIn[(size_t) mine] && mine != parts.biggest;
 		const bool cramped = parts.sizeAt(w, c, r) < ROOMY, pocket = mine >= 0 && parts.closedIn[(size_t) mine];
 		if (cutOff && (cramped || pocket) && rnd.uniform() < (cramped ? 0.3f : 0.1f)) { hide(); leaveFar = true; return; }
 		// With a beat he mostly dances; without one, now and then a floaty dance to nothing.
@@ -3251,7 +3264,7 @@ struct Figure {
 		float total = 0.0f;
 		for (int k = 0; k < NUM_GOALS; k++) {
 			float best = 0.0f;
-			for (const Cand& cd : byKind[k]) best = std::max(best, wayChance(cd.cost) * near[w.index(cd.c, cd.r)]);
+			for (const Cand& cd : byKind[k]) best = std::max(best, wayChance(cd.cost, inPocket) * near[w.index(cd.c, cd.r)] / (1.0f + walked(cd.cost) / KIND_NEAR));
 			share[k] = kindShare[k] * best;
 			total += share[k];
 		}
@@ -3263,7 +3276,8 @@ struct Figure {
 		float wsum = 0.0f;
 		std::vector<float> weight(cands.size());
 		for (size_t i = 0; i < cands.size(); i++) {
-			weight[i] = wayChance(cands[i].cost) * near[w.index(cands[i].c, cands[i].r)] / (1.0f + walked(cands[i].cost) / 150.0f);
+			const float far = walked(cands[i].cost) / PLACE_NEAR;
+			weight[i] = wayChance(cands[i].cost, inPocket) * near[w.index(cands[i].c, cands[i].r)] / (1.0f + far * far);
 			if ((kind == G_SIT || kind == G_SLEEP) && cands[i].facing != 0.0f) weight[i] *= 3.0f;   // an edge to sit on, where there is one
 			wsum += weight[i];
 		}
@@ -3277,9 +3291,9 @@ struct Figure {
 
 	/// How much less often a place is picked for the walks behind modules on the way there (BEHIND_CHANCE each), and
 	/// for being a trip (TRAVEL_CHANCE, once however many drops and ladders and far out it takes).
-	static float wayChance(float cost) {
+	static float wayChance(float cost, bool behindFree = false) {
 		float chance = 1.0f;
-		for (float n = std::floor(cost / BEHIND_STEP); n > 0.0f; n -= 1.0f) chance *= BEHIND_CHANCE;
+		if (!behindFree) for (float n = std::floor(cost / BEHIND_STEP); n > 0.0f; n -= 1.0f) chance *= BEHIND_CHANCE;
 		if (std::fmod(cost, BEHIND_STEP) >= TRAVEL_STEP) chance *= TRAVEL_CHANCE;
 		return chance;
 	}
