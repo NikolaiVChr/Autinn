@@ -31,8 +31,16 @@
 namespace autinn_figure {
 
 static const float PI_F = 3.14159265f;
-static const float HP = 15.0f;     // Rack: one HP in px
-static const float ROW = 380.0f;   // Rack: one row in px
+// The grid the figures live on, in their own px. At normal size that is the rack itself: a cell is 1 HP (15 px) and a
+// row Rack's 380 px. At double size they live in the rack shrunk to half (Nissen.cpp builds the World from module
+// boxes halved): a cell is then 2 HP of the rack, a row 190 px, and what they draw is scaled up 2 x on its way to the
+// screen. So all the figure code stays in cells of HP px either way; only the row height changes.
+static const float HP = 15.0f;          // a cell's width
+static const float RACK_ROW = 380.0f;   // Rack: one row in px
+// A row in the figures' px. Not a constant: setSize sets it. One value for all figures, as all Nissens in a patch
+// share the size.
+static float rowPx = RACK_ROW;
+static inline void setSize(int size) { rowPx = RACK_ROW / (float) std::max(1, size); }
 
 struct V2 {
 	float x = 0.0f, y = 0.0f;
@@ -73,6 +81,7 @@ struct Pose {
 	float knee[2] = {0.0f, 0.0f};    // shin bend from the thigh: + bends backward (side) or in (front)
 	float shrug = 0.0f;    // shoulders raised, px
 	float lift = 0.0f;     // px off the rail: jumping on the spot (pogo, the lasso hops)
+	float shift = 0.0f;    // px sideways, + to the right: his weight going over (the Cossack, away from the kick)
 	float scale = 1.0f;    // whole figure, for popping up
 	bool stethoscope = false;
 	bool baton = false;    // conducting: a baton in his right hand (arm 0)
@@ -216,7 +225,7 @@ static inline Rig solve(const Pose& p, V2 root, const Dims& d = Dims()) {
 		r.foot[i] = r.knee[i] + limbDir(p, i, shinAngle) * (d.shin * s);
 	}
 	const float lowest = std::max(r.foot[0].y, r.foot[1].y);
-	const V2 shift = V2(root.x, root.y - lowest - p.lift * s);
+	const V2 shift = V2(root.x + p.shift * s, root.y - lowest - p.lift * s);
 	r.pelvis = pelvis + shift;
 	for (int i = 0; i < 2; i++) { r.hip[i] = r.hip[i] + shift; r.knee[i] = r.knee[i] + shift; r.foot[i] = r.foot[i] + shift; }
 	// Torso and head
@@ -1582,7 +1591,7 @@ static inline float smooth01(float t) { t = std::max(0.0f, std::min(1.0f, t)); r
 static inline Pose mix(const Pose& a, const Pose& b, float t) {
 	Pose p = a;
 	auto l = [t](float x, float y) { return x + (y - x) * t; };
-	p.lean = l(a.lean, b.lean); p.head = l(a.head, b.head); p.shrug = l(a.shrug, b.shrug); p.lift = l(a.lift, b.lift);
+	p.lean = l(a.lean, b.lean); p.head = l(a.head, b.head); p.shrug = l(a.shrug, b.shrug); p.lift = l(a.lift, b.lift); p.shift = l(a.shift, b.shift);
 	for (int i = 0; i < 2; i++) {
 		p.upperArm[i] = l(a.upperArm[i], b.upperArm[i]); p.elbow[i] = l(a.elbow[i], b.elbow[i]);
 		p.thigh[i] = l(a.thigh[i], b.thigh[i]); p.knee[i] = l(a.knee[i], b.knee[i]);
@@ -1593,7 +1602,7 @@ static inline Pose mix(const Pose& a, const Pose& b, float t) {
 /// Front view, left and right swapped: the partner in a pair dance.
 static inline Pose mirror(const Pose& a) {
 	Pose p = a;
-	p.lean = -a.lean; p.head = -a.head;
+	p.lean = -a.lean; p.head = -a.head; p.shift = -a.shift;
 	for (int i = 0; i < 2; i++) {
 		p.upperArm[i] = a.upperArm[1 - i]; p.elbow[i] = a.elbow[1 - i];
 		p.thigh[i] = a.thigh[1 - i]; p.knee[i] = a.knee[1 - i];
@@ -1603,9 +1612,11 @@ static inline Pose mirror(const Pose& a) {
 
 // ---- Dance styles ----
 // When he starts the rhythmic dance he picks one of these styles and keeps it for that dance. All front view, on the
-// beat (beat 0..1 within it, count = which beat). Widest of each, stick man, measured over 16 beats: twist 22.2 px,
-// disco point 26.6, Charleston 18.2, pogo 25.0, floss 20.2, cabbage patch 22.3, raise the roof 27.0, lasso 20.5,
-// Cossack 29.7 (limit 30, two cells).
+// beat (beat 0..1 within it, count = which beat). Each stays within his two cells: at most 15 px either side of his
+// feet (stick man, over 16 beats, mirrored too): rhythmic 12.8, twist 13.1, disco point 13.4, Charleston 9.1, pogo
+// 13.1, floss 12.8, cabbage patch 12.3, raise the roof 13.5, lasso 11.4, Cossack 14.6. Checking the total width alone
+// was not enough: the disco point and pogo arms swung out level on the way up (18.6 and 18.3 px to one side; see
+// armSwing) and the Cossack's kick reached 18.9 (see its shift), into a module beside him.
 
 enum DanceStyle { STYLE_RHYTHMIC, STYLE_TWIST, STYLE_DISCO_POINT, STYLE_CHARLESTON, STYLE_POGO, STYLE_FLOSS, STYLE_CABBAGE, STYLE_RAISE_ROOF, STYLE_LASSO, STYLE_COSSACK, NUM_STYLES };
 
@@ -1615,6 +1626,19 @@ static inline float forearmAt(float upperArm, float abs) { return abs - upperArm
 // A hand on the hip, and arms folded in front of the chest
 static const float HIP_UPPER = 0.75f, HIP_FORE = -1.0f;
 static const float FOLD_UPPER = 0.75f, FOLD_FORE = -1.55f;
+// An arm swinging up past level, or down, reaches out sideways on the way: straight, the hand went 18.6 px out from
+// his middle, into the cell beside his two. Bending the forearm along the way still left 14.2 to 17.7 px. So it goes
+// in turns, as an arm does raising a fist: the forearm turns up first, then the upper arm swings with the forearm held
+// up, then the forearm settles. The hand then stays 12.4 px out at most.
+static const float SWING_FOREARM_UP = 2.94f;   // the forearm's absolute angle meanwhile: up, just out from straight up
+/// Arm angles (absolute, from down, + outward) t of the way (0..1) from (u0, f0) to (u1, f1): sets upperArm and the
+/// forearm's absolute angle.
+static inline void armSwing(float u0, float f0, float u1, float f1, float t, float& upperArm, float& forearm) {
+	const float a = smooth01(t / 0.35f), b = smooth01((t - 0.3f) / 0.45f), c = smooth01((t - 0.7f) / 0.3f);
+	upperArm = u0 + (u1 - u0) * b;
+	forearm = f0 + (SWING_FOREARM_UP - f0) * a;
+	forearm += (f1 - SWING_FOREARM_UP) * c;
+}
 
 /// Twist: both knees to one side and the bent arms to the other, swapping each beat and gliding between.
 static inline Pose danceTwist(float beat, uint32_t count) {
@@ -1639,10 +1663,11 @@ static inline Pose danceDiscoPoint(float beat, uint32_t count) {
 	Pose p; p.view = VIEW_FRONT;
 	const bool up = (count % 2 == 0);
 	const float t = smooth01(beat / 0.25f);   // there in the first quarter of the beat, then held
-	const float UP_U = 2.5f, UP_E = 0.0f, DOWN_U = -0.35f, DOWN_E = -0.25f;   // pointing up and out; down across the body
-	const float fromU = up ? DOWN_U : UP_U, toU = up ? UP_U : DOWN_U;
-	const float fromE = up ? DOWN_E : UP_E, toE = up ? UP_E : DOWN_E;
-	p.upperArm[1] = fromU + (toU - fromU) * t; p.elbow[1] = fromE + (toE - fromE) * t;
+	const float UP_U = 2.5f, UP_F = 2.5f, DOWN_U = -0.35f, DOWN_F = -0.6f;   // pointing up and out; down across the body (absolute)
+	float u, f;
+	if (up) armSwing(DOWN_U, DOWN_F, UP_U, UP_F, t, u, f);
+	else armSwing(UP_U, UP_F, DOWN_U, DOWN_F, t, u, f);
+	p.upperArm[1] = u; p.elbow[1] = forearmAt(u, f);
 	p.upperArm[0] = HIP_UPPER; p.elbow[0] = forearmAt(HIP_UPPER, HIP_FORE);
 	const float s = up ? 1.0f : -1.0f;
 	p.lean = 0.06f * s * (2.0f * t - 1.0f);
@@ -1678,7 +1703,18 @@ static inline Pose dancePogo(float beat, uint32_t count) {
 		p.upperArm[i] = 0.12f + 0.25f * air;
 	}
 	p.head = ((count % 2) ? 0.15f : -0.15f) * air;
-	if (count % 4 == 3) { p.upperArm[1] = 2.6f * smooth01(beat / 0.2f); p.elbow[1] = 0.1f; }   // 2.9 went through his head
+	// The fist goes up over the start of every fourth beat and down over the start of the next (it snapped down).
+	// Straight up at 2.6: at 2.9 it went through his head.
+	const float FIST_U = 2.6f, FIST_F = 2.7f;
+	float u, f;
+	if (count % 4 == 3) {
+		armSwing(p.upperArm[1], p.upperArm[1], FIST_U, FIST_F, beat / 0.25f, u, f);
+		p.upperArm[1] = u; p.elbow[1] = forearmAt(u, f);
+	}
+	else if (count % 4 == 0 && count > 0 && beat < 0.25f) {
+		armSwing(FIST_U, FIST_F, p.upperArm[1], p.upperArm[1], beat / 0.25f, u, f);
+		p.upperArm[1] = u; p.elbow[1] = forearmAt(u, f);
+	}
 	return p;
 }
 
@@ -1735,14 +1771,15 @@ static inline Pose danceLasso(float beat, uint32_t count) {
 	return p;
 }
 
-/// Cossack: squatting, arms folded, a heel shoots out on each beat, the legs taking turns. The squatting foot is
-/// 10.6 px below the hip, and so is the heel of the leg straight out at 0.98 rad: kicked higher, the straight leg
-/// reached lower than the squatting one and he stood on it. Out further than that it is more than 30 px wide.
+/// Cossack: squatting, arms folded, a heel shoots out on each beat, the legs taking turns, his weight going over the
+/// other way. The squatting foot is 11.0 px below the hip, and so is the heel of the leg straight out at 0.95 rad:
+/// kicked higher, the straight leg reached lower than the squatting one and he stood on it. Out further, or squatting
+/// wider, it is more than his two cells.
 static inline Pose danceCossack(float beat, uint32_t count) {
 	Pose p; p.view = VIEW_FRONT;
 	const int kick = count % 2;
 	const float k = std::sin(PI_F * std::min(1.0f, beat / 0.7f));
-	const float SQUAT_THIGH = 0.95f, SQUAT_KNEE = 1.95f, KICK_THIGH = 0.98f;
+	const float SQUAT_THIGH = 0.9f, SQUAT_KNEE = 1.9f, KICK_THIGH = 0.95f;
 	for (int i = 0; i < 2; i++) {
 		const float kk = (i == kick) ? k : 0.0f;
 		p.thigh[i] = SQUAT_THIGH + (KICK_THIGH - SQUAT_THIGH) * kk;
@@ -1750,6 +1787,7 @@ static inline Pose danceCossack(float beat, uint32_t count) {
 		p.upperArm[i] = FOLD_UPPER; p.elbow[i] = forearmAt(FOLD_UPPER, FOLD_FORE);
 	}
 	p.head = (kick ? 0.08f : -0.08f) * k;
+	p.shift = (kick ? -4.0f : 4.0f) * k;   // his weight over, away from the kick: 14.6 px out either side, not 18.9
 	return p;
 }
 
@@ -2175,12 +2213,18 @@ struct World {
 	std::vector<V2> others;
 	/// Someone else stands, or is going to, on cells c0..c1 of row r (or half a cell beside them).
 	bool takenBy(int c0, int c1, int r) const {
-		const float rail = (r + 1) * ROW;
+		const float rail = (r + 1) * rowPx;
 		for (const V2& o : others) if (std::fabs(o.y - rail) < 1.0f && o.x > (c0 - 0.5f) * HP && o.x < (c1 + 1.5f) * HP) return true;
 		return false;
 	}
 	int c0 = 0, c1 = 0, r0 = 0, r1 = 0;   // grid bounds (inclusive), a margin around the modules
 	std::vector<int> owner;         // per cell: index of the module in it, or -1
+	// Per cell: the leftmost and rightmost x of module in it. A cell with any module in it is taken (owner), but at
+	// double size (see rowPx) a module side at an odd HP of the rack falls in the middle of a cell. Leaning on a
+	// module, sitting on its edge, climbing it or jumping off it, he goes by its real side (sideFacing, edgeOf), or he
+	// stood 15 px of the rack away from it in the air. At normal size modules fill their cells: these are the cells'
+	// edges.
+	std::vector<float> solidLo, solidHi;
 	// Per cell: how far (HP, up to OPEN_DIST_MOST) to the nearest module beside it or under it (rows r and r + 1).
 	// Out in the open he goes less often (Figure::nearModules); further out than OPEN_DIST_FAR is a trip. Not the row
 	// over him: a module there is 335 px over his head, and counting it had him drop to the rail under an island and
@@ -2190,17 +2234,23 @@ struct World {
 	static const int OPEN_DIST_MOST = 40, OPEN_DIST_FAR = 8;
 
 	void build() {
-		if (modules.empty()) { c0 = c1 = r0 = r1 = 0; owner.assign(1, -1); openDist.assign(1, OPEN_DIST_MOST); return; }
+		if (modules.empty()) { c0 = c1 = r0 = r1 = 0; owner.assign(1, -1); solidLo.assign(1, 0.0f); solidHi.assign(1, 0.0f); openDist.assign(1, OPEN_DIST_MOST); return; }
 		float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
 		for (const Rect& m : modules) { x0 = std::min(x0, m.x); y0 = std::min(y0, m.y); x1 = std::max(x1, m.x + m.w); y1 = std::max(y1, m.y + m.h); }
 		c0 = (int) std::floor(x0 / HP) - 3; c1 = (int) std::ceil(x1 / HP) + 2;
-		r0 = (int) std::floor(y0 / ROW) - 1; r1 = (int) std::ceil(y1 / ROW);
+		r0 = (int) std::floor(y0 / rowPx) - 1; r1 = (int) std::ceil(y1 / rowPx);
 		owner.assign((size_t) ((c1 - c0 + 1) * (r1 - r0 + 1)), -1);
+		solidLo.assign(owner.size(), 1e9f); solidHi.assign(owner.size(), -1e9f);
 		for (size_t i = 0; i < modules.size(); i++) {
 			const Rect& m = modules[i];
 			const int ca = (int) std::floor(m.x / HP + 0.01f), cb = (int) std::ceil((m.x + m.w) / HP - 0.01f) - 1;
-			const int ra = (int) std::floor(m.y / ROW + 0.01f), rb = (int) std::ceil((m.y + m.h) / ROW - 0.01f) - 1;
-			for (int r = ra; r <= rb; r++) for (int c = ca; c <= cb; c++) if (inside(c, r)) owner[index(c, r)] = (int) i;
+			const int ra = (int) std::floor(m.y / rowPx + 0.01f), rb = (int) std::ceil((m.y + m.h) / rowPx - 0.01f) - 1;
+			for (int r = ra; r <= rb; r++) for (int c = ca; c <= cb; c++) if (inside(c, r)) {
+				const size_t k = index(c, r);
+				owner[k] = (int) i;
+				solidLo[k] = std::min(solidLo[k], std::max(m.x, c * HP));
+				solidHi[k] = std::max(solidHi[k], std::min(m.x + m.w, (c + 1) * HP));
+			}
 		}
 		// Built every frame: a sweep each way along each row
 		const int most = OPEN_DIST_MOST;   // a copy: std::min takes a reference, and the member has no definition
@@ -2223,8 +2273,21 @@ struct World {
 	bool floor(int c, int r) const { return inside(c, r) && !occupied(c, r); }
 	/// Empty cell with a module below: standing on top of that module.
 	bool onModule(int c, int r) const { return floor(c, r) && occupied(c, r + 1); }
+	/// The side of the module in the cell beside (c, r), on his d side (+1 right, -1 left), that faces him. With no
+	/// module there: the edge of his cell.
+	float sideFacing(int c, int r, int d) const {
+		const int cc = c + d;
+		if (!occupied(cc, r)) return (d > 0) ? (c + 1) * HP : c * HP;
+		return (d > 0) ? solidLo[index(cc, r)] : solidHi[index(cc, r)];
+	}
+	/// The side of the module in cell (c, r) on its d side: of the one he stands on (c, r + 1), sits on the edge of or
+	/// jumps off. With no module there: the cell's edge.
+	float edgeOf(int c, int r, int d) const {
+		if (!occupied(c, r)) return (d > 0) ? (c + 1) * HP : c * HP;
+		return (d > 0) ? solidHi[index(c, r)] : solidLo[index(c, r)];
+	}
 	/// Feet position when standing on floor cell (c, r): middle of the cell, on the row boundary.
-	static V2 feet(int c, int r) { return V2((c + 0.5f) * HP, (r + 1) * ROW); }
+	static V2 feet(int c, int r) { return V2((c + 0.5f) * HP, (r + 1) * rowPx); }
 	/// Is this box behind a module by more than 3 px? A head edge slipping a pixel or two behind a module's side (in a
 	/// 1 HP gap, turning around) just looks like peeking; a module moved over him hides far more than 3 px.
 	bool covered(float x0, float y0, float x1, float y1) const {
@@ -2278,23 +2341,22 @@ static const float LADDER_OUT = 1.6f, LADDER_IN = 1.3f;
 static inline void moves(const World& w, int c, int r, std::vector<Leg>& out) {
 	out.clear();
 	for (int d = -1; d <= 1; d += 2) {
-		const float wallX = (d > 0) ? (c + 1) * HP : c * HP;   // the boundary between his column and the next
 		// walk
 		if (w.floor(c + d, r)) { Leg l; l.kind = Leg::WALK; l.toC = c + d; l.toR = r; out.push_back(l); }
 		// up the side of a module beside him: onto its top, or onto the rail above in his own column
 		if (w.occupied(c + d, r) && w.floor(c, r - 1)) {
-			Leg l; l.kind = Leg::CLIMB_UP; l.wallX = wallX; l.side = (float) d; l.fromY = (r + 1) * ROW; l.toY = r * ROW;
+			Leg l; l.kind = Leg::CLIMB_UP; l.wallX = w.sideFacing(c, r, d); l.side = (float) d; l.fromY = (r + 1) * rowPx; l.toY = r * rowPx;
 			if (w.floor(c + d, r - 1)) { l.toC = c + d; l.toR = r - 1; out.push_back(l); }
 			l.toC = c; l.toR = r - 1; out.push_back(l);
 		}
 		// down the side of the module he stands on, into the empty column beside it
 		if (w.occupied(c, r + 1) && w.floor(c + d, r) && w.floor(c + d, r + 1)) {
-			Leg l; l.kind = Leg::CLIMB_DOWN; l.wallX = wallX; l.side = (float) -d; l.fromY = (r + 1) * ROW; l.toY = (r + 2) * ROW;
+			Leg l; l.kind = Leg::CLIMB_DOWN; l.wallX = w.edgeOf(c, r + 1, d); l.side = (float) -d; l.fromY = (r + 1) * rowPx; l.toY = (r + 2) * rowPx;
 			l.toC = c + d; l.toR = r + 1; out.push_back(l);
 		}
 		// down the side of a module beside him in the row below, staying in his column
 		if (w.floor(c, r + 1) && w.occupied(c + d, r + 1)) {
-			Leg l; l.kind = Leg::CLIMB_DOWN; l.wallX = wallX; l.side = (float) d; l.fromY = (r + 1) * ROW; l.toY = (r + 2) * ROW;
+			Leg l; l.kind = Leg::CLIMB_DOWN; l.wallX = w.sideFacing(c, r + 1, d); l.side = (float) d; l.fromY = (r + 1) * rowPx; l.toY = (r + 2) * rowPx;
 			l.toC = c; l.toR = r + 1; out.push_back(l);
 		}
 		// behind the modules beside him, to the first empty cell past them
@@ -2308,10 +2370,10 @@ static inline void moves(const World& w, int c, int r, std::vector<Leg>& out) {
 	// rail (23 px) and the ladder beside him. Next to a module he would climb its side instead.
 	auto free = [&w](int cc, int rr) { return !w.occupied(cc - 1, rr) && !w.occupied(cc + 1, rr); };
 	if (w.floor(c, r + 1) && free(c, r) && free(c, r + 1)) {
-		Leg l; l.kind = Leg::DROP; l.toC = c; l.toR = r + 1; l.fromY = (r + 1) * ROW; l.toY = (r + 2) * ROW; out.push_back(l);
+		Leg l; l.kind = Leg::DROP; l.toC = c; l.toR = r + 1; l.fromY = (r + 1) * rowPx; l.toY = (r + 2) * rowPx; out.push_back(l);
 	}
 	if (w.floor(c, r - 1) && free(c, r) && free(c, r - 1)) {
-		Leg l; l.kind = Leg::LADDER; l.toC = c; l.toR = r - 1; l.fromY = (r + 1) * ROW; l.toY = r * ROW; out.push_back(l);
+		Leg l; l.kind = Leg::LADDER; l.toC = c; l.toR = r - 1; l.fromY = (r + 1) * rowPx; l.toY = r * rowPx; out.push_back(l);
 	}
 }
 
@@ -2374,8 +2436,8 @@ static inline float legCost(const Leg& l, int fromC) {
 	if (l.kind == Leg::WALK) return HP;
 	if (l.kind == Leg::BEHIND) return BEHIND_STEP + HP * std::abs(l.toC - fromC);
 	// As a climb (2 x the height); the ladder slower. A trip on top only far out in the open (see paths)
-	if (l.kind == Leg::DROP) return 2.0f * ROW;
-	if (l.kind == Leg::LADDER) return 3.0f * ROW;
+	if (l.kind == Leg::DROP) return 2.0f * rowPx;
+	if (l.kind == Leg::LADDER) return 3.0f * rowPx;
 	return std::fabs(l.toY - l.fromY) * 2.0f + HP * std::abs(l.toC - fromC);  // climbing is slower than walking
 }
 
@@ -2637,7 +2699,7 @@ struct Figure {
 				if (sleeping && !waking && (quiet < 0.5f || stateTime - sitApproach > SLEEP_LONGEST)) {
 					waking = true; wakeAt = stateTime; stateLength = stateTime + 1.7f;
 				}
-				poseSit();
+				poseSit(w);
 				if (stateTime >= stateLength) { sleeping = waking = false; chooseGoal(w); }
 				break;
 			case ROBOT:
@@ -2655,7 +2717,7 @@ struct Figure {
 				moonBeats += dt / beatPeriod;
 				const float span = 2.0f * HP, d = std::fmod(MOON_STRIDE * moonBeats, 2.0f * span);
 				const bool out = d < span;
-				root = V2(moonX0 + (out ? d : 2.0f * span - d), (r + 1) * ROW);
+				root = V2(moonX0 + (out ? d : 2.0f * span - d), (r + 1) * rowPx);
 				facing = out ? -1.0f : 1.0f;
 				pose = clip::moonwalk(beatPhase, beatCount, facing);
 				const int c0 = (int) std::floor(moonX0 / HP);
@@ -2683,7 +2745,7 @@ struct Figure {
 					for (int i = 0; i < 2; i++) pose.elbow[i] = startleFromPose.elbow[i] + (target.elbow[i] - startleFromPose.elbow[i]) * ke;
 				}
 				const float to = World::feet(c, r).x - (w.floor(c - (int) facing, r) ? facing * HP * 0.5f : 0.0f) + centring(pose);
-				root = V2(startleFrom + (to - startleFrom) * k, (r + 1) * ROW - 3.0f * std::sin(3.14159265f * hop));
+				root = V2(startleFrom + (to - startleFrom) * k, (r + 1) * rowPx - 3.0f * std::sin(3.14159265f * hop));
 				if (stateTime >= stateLength) { if (startleGlow) glowFor = 20.0f; chooseGoal(w); }
 			} break;
 			case PEEK:
@@ -2725,7 +2787,7 @@ struct Figure {
 			case KNOCKED: {
 				// Clicked three times: falls over sideways into the squat, then as after a fall: dazed, up, head shake
 				if (!w.floor(c, r)) { hide(); break; }
-				const float ground = (r + 1) * ROW, to = World::feet(c, r).x + centring(clip::getUp(facing));
+				const float ground = (r + 1) * rowPx, to = World::feet(c, r).x + centring(clip::getUp(facing));
 				if (stateTime < 0.3f) {
 					const float k = clip::smooth01(stateTime / 0.3f);
 					pose = clip::mix(knockFrom, knockTo, k);   // evenly: the legs first pushed the knees out, 15.6 px
@@ -2800,7 +2862,7 @@ struct Figure {
 				if (loudFor >= 0.4f) { loudFor = 0.0f; facing = listenFacing; setState(EARS, 1.5f + rnd.uniform()); pose = clip::ears(0.0f, facing); break; }
 				pose = clip::listen(stateTime, listenFacing, a);
 				// Stand so the chest piece touches the module's side
-				placeForListen();
+				placeForListen(w);
 				if (stateTime >= stateLength) {
 					V2 spot;
 					if (heard <= 0.02f && frontSpot(w, spot)) { root = spot; setState(SHRUG, 1.0f); }
@@ -2866,12 +2928,12 @@ struct Figure {
 		return false;
 	}
 
-	void placeForListen() {
+	void placeForListen(const World& w) {
 		// The chest piece in his hand is his frontmost point: place him so it just touches the module's side
 		const Rig test = solve(pose, V2(0.0f, 0.0f));
 		const float reach = test.frontReach(0.0f);
-		const float wallX = (listenFacing > 0.0f) ? (c + 1) * HP : c * HP;
-		root = V2(wallX - listenFacing * (reach + 0.3f), (r + 1) * ROW);
+		const float wallX = w.sideFacing(c, r, (int) listenFacing);
+		root = V2(wallX - listenFacing * (reach + 0.3f), (r + 1) * rowPx);
 	}
 
 	/// When the mouse comes within MOUSE_NEAR px of his head he looks at it, whatever he does on a rail (not while
@@ -2923,7 +2985,7 @@ struct Figure {
 	/// Peeking: walk in behind the module's side, lean out and back peekCycles times, walk out again.
 	static float peekCycle() { return 0.35f + 1.2f + 0.35f + 0.8f; }
 	void posePeek() {
-		const float side = (float) peekSide, rail = (r + 1) * ROW, centre = World::feet(c, r).x;
+		const float side = (float) peekSide, rail = (r + 1) * rowPx, centre = World::feet(c, r).x;
 		const float tOut = peekWalk + peekCycles * peekCycle();
 		const float t = stateTime;
 		if (t < peekWalk || t >= tOut) {   // walking in behind it, or back out
@@ -2967,8 +3029,9 @@ struct Figure {
 		int cl = c, cr = c;
 		while (cl > c - 3 && !w.occupied(cl - 1, r)) cl--;
 		while (cr < c + 3 && !w.occupied(cr + 1, r)) cr++;
-		if (w.occupied(cl - 1, r) && x0 < cl * HP) root.x += cl * HP - x0;
-		else if (w.occupied(cr + 1, r) && x1 > (cr + 1) * HP) root.x -= x1 - (cr + 1) * HP;
+		const float left = w.sideFacing(cl, r, -1), right = w.sideFacing(cr, r, 1);
+		if (w.occupied(cl - 1, r) && x0 < left) root.x += left - x0;
+		else if (w.occupied(cr + 1, r) && x1 > right) root.x -= x1 - right;
 	}
 
 	/// Places him so his pelvis is at 'at' (sitting: the feet hang free, so they cannot place him).
@@ -2995,14 +3058,14 @@ struct Figure {
 	}
 
 	/// Sitting (or asleep sitting): as sitPose, plus the Zs once he is fast asleep.
-	void poseSit() {
-		sitPose();
+	void poseSit(const World& w) {
+		sitPose(w);
 		const float t = stateTime - sitApproach;
 		pose.zzz = (sleeping && !waking && t > 2.0f) ? t - 2.0f : -1.0f;
 	}
 
 	/// Sitting: walk the last few px to the edge (edge only), sit down over 0.5 s, sit, stand up over the last 0.5 s.
-	void sitPose() {
+	void sitPose(const World& w) {
 		const float t = stateTime - sitApproach, sitLength = stateLength - sitApproach;
 		// Feet swing on the beat when there is one: each foot once per two beats, in turn
 		const float swing = beatPresent ? 0.5f * ((float) (beatCount % 2) + beatPhase) : 0.6f * stateTime;
@@ -3024,8 +3087,8 @@ struct Figure {
 		const float breath = std::sin(2.0f * PI_F * stateTime / 3.5f);
 		if (sitSide != 0) {
 			facing = (float) sitSide;
-			const float edgeX = (sitSide > 0) ? (c + 1) * HP : c * HP;
-			const V2 standAt(edgeX - sitSide * 4.0f, (r + 1) * ROW);
+			const float edgeX = w.edgeOf(c, r + 1, sitSide);   // of the module he sits on
+			const V2 standAt(edgeX - sitSide * 4.0f, (r + 1) * rowPx);
 			if (t < 0.0f) {
 				root = sitFrom + (standAt - sitFrom) * (stateTime / std::max(sitApproach, 1e-3f));
 				walkPhase = std::fabs(root.x - sitFrom.x) / 22.0f; walkPhase -= std::floor(walkPhase);
@@ -3045,7 +3108,7 @@ struct Figure {
 			if (fishing) poseFish(t, sitLength);
 			// Bottom on the module's top, just in from the edge; thighs out over it
 			const V2 standPelvis = solve(clip::standSide(facing), standAt).pelvis;
-			const V2 sitPelvis(edgeX - sitSide * 2.5f, (r + 1) * ROW - 1.5f);
+			const V2 sitPelvis(edgeX - sitSide * 2.5f, (r + 1) * rowPx - 1.5f);
 			placePelvis(standPelvis + (sitPelvis - standPelvis) * kp);
 			return;
 		}
@@ -3195,7 +3258,7 @@ struct Figure {
 	/// and moonwalking, both ends of his glide.
 	void claimed(std::vector<V2>& out) const {
 		if (!visible) return;
-		out.push_back(V2(root.x, (r + 1) * ROW));   // on his rail: sitting on an edge his feet (root) hang below it
+		out.push_back(V2(root.x, (r + 1) * rowPx));   // on his rail: sitting on an edge his feet (root) hang below it
 		if (state == MOVING && !path.empty()) {
 			const V2 end = World::feet(path.back().toC, path.back().toR);
 			out.push_back(end);
@@ -3315,7 +3378,7 @@ struct Figure {
 		setState(FALL, 1e9f);
 	}
 	void fall(const World& w) {
-		const float g = 1350.0f, T = std::sqrt(2.0f * ROW / g);   // one row down: 0.75 s
+		const float g = 1350.0f, T = std::sqrt(2.0f * rowPx / g);   // one row down: 0.75 s
 		const float tLook = 0.6f, tOops = tLook + 0.5f, tFall = tOops + T;
 		const float t = stateTime;
 		if (!w.floor(c, r) || (!landed && !w.floor(c, r + 1))) { hide(); return; }
@@ -3341,7 +3404,7 @@ struct Figure {
 	bool afterLanding(float L) {
 		const float tLand = 0.15f, tDazed = tLand + 1.35f, tUp = tDazed + 0.5f, tShake = tUp + 0.6f;
 		const float t = stateTime;   // the dazed wobble's clock
-		const float cx = World::feet(c, r).x, ground = (r + 1) * ROW;
+		const float cx = World::feet(c, r).x, ground = (r + 1) * rowPx;
 		const float cHeap = centring(clip::dazed(0.0f, facing)), cSquat = centring(clip::getUp(facing));
 		const float cStand = centring(clip::standSide(facing));
 		// Lands in the squat he gets up through, shins upright: blending any wider squat into the heap swung the
@@ -3409,11 +3472,10 @@ struct Figure {
 	}
 
 	/// A jump leg: walk to the take-off point, crouch, fly, land. Having forgotten: walk on out over the gap, and fall.
-	void jump(const Leg& l, float dt) {
-		const float dir = l.side, rail = (r + 1) * ROW;
+	void jump(const World& w, const Leg& l, float dt) {
+		const float dir = l.side, rail = (r + 1) * rowPx;
 		facing = dir;
-		const float edgeX = (dir > 0.0f) ? (c + 1) * HP : c * HP;
-		const float landEdgeX = (dir > 0.0f) ? l.toC * HP : (l.toC + 1) * HP;
+		const float edgeX = w.edgeOf(c, r + 1, (int) dir), landEdgeX = w.edgeOf(l.toC, l.toR + 1, -(int) dir);   // of the module tops
 		const float takeoffX = edgeX - dir * 3.0f, landX = landEdgeX + dir * 3.0f;
 		if (stage == 0) {
 			const float targetX = l.forgot ? World::feet(l.gapC, r).x : takeoffX;
@@ -3454,14 +3516,14 @@ struct Figure {
 	/// Pops up near where he was, at a place where he can stand facing us (two empty cells side by side), preferring
 	/// a place with room to roam. far: rather somewhere else entirely (leaving a small pocket).
 	void popSomewhere(const World& w, bool far = false) {
-		const int sc = (int) std::floor(root.x / HP), sr = (int) std::floor((root.y - 1.0f) / ROW);
+		const int sc = (int) std::floor(root.x / HP), sr = (int) std::floor((root.y - 1.0f) / rowPx);
 		struct Spot { int c, r; float d; };
 		std::vector<Spot> spots;
 		for (int rr = w.r0; rr <= w.r1; rr++) for (int cc = w.c0; cc < w.c1; cc++) {
 			if (!w.floor(cc, rr) || !w.floor(cc + 1, rr) || w.takenBy(cc, cc + 1, rr)) continue;
 			// Not far out in the open: popped up on the rail under the whole rack, he took 2 min to walk back
 			if (w.farOut(w.index(cc, rr)) || w.farOut(w.index(cc + 1, rr))) continue;
-			const float dx = (cc - sc) * HP, dy = (rr - sr) * ROW * 0.3f;   // rather a near row than far along
+			const float dx = (cc - sc) * HP, dy = (rr - sr) * rowPx * 0.3f;   // rather a near row than far along
 			float d = dx * dx + dy * dy + rnd.uniform() * 400.0f;
 			if (far) d = rnd.uniform();                                   // anywhere
 			spots.push_back({cc, rr, d});
@@ -3635,7 +3697,7 @@ struct Figure {
 			else if (l.kind == Leg::JUMP) t += 1.0f;
 			else if (l.kind == Leg::BEHIND) t += HP * std::abs(l.toC - at) / walkSpeed;
 			else if (l.kind == Leg::DROP) t += DROP_SECONDS;
-			else if (l.kind == Leg::LADDER) t += LADDER_OUT + ROW / climbSpeed + LADDER_IN;
+			else if (l.kind == Leg::LADDER) t += LADDER_OUT + rowPx / climbSpeed + LADDER_IN;
 			else t += std::fabs(l.toY - l.fromY) / climbSpeed + HP / walkSpeed;
 			at = l.toC;
 		}
@@ -3678,7 +3740,7 @@ struct Figure {
 				peekSide = (int) listenFacing;
 				peekCycles = 2 + (rnd.uniform() < 0.5f ? 1 : 0);
 				// Behind the module so that, leaning out, the middle of his head is 2 px out from its edge
-				const float edgeX = (peekSide > 0) ? (c + 1) * HP : c * HP;
+				const float edgeX = w.sideFacing(c, r, peekSide);
 				const float headOut = solve(clip::peek(1.0f, (float) peekSide, 0.0f), V2(0.0f, 0.0f)).headCentre.x;
 				peekX = edgeX - peekSide * 2.0f - headOut;
 				root = World::feet(c, r);
@@ -3703,7 +3765,7 @@ struct Figure {
 				sitFrom = root;
 				sitApproach = 0.0f;
 				if (sitSide != 0) {
-					const float edgeX = (sitSide > 0) ? (c + 1) * HP : c * HP;
+					const float edgeX = w.edgeOf(c, r + 1, sitSide);
 					sitApproach = std::fabs(edgeX - sitSide * 4.0f - root.x) / walkSpeed;
 				}
 				else root = World::feet(c, r) + V2(HP * 0.5f, 0.0f);
@@ -3719,7 +3781,7 @@ struct Figure {
 	/// Free to stop and greet: on a rail (not climbing), not popping up or shrugging, and not greeted lately.
 	bool canGreet() const {
 		if (!visible || greetCooldown < 40.0f || partner >= 0) return false;
-		if (std::fabs(root.y - std::round(root.y / ROW) * ROW) > 0.01f) return false;
+		if (std::fabs(root.y - std::round(root.y / rowPx) * rowPx) > 0.01f) return false;
 		switch (state) {
 			case IDLE: case TAP: case WAVE: case DANCE: case FLOAT: case LISTEN: case ROBOT: case CONDUCT: case AIRDRUM: return true;
 			case MOVING: {
@@ -3735,7 +3797,7 @@ struct Figure {
 
 	void startGreet(float x, int row, float face, int kind) {
 		greetKind = kind;
-		root = V2(x, (row + 1) * ROW);
+		root = V2(x, (row + 1) * rowPx);
 		c = (int) std::floor(x / HP); r = row;
 		facing = face;
 		path.clear();
@@ -3764,7 +3826,7 @@ struct Figure {
 			if (stage == 0 && w.floor(c, r) && !gone) chooseGoal(w); else hide();
 			return;
 		}
-		if (l.kind == Leg::JUMP) { jump(l, dt); return; }
+		if (l.kind == Leg::JUMP) { jump(w, l, dt); return; }
 		if (l.kind == Leg::DROP) { drop(l, dt); return; }
 		if (l.kind == Leg::LADDER) { ladder(l, dt); return; }
 		if (l.kind == Leg::WALK || l.kind == Leg::BEHIND) {   // behind modules he just walks on, out of sight
@@ -3775,7 +3837,7 @@ struct Figure {
 			walkPhase -= std::floor(walkPhase);
 			if (std::fabs(targetX - root.x) <= step) { root.x = targetX; c = l.toC; r = l.toR; nextLeg(); }
 			else root.x += facing * step;
-			root.y = (r + 1) * ROW;
+			root.y = (r + 1) * rowPx;
 			pose = clip::walk(walkPhase, facing);
 			return;
 		}
@@ -3808,7 +3870,7 @@ struct Figure {
 		facing = (targetX > root.x) ? 1.0f : -1.0f;
 		const float step = walkSpeed * dt;
 		walkPhase += step / 22.0f; walkPhase -= std::floor(walkPhase);
-		root.y = (l.toR + 1) * ROW;
+		root.y = (l.toR + 1) * rowPx;
 		if (std::fabs(targetX - root.x) <= step) { root.x = targetX; c = l.toC; r = l.toR; nextLeg(); }
 		else root.x += facing * step;
 		pose = clip::walk(walkPhase, facing);
@@ -3820,7 +3882,7 @@ struct Figure {
 	bool walkTo(float x, float dt) {
 		const float step = walkSpeed * dt;
 		walkPhase += step / 22.0f; walkPhase -= std::floor(walkPhase);
-		root.y = (r + 1) * ROW;
+		root.y = (r + 1) * rowPx;
 		if (std::fabs(x - root.x) <= step) { root.x = x; return true; }
 		facing = (x > root.x) ? 1.0f : -1.0f;
 		root.x += facing * step;
@@ -3832,7 +3894,7 @@ struct Figure {
 	/// his hands, let go, land on the rail below in a squat and stand up. Each pose's drawing centred in the cell (the
 	/// centring from the poses at rest), the hands kept on the rail while he lowers himself and hangs.
 	void drop(const Leg& l, float dt) {
-		const float rail = (r + 1) * ROW, cx = World::feet(c, r).x;
+		const float rail = (r + 1) * rowPx, cx = World::feet(c, r).x;
 		if (stage == 0) { if (walkTo(cx, dt)) { stage = 1; legProgress = 0.0f; } return; }
 		legProgress += dt;
 		const float t = legProgress;
@@ -3856,7 +3918,7 @@ struct Figure {
 			return;
 		}
 		if (t < t3) { pose = clip::hang(t - t2, facing); root = V2(cx + cHang, rail + handUp); return; }
-		const float fallBy = (l.toR + 1) * ROW - (rail + handUp), T = std::sqrt(2.0f * fallBy / DROP_G);
+		const float fallBy = (l.toR + 1) * rowPx - (rail + handUp), T = std::sqrt(2.0f * fallBy / DROP_G);
 		if (t < t3 + T) {
 			const float ft = t - t3;
 			pose = clip::dropping(ft / T, facing);
@@ -3864,7 +3926,7 @@ struct Figure {
 			return;
 		}
 		if (r != l.toR) { c = l.toC; r = l.toR; }
-		const float L = t - t3 - T, ground = (r + 1) * ROW;
+		const float L = t - t3 - T, ground = (r + 1) * rowPx;
 		const Pose squat = clip::getUp(facing);   // lands in the tight squat (15 px): the jump's is 17
 		const float cSquat = centring(squat);
 		if (L < 0.15f) { pose = squat; root = V2(cx + cSquat, ground); return; }
@@ -3888,7 +3950,7 @@ struct Figure {
 	/// off, pull it up after him and put it away. He stays in his column: the ladder stands in front of him, in the
 	/// next one, which is free (LADDER legs are only made where no module is beside him).
 	void ladder(const Leg& l, float dt) {
-		const float rail = (r + 1) * ROW, top = l.toY, cx = World::feet(c, r).x;
+		const float rail = (r + 1) * rowPx, top = l.toY, cx = World::feet(c, r).x;
 		if (stage == 0) { if (walkTo(cx, dt)) { stage = 1; legProgress = 0.0f; } return; }
 		const float lx = ladderX(cx), over = 8.0f;   // its top stands this far over the rail above
 		const float folded = 14.0f;                   // px: folded up, as pulled out and put away
@@ -3928,7 +3990,7 @@ struct Figure {
 		// Its top comes to his hands, then it is pulled up and folds to them
 		const float hands = top + std::max(solve(hold, V2(0.0f, 0.0f)).hand[0].y, solve(hold, V2(0.0f, 0.0f)).hand[1].y);
 		const float tipY = (top - over) + (hands - folded - (top - over)) * clip::smooth01((t - 0.15f) / 0.3f);
-		const float foot = (top + ROW) + (hands - (top + ROW)) * clip::smooth01((t - 0.3f) / 0.55f);
+		const float foot = (top + rowPx) + (hands - (top + rowPx)) * clip::smooth01((t - 0.3f) / 0.55f);
 		if (t < 1.05f) { pose.ladder = true; pose.ladderFoot = V2(lx, std::max(foot, tipY + folded)); pose.ladderTop = V2(lx, tipY); }
 		if (t >= LADDER_IN) nextLeg();
 	}
@@ -3956,7 +4018,7 @@ static inline bool tryGreet(Figure& a, Figure& b, const World& w) {
 	const float dx = b.root.x - a.root.x;
 	// Only when already about there, so stopping where they greet does not look like a jump
 	if (std::fabs(dx) < 2.0f * reach - 6.0f || std::fabs(dx) > 2.0f * reach + 4.0f) return false;
-	const int row = (int) std::lround(a.root.y / ROW) - 1;
+	const int row = (int) std::lround(a.root.y / rowPx) - 1;
 	const float sa = (dx >= 0.0f) ? 1.0f : -1.0f;
 	const float mid = 0.5f * (a.root.x + b.root.x);
 	const float ax = mid - sa * reach, bx = mid + sa * reach;
@@ -4136,7 +4198,7 @@ static inline bool tryCatch(Figure& a, Figure& b, const World& w) {
 	if (!free(a, true) || !free(b, false) || std::fabs(a.root.y - b.root.y) > 0.5f) return false;
 	const float dx = b.root.x - a.root.x;
 	if (std::fabs(dx) < 2.0f * HP || std::fabs(dx) > 5.0f * HP) return false;
-	const int row = (int) std::lround(a.root.y / ROW) - 1;
+	const int row = (int) std::lround(a.root.y / rowPx) - 1;
 	const int c0 = (int) std::floor((std::min(a.root.x, b.root.x) - 8.0f) / HP), c1 = (int) std::floor((std::max(a.root.x, b.root.x) + 8.0f) / HP);
 	for (int cc = c0; cc <= c1; cc++) if (!w.floor(cc, row)) return false;
 	if (!invited && a.rnd.uniform() >= 0.35f) return false;

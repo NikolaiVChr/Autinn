@@ -33,6 +33,8 @@ namespace fig = autinn_figure;
 
 static const char* const JSON_CHARACTER = "character";   // keys in the module's saved data
 static const char* const JSON_SKIN = "skin";
+static const char* const JSON_SIZE = "size";
+static const int SIZE_NORMAL = 1, SIZE_DOUBLE = 2;
 
 struct Nissen : Module {
 	enum ParamIds { NUM_PARAMS };
@@ -58,6 +60,19 @@ struct Nissen : Module {
 
 	// Initialize sends him home: counted here, and the UI (NissenOverlay::step) sends him when the count changes.
 	std::atomic<uint32_t> homeRequests {0};
+
+	// How big the figures are, SIZE_NORMAL or SIZE_DOUBLE. One size for the whole patch: the oldest Nissen in it has
+	// the say (NissenOverlay::patchSize), and the UI copies it to the others every frame, so a Nissen added from the
+	// browser, pasted or duplicated takes the size of those already there, and all save the same. Initialize and
+	// Randomize leave it alone.
+	std::atomic<int> size {SIZE_NORMAL};
+	// When he was made, to find the oldest. Modules are made on the UI thread.
+	static uint64_t& madeSoFar() { static uint64_t n = 0; return n; }
+	const uint64_t made = madeSoFar()++;
+	// Set once the UI has seen this Nissen. Data loaded after that (a preset, an undo) leaves the size alone: on the
+	// oldest it would change every figure in the patch. Before it, the size is the saved one of a patch being opened,
+	// or that of a pasted copy (which then takes the patch's, if the patch has others).
+	std::atomic<bool> settled {false};
 
 	/// A random character in a random skin: on Randomize, and on Initialize.
 	void randomizeLook() {
@@ -126,6 +141,7 @@ struct Nissen : Module {
 		json_t* rootJ = json_object();
 		json_object_set_new(rootJ, JSON_CHARACTER, json_string(character.c_str()));
 		json_object_set_new(rootJ, JSON_SKIN, json_string(skin.c_str()));
+		json_object_set_new(rootJ, JSON_SIZE, json_integer(size.load()));
 		return rootJ;
 	}
 
@@ -135,6 +151,8 @@ struct Nissen : Module {
 		if (key) character = key;                           // an unknown key draws the first character
 		const char* skinKey = json_string_value(json_object_get(rootJ, JSON_SKIN));
 		if (skinKey) skin = skinKey;                        // missing (older patches): keeps the random one
+		json_t* sizeJ = json_object_get(rootJ, JSON_SIZE);
+		if (json_is_integer(sizeJ) && !settled.load()) size = (json_integer_value(sizeJ) == SIZE_DOUBLE) ? SIZE_DOUBLE : SIZE_NORMAL;
 	}
 };
 
@@ -173,6 +191,29 @@ struct NissenOverlay : widget::Widget {
 	static std::set<NissenOverlay*>& all() { static std::set<NissenOverlay*>* s = new std::set<NissenOverlay*>; return *s; }
 	NissenOverlay() { all().insert(this); }
 	~NissenOverlay() { all().erase(this); }
+
+	// Double size: the figures live in the rack shrunk to half (module boxes, his panel, the mouse divided by the
+	// size), so all of the figure code works as at normal size, and what they draw is scaled up on the way out. See
+	// fig::rowPx.
+
+	/// The patch's size: the oldest Nissen's.
+	static int patchSize() {
+		const Nissen* oldest = nullptr;
+		for (NissenOverlay* o : all()) if (o->module && (!oldest || o->module->made < oldest->made)) oldest = o->module;
+		return oldest ? oldest->size.load() : SIZE_NORMAL;
+	}
+
+	/// The size the figures live in now (fig::setSize). One for all, as fig::rowPx is.
+	static int& sizeNow() { static int s = SIZE_NORMAL; return s; }
+
+	/// The size changed: every figure in the patch hides and pops up again near where he was, in the new scale. All of
+	/// them in the same frame, before any meets another: half of them in the old scale had met the others in the new.
+	static void resize(int to) {
+		const float k = (float) sizeNow() / (float) to;
+		for (NissenOverlay* o : all()) if (o->started) o->figure.sendHome(o->figure.root * k);
+		fig::setSize(to);
+		sizeNow() = to;
+	}
 
 	float lastSince = -1.0f, stalled = 0.0f;
 	uint32_t homeSeen = 0;   // the module's homeRequests already acted on
@@ -272,7 +313,9 @@ struct NissenOverlay : widget::Widget {
 	/// passes on to the rack (selecting, dragging).
 	void onButton(const ButtonEvent& e) override {
 		if (module && figure.visible && e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
-			const fig::V2 at(box.pos.x + e.pos.x, box.pos.y + e.pos.y);   // e.pos is in his box; the figure is in rack px
+			// e.pos is in his box, rack px; the figure is in his own px (rack px divided by the size)
+			const float k = 1.0f / (float) sizeNow();
+			const fig::V2 at((box.pos.x + e.pos.x) * k, (box.pos.y + e.pos.y) * k);
 			if (figure.hit(at)) {
 				figure.poke(world);
 				e.consume(this);
@@ -295,13 +338,18 @@ struct NissenOverlay : widget::Widget {
 	void step() override {
 		Widget::step();
 		if (!module || !APP->scene || !APP->scene->rack) return;
+		const int size = patchSize();
+		module->size = size;   // a newcomer takes the patch's
+		module->settled = true;
+		if (size != sizeNow()) resize(size);
+		const float k = 1.0f / (float) size;   // rack px to his
 		world.modules.clear();
 		world.kinds.clear();
 		mods.clear();
 		// Drum modules by Rack's own "Drum" tag, any brand; a Rad by its model
 		static const int drumTag = tag::findId("Drum");
 		for (ModuleWidget* mw : APP->scene->rack->getModules()) {
-			world.modules.push_back(fig::Rect(mw->box.pos.x, mw->box.pos.y, mw->box.size.x, mw->box.size.y));
+			world.modules.push_back(fig::Rect(mw->box.pos.x * k, mw->box.pos.y * k, mw->box.size.x * k, mw->box.size.y * k));
 			uint8_t kind = fig::World::PLAIN;
 			if (mw->model == modelGeiger) kind = fig::World::RAD;
 			else if (drumTag >= 0 && mw->model) for (int t : mw->model->tagIds) if (t == drumTag) kind = fig::World::DRUM;
@@ -310,9 +358,11 @@ struct NissenOverlay : widget::Widget {
 		}
 		world.build();
 		cables();
+		// Just to the right of his own panel: the middle of the next cell, on the rail
+		const fig::V2 nextToHome((home->box.pos.x + home->box.size.x) * k + 0.5f * fig::HP, (home->box.pos.y + home->box.size.y) * k);
 		if (!started) {
-			// Start just to the right of his own panel; the first pop up finds a free place near there
-			figure.root = fig::V2(home->box.pos.x + home->box.size.x + 7.5f, home->box.pos.y + home->box.size.y);
+			// The first pop up finds a free place near there
+			figure.root = nextToHome;
 			figure.rnd.seed((uint32_t) (module->id * 2654435761u) ^ 0x5bd1e995u);
 			figure.id = module->id;   // to know each other by, when dancing as a pair
 			homeSeen = module->homeRequests.load();
@@ -321,14 +371,14 @@ struct NissenOverlay : widget::Widget {
 		const uint32_t requests = module->homeRequests.load();
 		if (requests != homeSeen) {   // Initialize: back next to his own panel
 			homeSeen = requests;
-			figure.sendHome(fig::V2(home->box.pos.x + home->box.size.x + 7.5f, home->box.pos.y + home->box.size.y));
+			figure.sendHome(nextToHome);
 		}
 		// Rack has no frame duration on its very first frame (NaN): a patch opened at startup is built then, and a NaN
 		// here stopped the figure's clock for good, so he never popped up.
 		float dt = (float) APP->window->getLastFrameDuration();
 		if (!std::isfinite(dt) || dt < 0.0f) dt = 0.0f;
 		hear(dt);
-		figure.mouse = fig::V2(APP->scene->rack->getMousePos().x, APP->scene->rack->getMousePos().y);
+		figure.mouse = fig::V2(APP->scene->rack->getMousePos().x * k, APP->scene->rack->getMousePos().y * k);
 		figure.mouseValid = true;
 		// The others, so he does not pick a spot one of them stands on or is going to
 		world.others.clear();
@@ -357,8 +407,10 @@ struct NissenOverlay : widget::Widget {
 			// hands; a fishing line hangs 24 px from the rod's tip, and a fish let go falls 60 px
 			const float props = (figure.rig.zzz >= 0.0f) ? 25.0f : figure.rig.rod ? 75.0f : (figure.rig.juggle >= 0.0f) ? 12.0f : 0.0f;
 			const float m = 2.0f + fig::characterByKey(module->character.c_str())->margin() * figure.rig.scale + props;
-			box = math::Rect(math::Vec(x0 - m, y0 - m), math::Vec(x1 - x0 + 2.0f * m, y1 - y0 + 2.0f * m));
-			if (figure.rig.catchBall) box = box.expand(math::Rect(math::Vec(figure.rig.catchAt.x - 3.0f, figure.rig.catchAt.y - 3.0f), math::Vec(6.0f, 6.0f)));   // the ball he plays catch with
+			math::Rect around(math::Vec(x0 - m, y0 - m), math::Vec(x1 - x0 + 2.0f * m, y1 - y0 + 2.0f * m));
+			if (figure.rig.catchBall) around = around.expand(math::Rect(math::Vec(figure.rig.catchAt.x - 3.0f, figure.rig.catchAt.y - 3.0f), math::Vec(6.0f, 6.0f)));   // the ball he plays catch with
+			// His px to the rack's
+			box = math::Rect(around.pos.mult((float) size), around.size.mult((float) size));
 		}
 		else {
 			box.size = math::Vec(0.0f, 0.0f);
@@ -368,7 +420,9 @@ struct NissenOverlay : widget::Widget {
 	void draw(const DrawArgs& args) override {
 		if (!module || !figure.visible) return;
 		nvgSave(args.vg);
-		nvgTranslate(args.vg, -box.pos.x, -box.pos.y);   // the figure works in rack coordinates
+		nvgTranslate(args.vg, -box.pos.x, -box.pos.y);   // to rack px
+		const float size = (float) sizeNow();
+		nvgScale(args.vg, size, size);                    // the figure works in rack px divided by the size
 		NvgPen pen(args.vg);
 		// The skin is the module's, not the figure's: set on a copy, so the figure keeps no state for it
 		fig::Rig rig = figure.rig;
@@ -431,6 +485,14 @@ struct NissenWidget : ModuleWidget {
 				return (size_t) 0;
 			},
 			[=](size_t i) { a->skin = fig::skin::tones()[i].key; }));
+		// For all of them: the patch has one size (Nissen::size)
+		menu->addChild(createIndexSubmenuItem("Size (all Nissens)", {"Normal", "Double"},
+			[=]() { return (size_t) ((NissenOverlay::patchSize() == SIZE_DOUBLE) ? 1 : 0); },
+			[=](size_t i) {
+				const int to = (i == 1) ? SIZE_DOUBLE : SIZE_NORMAL;
+				a->size = to;
+				for (NissenOverlay* o : NissenOverlay::all()) if (o->module) o->module->size = to;
+			}));
 	}
 };
 
