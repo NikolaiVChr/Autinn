@@ -143,4 +143,24 @@
        id="textBeat"
        aria-label="BEAT" />
   </g>
+  <g
+     id="stickman"
+     inkscape:label="Stick man (in place of the name)"
+     transform="scale(0.264583)">
+      <path d="M22.50 47.29 L22.94 36.25 " fill="none" stroke="#0c0c0c" stroke-opacity="0.90" stroke-width="3.98" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M20.97 47.29 L19.68 55.26 L20.41 63.30 " fill="none" stroke="#0c0c0c" stroke-opacity="0.90" stroke-width="3.98" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M20.36 37.10 L13.98 37.10 L9.58 33.75 " fill="none" stroke="#0c0c0c" stroke-opacity="0.90" stroke-width="3.98" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M24.03 47.29 L24.51 55.35 L25.00 63.41 " fill="none" stroke="#0c0c0c" stroke-opacity="0.90" stroke-width="3.98" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M25.46 37.10 L31.83 37.10 L36.91 39.27 " fill="none" stroke="#0c0c0c" stroke-opacity="0.90" stroke-width="3.98" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M20.36 37.10 L25.46 37.10 " fill="none" stroke="#0c0c0c" stroke-opacity="0.90" stroke-width="3.98" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M18.84 30.73 a3.83 3.83 0 1 0 7.65 0 a3.83 3.83 0 1 0 -7.65 0 " fill="none" stroke="#0c0c0c" stroke-opacity="0.90" stroke-width="3.98" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M22.50 47.29 L22.94 36.25 " fill="none" stroke="#eaeaea" stroke-width="2.14" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M20.97 47.29 L19.68 55.26 L20.41 63.30 " fill="none" stroke="#eaeaea" stroke-width="2.14" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M20.36 37.10 L13.98 37.10 L9.58 33.75 " fill="none" stroke="#eaeaea" stroke-width="2.14" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M24.03 47.29 L24.51 55.35 L25.00 63.41 " fill="none" stroke="#eaeaea" stroke-width="2.14" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M25.46 37.10 L31.83 37.10 L36.91 39.27 " fill="none" stroke="#eaeaea" stroke-width="2.14" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M20.36 37.10 L25.46 37.10 " fill="none" stroke="#eaeaea" stroke-width="2.14" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M18.84 30.73 a3.83 3.83 0 1 0 7.65 0 a3.83 3.83 0 1 0 -7.65 0 " fill="none" stroke="#eaeaea" stroke-width="2.14" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M19.35 30.73 a3.32 3.32 0 1 0 6.63 0 a3.32 3.32 0 1 0 -6.63 0 " fill="#eaeaea"/>
+  </g>
 </svg>
