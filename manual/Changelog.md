@@ -3,16 +3,16 @@
 * Nissen: New visual panel. It spawns a stick-person that will wander around the rack among the modules, and do various activities like dancing etc. Will also interact with stick-persons from other modules. A beat can be supplied to the panel to help it follow the rhythm.
 
 2.6.40
-* Lissajous: Fix that it used api calls that do not exist in metamodule.
 * Fluencerator: Context menu option Generator v2: melodies move mostly as sung melodies. Old patches keep v1.
-* Fluencerator: Context menu option rhythm: Floaty (default) or Structured, where phrases follow beats and bars and end on a held note.
+* Fluencerator: Context menu option rhythm: Floaty (default) or Structured, where phrases follow beats and bars.
 * Fluencerator: Fixed that the smallest limit on upward steps far above the tonic was never used.
 * Fluencerator: Fix that the new phrase and start of phrase output pulses could be timed wrongly.
 * Scope: More stable auto-time.
 * Scope: Stop allocate buffers on audio thread.
 * Scope: Added option to choose trigger position on display.
 * Scope: Plugging a cable into a channel input now picks CV or audio from what the cable comes from (context menu option, default to off for old patches).
-* Scope: A bunch of small misc. improvements.
+* Scope: Some small misc. improvements.
+* Lissajous: Fix that it used api calls that do not exist in metamodule.
 
 2.6.38
 * Make github's automated release builds include changelog automatically. 

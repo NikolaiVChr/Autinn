@@ -83,7 +83,7 @@ struct Nissen : Module {
 			return;
 		}
 		// A clock or gates: a beat on each rise past 1 V, ready again once it falls under 0.1 V (Rack's voltage
-		// standards for trigger inputs). The patch sends the beat it wants danced to; no beat is looked for in audio.
+		// standards for trigger inputs). The patch sends the cv beat it wants danced to.
 		const float x = inputs[BEAT_INPUT].getVoltage();
 		if (samplesSince != UINT32_MAX) samplesSince++;
 		const float since = (samplesSince == UINT32_MAX) ? 1e9f : samplesSince * args.sampleTime;
