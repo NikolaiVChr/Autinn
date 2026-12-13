@@ -181,7 +181,7 @@ struct NissenOverlay : widget::Widget {
 	std::vector<Module*> mods;      // parallel to world.modules
 	bool started = false;
 	// What he hears, per module id: last frame's output voltages and a smoothed level 0..1
-	struct Ear { std::vector<float> last; float level = 0.0f; float peak = 0.0f; };
+	struct Ear { std::vector<float> last, lastIn; float level = 0.0f; float peak = 0.0f; float still = 0.0f; };
 	float quietFor = 0.0f;   // seconds every module in the rack has been still
 	std::map<int64_t, Ear> ears;
 	std::map<int64_t, int> cablesOn;   // cables plugged into each module, by module id, last frame
@@ -260,10 +260,16 @@ struct NissenOverlay : widget::Widget {
 	/// Listens to every module once per frame: how busy its outputs are (frame to frame change; 2 V counts as fully
 	/// busy) and how high they peak (falling back over 0.5 s). Once per frame, because the change is measured
 	/// against the last time: asking twice in a frame would hear no change the second time.
+	/// Also how long each module has been still (world.stillFor, for naps in a quiet corner): nothing on its connected
+	/// outputs or inputs moving 0.04 V from frame to frame, the same as counts as quiet for the whole rack; a cable
+	/// plugged in or pulled out counts as a move. Inputs too: a module only taking a signal in (a scope, the audio
+	/// out) is not a quiet corner.
 	void hear(float dt) {
 		float busiest = 0.0f;
-		std::vector<float> now;
-		for (Module* m : mods) {
+		std::vector<float> now, nowIn;
+		world.stillFor.assign(mods.size(), 1e9f);   // no module behind the panel: as still as can be
+		for (size_t i = 0; i < mods.size(); i++) {
+			Module* m = mods[i];
 			if (!m) continue;
 			Ear& ear = ears[m->id];
 			now.clear();
@@ -274,8 +280,21 @@ struct NissenOverlay : widget::Widget {
 				for (int c = 0; c < n; c++) { const float v = out.getVoltage(c); now.push_back(v); top = std::max(top, std::fabs(v)); }
 			}
 			float change = 0.0f;
-			if (now.size() == ear.last.size()) for (size_t k = 0; k < now.size(); k++) change = std::max(change, std::fabs(now[k] - ear.last[k]));
+			bool moved = now.size() != ear.last.size();
+			if (!moved) for (size_t k = 0; k < now.size(); k++) change = std::max(change, std::fabs(now[k] - ear.last[k]));
 			ear.last = now;
+			nowIn.clear();
+			for (Input& in : m->inputs) {
+				if (!in.isConnected()) continue;
+				const int n = std::max(1, in.getChannels());
+				for (int c = 0; c < n; c++) nowIn.push_back(in.getVoltage(c));
+			}
+			if (nowIn.size() != ear.lastIn.size()) moved = true;
+			else for (size_t k = 0; k < nowIn.size(); k++) if (std::fabs(nowIn[k] - ear.lastIn[k]) >= 0.04f) moved = true;
+			ear.lastIn = nowIn;
+			if (change >= 0.04f) moved = true;
+			ear.still = moved ? 0.0f : ear.still + dt;
+			world.stillFor[i] = ear.still;
 			const float target = clamp(change / 2.0f, 0.0f, 1.0f);
 			ear.level += (target - ear.level) * ((target > ear.level) ? 0.5f : 0.05f);
 			ear.peak = std::max(top, ear.peak * std::exp(-dt / 0.5f));

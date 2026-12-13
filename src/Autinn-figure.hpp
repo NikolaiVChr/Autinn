@@ -741,7 +741,7 @@ const float BELL_F = 2.2f, BELL_S = 1.35f;
 struct Disco : StickMan {
 	const char* key() const override { return keys::DISCO; }
 	const char* label() const override { return "Disco dude"; }
-	float margin() const override { return 4.5f; }   // measured: 4.1 px (the baton), 2.9 up or down (the quiff)
+	float margin() const override { return 4.5f; }   // measured: 2.8 px to the side (the baton), 2.9 up or down (the quiff)
 	typedef disco_look::Colour Colour;
 
 	static void fillWith(Pen& pen, Colour c) { pen.fillColor(c.r, c.g, c.b, c.a); pen.fill(); }
@@ -954,7 +954,7 @@ const float BUN = 1.6f;           // bun radius: 1.8 made her 15.3 px wide start
 struct LabCoat : StickMan {
 	const char* key() const override { return keys::LABCOAT; }
 	const char* label() const override { return "Lab technician"; }
-	float margin() const override { return 6.5f; }   // measured: the baton 4.4 px to the side, the coat 6.4 down
+	float margin() const override { return 6.5f; }   // measured: 3.1 px to the side, the coat 6.4 down
 	typedef dancer_look::Colour Colour;
 
 	static void leg(Pen& pen, const Rig& r, int i, float k) {
@@ -1214,7 +1214,7 @@ const float FAR = 0.72f;
 struct Goth : StickMan {
 	const char* key() const override { return keys::GOTH; }
 	const char* label() const override { return "Goth girl"; }
-	float margin() const override { return 4.5f; }   // measured: 4.4 px (the baton), 2.9 up or down
+	float margin() const override { return 4.5f; }   // measured: 2.8 px to the side (the baton), 2.9 up or down
 	typedef dancer_look::Colour Colour;
 
 	/// A limb in black with the light edge: dark outline, edge, colour.
@@ -1870,9 +1870,10 @@ static inline Pose moonwalk(float beat, uint32_t count, float facing) {
 /// small flick back. The left hand comes up a little more on beats 7 and 8 of every 8, to cue.
 static inline Pose conduct(float beat, uint32_t count) {
 	Pose p; p.view = VIEW_FRONT; p.baton = true;
-	// Baton direction on beats 1..4 (from straight up, + towards screen right = inwards for this hand). Outwards it
-	// is held to -0.75: further, its tip leaves the 2 HP he stands in.
-	static const float keys[4] = {2.7f, 1.4f, -0.75f, -0.1f};
+	// Baton direction on beats 1..4 (from straight up, + towards screen right = inwards for this hand). Down to 1.9,
+	// just under level: at 2.7 it hung down below his hand and across his face. Out to -0.5: at -0.75 the tip went
+	// 16.0 px out from the middle of him, past his two cells; now 14.5.
+	static const float keys[4] = {1.9f, 1.2f, -0.5f, 0.0f};
 	const float from = keys[count % 4], to = keys[(count + 1) % 4];
 	const float k = beat * beat;   // speeding up into the beat
 	const float flick = 0.2f * std::sin(PI_F * std::min(1.0f, beat / 0.3f));
@@ -2209,6 +2210,21 @@ struct World {
 	Kind kindOf(int i) const { return (i >= 0 && i < (int) kinds.size()) ? (Kind) kinds[(size_t) i] : PLAIN; }
 	std::vector<uint8_t> plugged;   // per module: 1 if a cable was plugged into it or pulled out this frame
 	bool pluggedNow(int i) const { return i >= 0 && i < (int) plugged.size() && plugged[(size_t) i]; }
+	// Per module: seconds nothing has moved on its connected outputs or inputs, from the Rack side. Missing: busy.
+	std::vector<float> stillFor;
+	float stillOf(int i) const { return (i >= 0 && i < (int) stillFor.size()) ? stillFor[(size_t) i] : 0.0f; }
+	// A quiet corner: the modules within NAP_NEAR cells of a spot, in its row and the row under it
+	static const int NAP_NEAR = 10;
+	/// Seconds all the modules around cells c, c + 1 of row r have been still (see NAP_NEAR): the least of theirs.
+	float stillAround(int c, int r) const {
+		float least = 1e9f;
+		bool any = false;
+		for (int rr = r; rr <= r + 1; rr++) for (int cc = c - NAP_NEAR; cc <= c + 1 + NAP_NEAR; cc++) {
+			const int m = moduleAt(cc, rr);
+			if (m >= 0) { least = std::min(least, stillOf(m)); any = true; }
+		}
+		return any ? least : 0.0f;
+	}
 	// Where the other figures stand, and where those walking are going (their feet, rack px), from the Rack side
 	std::vector<V2> others;
 	/// Someone else stands, or is going to, on cells c0..c1 of row r (or half a cell beside them).
@@ -2494,6 +2510,14 @@ static const float PLACE_NEAR = 200.0f, KIND_NEAR = 400.0f;
 static const float MOUSE_NEAR = 60.0f, MOUSE_WAVE = 1.0f;   // px from his head; seconds before he waves
 static const float QUIET_FOR_SLEEP = 30.0f;   // seconds of a quiet rack before he gets sleepy
 static const float SLEEP_LONGEST = 90.0f;     // then he wakes anyway, and may doze off again
+// Naps. Waiting for the whole rack to be quiet, he never slept in a playing patch: a slow LFO moves more than the
+// 0.04 V a frame that counts as still. So he also naps where the modules around him have been still QUIET_FOR_SLEEP
+// (a quiet corner, see World::stillAround), and now and then without a beat just because he is tired. Shares of the
+// next thing he does, besides those in Figure::chooseGoal's tables: a quiet corner, with no beat and with one; tired.
+// 40 figures, a 7 x 100 HP rack with one module in three busy: no beat, 2.3 to 3.7 naps an hour in quiet corners and
+// 2.5 to 2.7 tired ones, asleep 11 to 14 % of the time; with a beat, 2.6 in quiet corners, asleep 6 %.
+static const float NAP_CORNER_SHARE = 0.05f, NAP_CORNER_BEAT_SHARE = 0.03f, NAP_TIRED_SHARE = 0.02f;
+static const float NAP_TIRED_SHORTEST = 40.0f, NAP_TIRED_LONGEST = 90.0f;   // seconds: a tired nap
 static const float JUMP_HEIGHT = 16.0f;    // px
 
 /// What the Rack side hears on the module's BEAT input.
@@ -2552,6 +2576,10 @@ struct Figure {
 	float loudFor = 0.0f;        // seconds the module he listens to has been very loud
 	float quiet = 0.0f;          // seconds the whole rack has been quiet (from the Rack side)
 	bool sleeping = false, waking = false;
+	// Why he sleeps, which says what wakes him (besides a click): the rack making a sound, the modules around him, or
+	// his nap being over (and a beat starting)
+	enum Nap { NAP_RACK, NAP_CORNER, NAP_TIRED } nap = NAP_RACK;
+	float napLength = SLEEP_LONGEST;   // seconds asleep, at most
 	// Fishing, sitting on an edge: one cast-wait-bite cycle at a time, from fishStart; the line was lineFrom long at
 	// its start, the rod at rodFrom. fishFallAt: when the last catch was let go (-1: none falling).
 	bool fishing = false, fishCatch = false;
@@ -2695,9 +2723,11 @@ struct Figure {
 				break;
 			case SIT:
 				if (!sitValid(w)) { hide(); break; }
-				// Asleep: wakes when the rack makes a sound, or after a while anyway; stretches, then gets up
-				if (sleeping && !waking && (quiet < 0.5f || stateTime - sitApproach > SLEEP_LONGEST)) {
-					waking = true; wakeAt = stateTime; stateLength = stateTime + 1.7f;
+				// Asleep: wakes when the rack makes a sound (a quiet corner: the modules around him), a tired nap when a
+				// beat starts; or after a while anyway. Stretches, then gets up.
+				if (sleeping && !waking) {
+					const bool disturbed = (nap == NAP_RACK) ? quiet < 0.5f : (nap == NAP_CORNER) ? w.stillAround(c, r) < 0.5f : beatPresent;
+					if (disturbed || stateTime - sitApproach > napLength) { waking = true; wakeAt = stateTime; stateLength = stateTime + 1.7f; }
 				}
 				poseSit(w);
 				if (stateTime >= stateLength) { sleeping = waking = false; chooseGoal(w); }
@@ -3556,6 +3586,7 @@ struct Figure {
 		std::vector<float> near(w.owner.size(), 0.0f);
 		struct Cand { int c, r; float cost; float facing; };
 		std::vector<Cand> byKind[NUM_GOALS];
+		std::vector<Cand> cornerSleep;   // the sleeping places in a quiet corner (see NAP_CORNER_SHARE)
 		for (int rr = w.r0; rr <= w.r1; rr++) for (int cc = w.c0; cc <= w.c1; cc++) {
 			if (!w.floor(cc, rr)) continue;
 			const float d = pm.dist[w.index(cc, rr)];
@@ -3573,6 +3604,7 @@ struct Figure {
 			if (w.onModule(cc, rr)) for (int side = -1; side <= 1; side += 2) {
 				if (w.floor(cc + side, rr) && !w.occupied(cc + side, rr + 1)) {
 					byKind[G_SIT].push_back({cc, rr, d, (float) side}); byKind[G_SLEEP].push_back({cc, rr, d, (float) side});
+					if (w.stillAround(cc, rr) >= QUIET_FOR_SLEEP) cornerSleep.push_back({cc, rr, d, (float) side});
 					byKind[G_FISH].push_back({cc, rr, d, (float) side});   // the line hangs down over the drop
 				}
 			}
@@ -3593,6 +3625,7 @@ struct Figure {
 					byKind[G_TAP].push_back({cc, rr, d, 1.0f});
 					byKind[G_SIT].push_back({cc, rr, d, 0.0f});   // cross-legged
 					byKind[G_SLEEP].push_back({cc, rr, d, 0.0f});
+					if (w.stillAround(cc, rr) >= QUIET_FOR_SLEEP) cornerSleep.push_back({cc, rr, d, 0.0f});
 					byKind[G_READ].push_back({cc, rr, d, 0.0f});
 				}
 				if (w.occupied(cc, rr - 1) || w.occupied(cc + 1, rr - 1)) byKind[G_WAVE].push_back({cc, rr, d, 1.0f});
@@ -3617,23 +3650,39 @@ struct Figure {
 		static const float noBeat[NUM_GOALS] = {0.10f, 0.27f, 0.12f, 0.08f, 0.00f, 0.08f, 0.00f, 0.08f, 0.04f, 0.04f, 0.03f, 0.00f, 0.06f, 0.06f, 0.05f, 0.06f, 0.04f, 0.03f};
 		static const float onBeat[NUM_GOALS] = {0.04f, 0.13f, 0.07f, 0.05f, 0.25f, 0.07f, 0.09f, 0.04f, 0.09f, 0.07f, 0.07f, 0.00f, 0.12f, 0.03f, 0.02f, 0.05f, 0.00f, 0.03f};
 		static const float hushed[NUM_GOALS] = {0.05f, 0.05f, 0.00f, 0.05f, 0.00f, 0.00f, 0.00f, 0.08f, 0.00f, 0.00f, 0.00f, 0.65f, 0.00f, 0.00f, 0.05f, 0.00f, 0.08f, 0.00f};
-		const float* kindShare = (quiet > QUIET_FOR_SLEEP) ? hushed : beatPresent ? onBeat : noBeat;
+		const bool hush = quiet > QUIET_FOR_SLEEP;
+		const float* kindShare = hush ? hushed : beatPresent ? onBeat : noBeat;
 		// A kind he can only do past modules (air drums, with the only drum module in a pocket) gets the same smaller
 		// chance as such places. Picked by its share alone, its place then had to be past modules: in the test rack
 		// he walked behind modules 13 times in 20 min, 6.5 with this.
+		auto bestOf = [&](const std::vector<Cand>& list) {
+			float best = 0.0f;
+			for (const Cand& cd : list) best = std::max(best, wayChance(cd.cost, inPocket) * near[w.index(cd.c, cd.r)] / (1.0f + walked(cd.cost) / KIND_NEAR));
+			return best;
+		};
 		float share[NUM_GOALS];
 		float total = 0.0f;
 		for (int k = 0; k < NUM_GOALS; k++) {
-			float best = 0.0f;
-			for (const Cand& cd : byKind[k]) best = std::max(best, wayChance(cd.cost, inPocket) * near[w.index(cd.c, cd.r)] / (1.0f + walked(cd.cost) / KIND_NEAR));
-			share[k] = kindShare[k] * best;
+			share[k] = kindShare[k] * bestOf(byKind[k]);
 			total += share[k];
+		}
+		// Naps when the rack is not quiet (the hushed table has sleep already): in a quiet corner, or tired
+		float cornerPart = 0.0f, tiredPart = 0.0f;
+		if (!hush) {
+			cornerPart = (beatPresent ? NAP_CORNER_BEAT_SHARE : NAP_CORNER_SHARE) * bestOf(cornerSleep);
+			tiredPart = beatPresent ? 0.0f : NAP_TIRED_SHARE * bestOf(byKind[G_SLEEP]);
+			share[G_SLEEP] += cornerPart + tiredPart;
+			total += cornerPart + tiredPart;
 		}
 		if (total <= 0.0f) { setState(IDLE, 2.0f); return; }
 		float pick = rnd.uniform() * total;
 		int kind = 0;
 		for (int k = 0; k < NUM_GOALS; k++) { if (share[k] <= 0.0f) continue; kind = k; pick -= share[k]; if (pick <= 0.0f) break; }
-		const std::vector<Cand>& cands = byKind[kind];
+		if (kind == G_SLEEP) {
+			nap = hush ? NAP_RACK : (rnd.uniform() * (cornerPart + tiredPart) < cornerPart) ? NAP_CORNER : NAP_TIRED;
+			napLength = (nap == NAP_TIRED) ? NAP_TIRED_SHORTEST + (NAP_TIRED_LONGEST - NAP_TIRED_SHORTEST) * rnd.uniform() : SLEEP_LONGEST;
+		}
+		const std::vector<Cand>& cands = (kind == G_SLEEP && nap == NAP_CORNER) ? cornerSleep : byKind[kind];
 		float wsum = 0.0f;
 		std::vector<float> weight(cands.size());
 		for (size_t i = 0; i < cands.size(); i++) {
