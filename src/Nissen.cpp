@@ -40,11 +40,16 @@ struct Nissen : Module {
 	enum OutputIds { NUM_OUTPUTS };
 	enum LightIds { NUM_LIGHTS };
 
-	// Key of the character (fig::Character::key()), saved in patches. Set from the context menu, read by the UI.
-	std::string character = fig::keys::STICKMAN;
-	// Key of the skin colour (fig::skin::Tone::key), saved in patches, the same way. Each new Nissen gets a random
-	// one; a patch that saved one brings it back (dataFromJson comes after the constructor).
+	// Key of the character (fig::Character::key()) and of the skin colour (fig::skin::Tone::key), saved in patches.
+	// Set from the context menu, read by the UI. Each new Nissen gets a random one of each; a patch that saved them
+	// brings them back (dataFromJson comes after the constructor).
+	std::string character = randomCharacter();
 	std::string skin = randomSkin();
+
+	static std::string randomCharacter() {
+		const std::vector<const fig::Character*>& list = fig::characters();
+		return list[random::u32() % list.size()]->key();
+	}
 
 	static std::string randomSkin() {
 		const std::vector<fig::skin::Tone>& tones = fig::skin::tones();
@@ -56,8 +61,7 @@ struct Nissen : Module {
 
 	/// A random character in a random skin: on Randomize, and on Initialize.
 	void randomizeLook() {
-		const std::vector<const fig::Character*>& list = fig::characters();
-		character = list[random::u32() % list.size()]->key();
+		character = randomCharacter();
 		skin = randomSkin();
 	}
 
