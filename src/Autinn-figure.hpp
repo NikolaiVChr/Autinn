@@ -1478,28 +1478,21 @@ static inline Pose danceRhythmic(float beat, uint32_t count) {
 	return p;
 }
 
-static const float FLOAT_REACH = 0.85f, FLOAT_LAG = 0.5f;
-/// Floaty dance, front view: slow sway; one arm above the shoulder and one below, slowly swapping (both above
-/// looked like waving at you). The forearm angle swings between low and high round the inside, as inwardElbow
-/// does: a rising hand comes up in front of the chest, a falling one down in front of the face (trailing forearms
-/// swung the hands out to 34 px). phase 0..1 is one full sway (left and back).
+// Floaty dance: shoulders and upper arms level, out to the sides; the forearms tilt up and down FLOAT_TILT rad, the
+// right one FLOAT_LAG behind the left, a wave passing from hand to hand. He reaches 18.7 px each way: only where a
+// cell either side of his two is free.
+static const float FLOAT_TILT = 0.65f, FLOAT_LAG = 0.9f;
+/// Floaty dance, front view. (Before, one arm rose as the other sank: the arms floated up and down.) phase 0..1 is
+/// one full sway (there and back).
 static inline Pose danceFloaty(float phase) {
 	Pose p; p.view = VIEW_FRONT;
 	const float w = 2.0f * PI_F * phase;
 	const float s = std::sin(w);
-	p.lean = 0.12f * s;
-	p.head = -0.08f * s;
-	// Forearm angle (0 down, PI up): LOW hanging a little in at the bottom, HIGH just past straight up at the top,
-	// written a turn lower so that going between them passes the inside (-PI/2, pointing in), not the outside.
-	const float LOW = 0.42f, HIGH = 2.85f - 2.0f * PI_F;
-	const float mid = 0.5f * (LOW + HIGH), amp = 0.5f * (LOW - HIGH);
-	p.upperArm[0] = 0.5f * PI_F + FLOAT_REACH * s;
-	p.upperArm[1] = 0.5f * PI_F - FLOAT_REACH * s;
-	// The forearm trails its upper arm a little: in step, it lay folded back along the upper arm as they passed,
-	// two stubby arms for a moment.
-	const float sl = std::sin(w - FLOAT_LAG);
-	p.elbow[0] = (mid - amp * sl) - p.upperArm[0];
-	p.elbow[1] = (mid + amp * sl) - p.upperArm[1];
+	p.lean = 0.04f * s;
+	p.head = -0.10f * std::sin(w - 0.5f * FLOAT_LAG);
+	p.upperArm[0] = p.upperArm[1] = 0.5f * PI_F;   // level, out to the sides (measured in the world)
+	p.elbow[0] = FLOAT_TILT * std::sin(w);              // left: + turns the forearm up
+	p.elbow[1] = -FLOAT_TILT * std::sin(w - FLOAT_LAG);  // right: - turns it down
 	p.thigh[0] = 0.06f + 0.1f * std::max(0.0f, s);
 	p.thigh[1] = 0.06f + 0.1f * std::max(0.0f, -s);
 	p.knee[0] = 0.25f * std::max(0.0f, s);
@@ -2465,6 +2458,7 @@ struct Figure {
 				floatPhase -= std::floor(floatPhase);
 				poseDance();
 				if (!standingValid(w, true)) { hide(); break; }
+				if (!floatRoom(w, c, r)) { chooseGoal(w); break; }   // a module put beside him: his arms would be in it
 				if (stateTime >= stateLength) chooseGoal(w);
 				break;
 			case SIT:
@@ -2810,11 +2804,14 @@ struct Figure {
 	/// Places him so his pelvis is at 'at' (sitting: the feet hang free, so they cannot place him).
 	void placePelvis(V2 at) { root = at - solve(pose, V2(0.0f, 0.0f)).pelvis; }
 
+	/// Room for the floaty dance's arms facing us on cells c and c + 1: a free cell either side.
+	static bool floatRoom(const World& w, int cc, int rr) { return w.floor(cc - 1, rr) && w.floor(cc + 2, rr); }
+
 	/// Dancing, alone or in a pair. In a pair the one who joined mirrors the one who leads, on his beat (dancePair
-	/// copies it over each frame).
+	/// copies it over each frame). Not the floaty dance: there the wave runs on through both (dancePair).
 	void poseDance() {
 		pose = (state == DANCE) ? clip::danceRhythmic(beatPhase, beatCount) : (state == ROBOT) ? clip::robot(beatPhase, beatCount) : clip::danceFloaty(floatPhase);
-		if (partner >= 0 && !leads) pose = clip::mirror(pose);
+		if (partner >= 0 && !leads && state != FLOAT) pose = clip::mirror(pose);
 	}
 
 	/// Sitting needs: cross-legged, the module tops under both cells; on an edge, the module under him and nothing
@@ -3110,6 +3107,7 @@ struct Figure {
 				if (widest < best) { best = widest; knockTo = to; }
 			}
 			setState(KNOCKED, 1e9f);
+			pose = knockFrom;   // from the front: drawn as he was until the next frame, 36 px wide in the floaty dance
 		}
 		else startle(0.0f);
 		solveNow();
@@ -3350,7 +3348,7 @@ struct Figure {
 				byKind[G_HEADBANG].push_back({cc, rr, d, (rnd.uniform() < 0.5f) ? -1.0f : 1.0f});
 				byKind[G_IDLE].push_back({cc, rr, d, 1.0f});
 				byKind[G_DANCE].push_back({cc, rr, d, 1.0f});
-				byKind[G_FLOAT].push_back({cc, rr, d, 1.0f});
+				if (floatRoom(w, cc, rr)) byKind[G_FLOAT].push_back({cc, rr, d, 1.0f});
 				byKind[G_ROBOT].push_back({cc, rr, d, 1.0f});
 				byKind[G_CONDUCT].push_back({cc, rr, d, 1.0f});
 				byKind[G_JUGGLE].push_back({cc, rr, d, 1.0f});
@@ -3853,15 +3851,19 @@ static inline bool tryJoinDance(Figure& a, Figure& b, const World& w) {
 	const Figure::State s = a.state;
 	if (s != Figure::IDLE && s != Figure::TAP && s != Figure::WAVE && s != Figure::LISTEN && s != Figure::DANCE && s != Figure::FLOAT) return false;
 	if (a.rnd.uniform() >= JOIN_CHANCE) return false;   // before the path search, the costly part
-	// b stands on the line between cells bl and bl + 1; the spots beside him are bl + 2, bl + 3 and bl - 2, bl - 1
+	// b stands on the line between cells bl and bl + 1; the spots beside him are bl + 2, bl + 3 and bl - 2, bl - 1.
+	// For the floaty dance one cell further out: arms 18.7 px each way, hand to hand 7.6 px apart over the free cell.
 	const int bl = (int) std::floor(b.root.x / HP + 0.5f) - 1;
+	const bool floaty = (b.state == Figure::FLOAT);
+	const int away = floaty ? 3 : 2;
 	PathMap pm;
 	paths(w, a.c, a.r, pm);
 	const int nearSide = (a.root.x > b.root.x) ? 1 : -1;
 	for (int k = 0; k < 2; k++) {
 		const int side = k ? -nearSide : nearSide;
-		const int sc = (side > 0) ? bl + 2 : bl - 2;
+		const int sc = (side > 0) ? bl + away : bl - away;
 		if (!w.floor(sc, b.r) || !w.floor(sc + 1, b.r) || pm.dist[w.index(sc, b.r)] >= TRAVEL_STEP) continue;   // walking and climbing
+		if (floaty && !Figure::floatRoom(w, sc, b.r)) continue;
 		const float trip = a.pathTime(a.pathTo(w, pm, sc, b.r));
 		if (trip > JOIN_LONGEST) continue;
 		a.partner = b.id; a.leads = false;
@@ -3893,7 +3895,9 @@ static inline void dancePair(Figure& x, Figure& y) {
 	if (follow.state != lead.state) return;   // still on his way
 	follow.beatPresent = lead.beatPresent; follow.beatPhase = lead.beatPhase;
 	follow.beatPeriod = lead.beatPeriod; follow.beatCount = lead.beatCount;
-	follow.floatPhase = lead.floatPhase;
+	// The wave runs on from the leader's hands to the follower's, a lag per hand, whichever side he stands
+	follow.floatPhase = lead.floatPhase + ((follow.root.x > lead.root.x) ? -1.0f : 1.0f) * 2.0f * clip::FLOAT_LAG / (2.0f * PI_F);
+	follow.floatPhase -= std::floor(follow.floatPhase);
 	follow.stateLength = follow.stateTime + (lead.stateLength - lead.stateTime);
 	follow.poseDance();
 	follow.solveNow();
