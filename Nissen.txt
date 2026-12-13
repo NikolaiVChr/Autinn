@@ -65,7 +65,9 @@ Spots taken by others (World::others) are skipped when picking a place.
 
 CHARACTERS AND SKINS
 --------------------
-Characters: stick man, dancer, disco, lab coat (woman), nisse (man). Keys saved in patches: never change.
+Characters: stick man, dancer, disco dude, lab technician, nisse, goth girl. Keys saved in patches: never
+change. New characters go at the end of the list (menu order).
+The goth girl's black clothes and hair have a light purple-grey edge inside the dark outline, to show on a dark rack.
 Skins: chalk white, light, medium light, medium, medium dark, dark.
 New module: random character and skin. Saved ones are kept. Randomize: both. Initialize: both, and home.
 
@@ -122,5 +124,3 @@ KNOWN LIMITS
 
 TODO BEFORE RELEASE
 -------------------
-
-

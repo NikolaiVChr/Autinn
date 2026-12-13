@@ -1,4 +1,7 @@
 ## Changelog
+2.6.41
+* Nissen: New visual panel. It spawns a stick-person that will wander around the rack among the modules, and do various activities like dancing etc. Will also interact with stick-persons from other modules. A beat can be supplied to the panel to help it follow the rhythm.
+
 2.6.40
 * Lissajous: Fix that it used api calls that do not exist in metamodule.
 * Fluencerator: Context menu option Generator v2: melodies move mostly as sung melodies. Old patches keep v1.

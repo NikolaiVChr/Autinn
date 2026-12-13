@@ -249,9 +249,10 @@ static const char* const DANCER = "dancer";
 static const char* const DISCO = "disco";
 static const char* const LABCOAT = "labcoat";
 static const char* const NISSE = "nisse";
+static const char* const GOTH = "goth";
 }
 
-/// Skin colours, chosen per module in the menu. The first, chalk white, is how the stick man was drawn from the start.
+/// Skin colours, chosen per module in the menu.
 /// The keys are saved in patches: never change one.
 namespace skin {
 struct Tone { const char* key; const char* label; float r, g, b; };
@@ -729,7 +730,7 @@ const float BELL_F = 2.2f, BELL_S = 1.35f;
 
 struct Disco : StickMan {
 	const char* key() const override { return keys::DISCO; }
-	const char* label() const override { return "Disco"; }
+	const char* label() const override { return "Disco dude"; }
 	float margin() const override { return 4.5f; }   // measured: 4.1 px (the baton), 2.9 up or down (the quiff)
 	typedef disco_look::Colour Colour;
 
@@ -942,7 +943,7 @@ const float BUN = 1.6f;           // bun radius: 1.8 made her 15.3 px wide start
 
 struct LabCoat : StickMan {
 	const char* key() const override { return keys::LABCOAT; }
-	const char* label() const override { return "Lab coat"; }
+	const char* label() const override { return "Lab technician"; }
 	float margin() const override { return 6.5f; }   // measured: the baton 4.4 px to the side, the coat 6.4 down
 	typedef dancer_look::Colour Colour;
 
@@ -1183,6 +1184,134 @@ struct Nisse : StickMan {
 	}
 };
 
+/// The goth girl's look (mock-up I): a black band tee with a grey print to the hips, dark grey sleeves, dark blue-grey
+/// skinny jeans, chunky black boots; black chin-length hair with a side fringe over her right eye, dark eyes and
+/// lips. The dark clothes and hair have a light purple-grey edge inside the usual dark one, so she shows on a dark rack.
+namespace goth_look {
+typedef dancer_look::Colour Colour;
+const Colour TEE = {0.08f, 0.07f, 0.09f, 1.0f};
+const Colour PRINT = {0.62f, 0.62f, 0.65f, 1.0f};
+const Colour SLEEVES = {0.18f, 0.18f, 0.20f, 1.0f};
+const Colour JEANS = {0.14f, 0.14f, 0.20f, 1.0f};
+const Colour BOOTS = {0.08f, 0.07f, 0.09f, 1.0f};
+const Colour HAIR = {0.08f, 0.07f, 0.09f, 1.0f};
+const Colour EDGE = {0.42f, 0.36f, 0.48f, 1.0f};
+const Colour EYES = {0.05f, 0.05f, 0.05f, 1.0f};
+const Colour LIPS = {0.35f, 0.05f, 0.25f, 1.0f};
+const float FAR = 0.72f;
+}
+
+struct Goth : StickMan {
+	const char* key() const override { return keys::GOTH; }
+	const char* label() const override { return "Goth girl"; }
+	float margin() const override { return 4.5f; }   // measured: 4.4 px (the baton), 2.9 up or down
+	typedef dancer_look::Colour Colour;
+
+	/// A limb in black with the light edge: dark outline, edge, colour.
+	static void edgedLimb(Pen& pen, V2 a, V2 b, V2 c, Colour col, float w, float s) {
+		using namespace dressed;
+		const float widths[3] = {w + 1.4f, w + 0.7f, w};
+		const Colour cols[3] = {INK, goth_look::EDGE, col};
+		for (int pass = 0; pass < 3; pass++) { pen.beginPath(); pen.moveTo(a); pen.lineTo(b); pen.lineTo(c); strokeWith(pen, cols[pass], widths[pass] * s); }
+	}
+
+	static void leg(Pen& pen, const Rig& r, int i, float k) {
+		edgedLimb(pen, r.hip[i], r.knee[i], r.foot[i], dressed::shade(goth_look::JEANS, k), 1.5f, r.scale);
+		dressed::shoe(pen, r, i, dressed::shade(goth_look::BOOTS, k), 0.7f, 0.5f, 0.1f);
+	}
+
+	/// The band tee, from the neck to over the hips, its print across the chest (from the front).
+	static void tee(Pen& pen, const Rig& r) {
+		using namespace dressed;
+		const float s = r.scale;
+		const bool side = r.view == VIEW_SIDE;
+		const Frame f(r);
+		if (!f.ok) return;
+		const float topH = (side ? 2.0f : 3.0f) * s, botH = (side ? 1.9f : 2.8f) * s;
+		const V2 top = r.neck + f.down * (0.8f * s), bottom = r.pelvis + f.thighs * (1.0f * s);
+		pen.beginPath();
+		pen.moveTo(top - f.across * topH); pen.lineTo(bottom - f.across * botH); pen.lineTo(bottom + f.across * botH); pen.lineTo(top + f.across * topH); pen.lineTo(top - f.across * topH);
+		fillWith(pen, goth_look::TEE); strokeWith(pen, goth_look::EDGE, 0.7f * s);
+		if (side) return;
+		const V2 m = top + (bottom - top) * 0.45f;
+		pen.beginPath(); pen.moveTo(m - f.across * (1.3f * s)); pen.lineTo(m + f.across * (1.3f * s)); strokeWith(pen, goth_look::PRINT, 0.9f * s);
+	}
+
+	/// Hair: chin length behind her head, a side fringe swept down over her right eye; dark eyes (one from the front)
+	/// and dark lips.
+	static void hairBack(Pen& pen, const Rig& r) {
+		using namespace dressed;
+		const float s = r.scale, R = r.headR;
+		const V2 c = r.headCentre;
+		const bool side = r.view == VIEW_SIDE;
+		const float back = side ? -r.facing : 0.0f;
+		const float swing = std::max(-0.7f, std::min(0.7f, r.hairSwing));
+		pen.beginPath();
+		if (side) {
+			pen.moveTo(c + V2(back * 0.1f * R, -R - 0.6f * s));
+			pen.quadTo(c + V2(back * (R + 0.9f * s), -0.2f * R), c + V2(back * (R + 0.1f * s) + 0.5f * s * swing, R + 1.0f * s));
+			pen.lineTo(c + V2(-back * 0.1f * R, R + 0.6f * s));
+		}
+		else {
+			pen.moveTo(c + V2(-R - 0.9f * s, -0.4f * R)); pen.lineTo(c + V2(-R - 1.0f * s + 0.5f * s * swing, R + 1.2f * s));
+			pen.lineTo(c + V2(R + 1.0f * s + 0.5f * s * swing, R + 1.2f * s)); pen.lineTo(c + V2(R + 0.9f * s, -0.4f * R));
+		}
+		fillWith(pen, goth_look::HAIR); strokeWith(pen, goth_look::EDGE, 0.7f * s);
+	}
+
+	static void hairFront(Pen& pen, const Rig& r) {
+		using namespace dressed;
+		const float s = r.scale, R = r.headR + 0.7f * s;   // out to the edge of the head ring
+		const V2 c = r.headCentre;
+		const bool side = r.view == VIEW_SIDE;
+		const float f = side ? r.facing : 1.0f;
+		auto rim = [&](float deg) { const float a = deg * PI_F / 180.0f; return c + V2(f * std::cos(a) * R, -std::sin(a) * R); };
+		pen.beginPath();
+		if (side) {
+			pen.moveTo(rim(10.0f));
+			for (int deg = 25; deg <= 235; deg += 15) pen.lineTo(rim((float) deg));
+			pen.lineTo(c + V2(-f * 0.1f * R, 0.1f * R)); pen.lineTo(c + V2(f * 0.95f * R, 0.25f * R)); pen.lineTo(rim(10.0f));
+		}
+		else {
+			pen.moveTo(rim(195.0f));
+			for (int deg = 180; deg >= 0; deg -= 15) pen.lineTo(rim((float) deg));
+			pen.lineTo(rim(-20.0f)); pen.lineTo(c + V2(0.1f * R, 0.35f * R)); pen.lineTo(c + V2(-0.6f * R, -0.35f * R)); pen.lineTo(rim(195.0f));
+		}
+		fillWith(pen, goth_look::HAIR); strokeWith(pen, goth_look::EDGE, 0.7f * s);
+		const float hr = r.headR, y = 0.12f * hr;
+		if (side) {
+			pen.beginPath(); pen.circle(c + V2(f * 0.55f * hr, 0.32f * hr), 0.55f * s); fillWith(pen, goth_look::EYES);   // under the fringe's edge
+			pen.beginPath(); pen.moveTo(c + V2(f * 0.55f * hr, 0.62f * hr)); pen.lineTo(c + V2(f * 0.85f * hr, 0.62f * hr)); strokeWith(pen, goth_look::LIPS, 0.7f * s);
+			return;
+		}
+		pen.beginPath(); pen.circle(c + V2(-0.36f * hr, y), 0.55f * s); fillWith(pen, goth_look::EYES);   // the other is under the fringe
+		pen.beginPath(); pen.moveTo(c + V2(-0.22f * hr, 0.6f * hr)); pen.lineTo(c + V2(0.22f * hr, 0.6f * hr)); strokeWith(pen, goth_look::LIPS, 0.8f * s);
+	}
+
+	void draw(Pen& pen, const Rig& r) const override {
+		using namespace dressed;
+		const float s = r.scale;
+		const bool side = r.view == VIEW_SIDE;
+		float skinNear[3], skinFar[3];
+		skinColours(r, skinNear, skinFar);
+		const Colour skin = {skinNear[0], skinNear[1], skinNear[2], 1.0f}, farSkin = {skinFar[0], skinFar[1], skinFar[2], 1.0f};
+		hairBack(pen, r);
+		if (side) {
+			edgedLimb(pen, r.shoulder[1], r.elbow[1], r.hand[1], shade(goth_look::SLEEVES, goth_look::FAR), 1.4f, s); hand(pen, r.hand[1], farSkin, s);
+			leg(pen, r, 1, goth_look::FAR);
+		}
+		leg(pen, r, 0, 1.0f);
+		if (!side) leg(pen, r, 1, 1.0f);
+		tee(pen, r);
+		edgedLimb(pen, r.shoulder[0], r.elbow[0], r.hand[0], goth_look::SLEEVES, 1.4f, s); hand(pen, r.hand[0], skin, s);
+		if (!side) { edgedLimb(pen, r.shoulder[1], r.elbow[1], r.hand[1], goth_look::SLEEVES, 1.4f, s); hand(pen, r.hand[1], skin, s); }
+		head(pen, r, skin);
+		if (r.stethoscope) drawStethoscope(pen, r);
+		hairFront(pen, r);
+		drawProps(pen, r);
+	}
+};
+
 /// All characters, in menu order. Add new ones at the end.
 static inline const std::vector<const Character*>& characters() {
 	static StickMan stickMan;
@@ -1190,7 +1319,8 @@ static inline const std::vector<const Character*>& characters() {
 	static Disco disco;
 	static LabCoat labCoat;
 	static Nisse nisse;
-	static std::vector<const Character*> list = {&stickMan, &dancer, &disco, &labCoat, &nisse};
+	static Goth goth;
+	static std::vector<const Character*> list = {&stickMan, &dancer, &disco, &labCoat, &nisse, &goth};
 	return list;
 }
 

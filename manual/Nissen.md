@@ -14,7 +14,7 @@ What it notices:
 
 Add more Nissen modules and they meet, greet, dance together and play catch.
 
-Right-click menu: character (stick man, female dancer, disco dude, female lab technician or nisse, which is an x-mas gnome) and skin color.
+Right-click menu: character (stick man, dancer, disco dude, lab technician, nisse, which is an x-mas gnome, or goth girl) and skin color.
 
 Randomize picks a random character and skin. Initialize does the same and sends it back next to its panel.
 
