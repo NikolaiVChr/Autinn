@@ -49,7 +49,7 @@ REACTIONS
 ---------
 click       startle; 3 clicks within 3 s: knocked over; asleep: wakes
 cable       plugged/pulled on a module beside him: startle, facing it
-mouse       within 60 px: looks at it or waves (every 25 s at most)
+mouse       within 60 px: looks at it. Stays 1 s while he idles, taps or walks: stops and waves (every 20 s at most)
 loud        module he listens to peaks >= 8 V while busy: covers ears
 Rad         listens, startles back, glows green 20 s
 
@@ -77,13 +77,16 @@ Pocket      a part only reachable by walking behind modules (gap in a full row, 
 Island      a group of modules; another one is a trip away: on rows of its own (drop/ladder),
             or more than 8 HP across open rail (still the same part)
 
-Path costs (Dijkstra): walk 15, climb 2 x height. Walking behind modules +1e6 per leg.
-A trip (drop, ladder, or setting off > 8 HP from any module) +5e4 per leg.
+Path costs (Dijkstra): walk 15 per HP, climb and drop 2 x height, ladder 3 x height. Behind modules +1e6 per leg.
+A trip (setting off > 8 HP from any module, or a drop/ladder from or to there) +5e4.
 So paths use as few of these as possible.
+A drop or ladder near modules is no trip: that is how he gets under a diamond-shaped island and back up.
 
 Choosing a place:
-- behind modules on the way:  x 0.2 per leg    (BEHIND_CHANCE)
-- a trip on the way:          x 0.1 once        (TRAVEL_CHANCE); measured: a trip every 10-18 min
+- distance:                   1 / (1 + (px / 200)^2)            (PLACE_NEAR); he walks about 30% of the time
+- the kind of activity:       x 1 / (1 + px / 400), nearest place (KIND_NEAR)
+- behind modules on the way:  x 0.2 per leg    (BEHIND_CHANCE); not when leaving a pocket
+- a trip on the way:          x 0.3 once        (TRAVEL_CHANCE); two 30 HP islands: 1.6-6 trips an hour
 - out in the open:            full within 2 HP of a module, a quarter 3 HP further (nearModules)
 - pockets under 6 cells:      never on purpose  (POCKET_SMALLEST)
 A kind of activity only found past modules or on another island gets the same lower chance.
@@ -111,7 +114,8 @@ DECIDED
 
 KNOWN LIMITS
 ------------
-- BEAT follows the hardest hits; with a full mix that may not be the beat. Folded into 50-200 BPM.
+- BEAT: clock or gates only (Schmitt 1 V / 0.1 V). Folded into 50-200 BPM by doubling or halving,
+  so a 24 or 96 PPQN clock does not land on the quarter note.
 - Greeting needs both on one rail with free cells between.
 - Two can end up in one spot for a second or two by accident (both falling, a startle hop).
 
