@@ -72,6 +72,7 @@ struct Pose {
 	float thigh[2] = {0.0f, 0.0f};
 	float knee[2] = {0.0f, 0.0f};    // shin bend from the thigh: + bends backward (side) or in (front)
 	float shrug = 0.0f;    // shoulders raised, px
+	float lift = 0.0f;     // px off the rail: jumping on the spot (pogo, the lasso hops)
 	float scale = 1.0f;    // whole figure, for popping up
 	bool stethoscope = false;
 	bool baton = false;    // conducting: a baton in his right hand (arm 0)
@@ -215,7 +216,7 @@ static inline Rig solve(const Pose& p, V2 root, const Dims& d = Dims()) {
 		r.foot[i] = r.knee[i] + limbDir(p, i, shinAngle) * (d.shin * s);
 	}
 	const float lowest = std::max(r.foot[0].y, r.foot[1].y);
-	const V2 shift = V2(root.x, root.y - lowest);
+	const V2 shift = V2(root.x, root.y - lowest - p.lift * s);
 	r.pelvis = pelvis + shift;
 	for (int i = 0; i < 2; i++) { r.hip[i] = r.hip[i] + shift; r.knee[i] = r.knee[i] + shift; r.foot[i] = r.foot[i] + shift; }
 	// Torso and head
@@ -567,7 +568,7 @@ const float HEM_DOWN = 8.0f;                 // hem this far below the hips: mid
 struct Dancer : StickMan {
 	const char* key() const override { return keys::DANCER; }
 	const char* label() const override { return "Dancer"; }
-	float margin() const override { return 6.0f; }
+	float margin() const override { return 7.0f; }   // measured: the skirt 6.6 px past the rig, in the disco point with the right arm across her
 	typedef dancer_look::Colour Colour;
 
 	static void fillWith(Pen& pen, Colour c) { pen.fillColor(c.r, c.g, c.b, c.a); pen.fill(); }
@@ -1581,7 +1582,7 @@ static inline float smooth01(float t) { t = std::max(0.0f, std::min(1.0f, t)); r
 static inline Pose mix(const Pose& a, const Pose& b, float t) {
 	Pose p = a;
 	auto l = [t](float x, float y) { return x + (y - x) * t; };
-	p.lean = l(a.lean, b.lean); p.head = l(a.head, b.head); p.shrug = l(a.shrug, b.shrug);
+	p.lean = l(a.lean, b.lean); p.head = l(a.head, b.head); p.shrug = l(a.shrug, b.shrug); p.lift = l(a.lift, b.lift);
 	for (int i = 0; i < 2; i++) {
 		p.upperArm[i] = l(a.upperArm[i], b.upperArm[i]); p.elbow[i] = l(a.elbow[i], b.elbow[i]);
 		p.thigh[i] = l(a.thigh[i], b.thigh[i]); p.knee[i] = l(a.knee[i], b.knee[i]);
@@ -1598,6 +1599,174 @@ static inline Pose mirror(const Pose& a) {
 		p.thigh[i] = a.thigh[1 - i]; p.knee[i] = a.knee[1 - i];
 	}
 	return p;
+}
+
+// ---- Dance styles ----
+// When he starts the rhythmic dance he picks one of these styles and keeps it for that dance. All front view, on the
+// beat (beat 0..1 within it, count = which beat). Widest of each, stick man, measured over 16 beats: twist 22.2 px,
+// disco point 26.6, Charleston 18.2, pogo 25.0, floss 20.2, cabbage patch 22.3, raise the roof 27.0, lasso 20.5,
+// Cossack 29.7 (limit 30, two cells).
+
+enum DanceStyle { STYLE_RHYTHMIC, STYLE_TWIST, STYLE_DISCO_POINT, STYLE_CHARLESTON, STYLE_POGO, STYLE_FLOSS, STYLE_CABBAGE, STYLE_RAISE_ROOF, STYLE_LASSO, STYLE_COSSACK, NUM_STYLES };
+
+// Arm angles are in the world (from hanging down, + outward); the forearm's own angle is upperArm + elbow. A forearm
+// held at an absolute angle: elbow = abs - upperArm.
+static inline float forearmAt(float upperArm, float abs) { return abs - upperArm; }
+// A hand on the hip, and arms folded in front of the chest
+static const float HIP_UPPER = 0.75f, HIP_FORE = -1.0f;
+static const float FOLD_UPPER = 0.75f, FOLD_FORE = -1.55f;
+
+/// Twist: both knees to one side and the bent arms to the other, swapping each beat and gliding between.
+static inline Pose danceTwist(float beat, uint32_t count) {
+	Pose p; p.view = VIEW_FRONT;
+	const float sd = std::cos(PI_F * ((float) count + smooth01(beat)));   // +1 or -1 on the beats: knees to the right or left
+	// Knees to screen right with sd > 0: leg 0 in (-), leg 1 out (+), shins back under the hips; plus a crouch
+	p.thigh[0] = 0.25f - 0.35f * sd; p.knee[0] = 0.5f - 0.7f * sd;
+	p.thigh[1] = 0.25f + 0.35f * sd; p.knee[1] = 0.5f + 0.7f * sd;
+	p.lean = -0.10f * sd; p.head = 0.06f * sd;
+	// Upper arms a little out, forearms level, pointing away from the knees
+	for (int i = 0; i < 2; i++) {
+		const float out = (i == 0) ? -sd : sd;   // + : this forearm points outward
+		p.upperArm[i] = 0.5f;
+		p.elbow[i] = forearmAt(p.upperArm[i], 0.45f * PI_F * out);
+	}
+	return p;
+}
+
+/// Disco point: the right hand (arm 1) points up and out on one beat, down across the body on the next; the left
+/// hand stays on the hip. A knee pops in with each point.
+static inline Pose danceDiscoPoint(float beat, uint32_t count) {
+	Pose p; p.view = VIEW_FRONT;
+	const bool up = (count % 2 == 0);
+	const float t = smooth01(beat / 0.25f);   // there in the first quarter of the beat, then held
+	const float UP_U = 2.5f, UP_E = 0.0f, DOWN_U = -0.35f, DOWN_E = -0.25f;   // pointing up and out; down across the body
+	const float fromU = up ? DOWN_U : UP_U, toU = up ? UP_U : DOWN_U;
+	const float fromE = up ? DOWN_E : UP_E, toE = up ? UP_E : DOWN_E;
+	p.upperArm[1] = fromU + (toU - fromU) * t; p.elbow[1] = fromE + (toE - fromE) * t;
+	p.upperArm[0] = HIP_UPPER; p.elbow[0] = forearmAt(HIP_UPPER, HIP_FORE);
+	const float s = up ? 1.0f : -1.0f;
+	p.lean = 0.06f * s * (2.0f * t - 1.0f);
+	p.head = 0.10f * s * t;
+	p.thigh[0] = p.thigh[1] = 0.08f;
+	p.knee[up ? 0 : 1] = 0.45f * t; p.knee[up ? 1 : 0] = 0.45f * (1.0f - t);
+	return p;
+}
+
+/// Charleston, the bee's knees: crouched, the knees close and open each beat; the hands rest on them, crossing over
+/// to the other knee as they close.
+static inline Pose danceCharleston(float beat, uint32_t count) {
+	Pose p; p.view = VIEW_FRONT;
+	const float open = 0.5f + 0.5f * std::cos(PI_F * ((float) count + smooth01(beat)));   // 1 open, 0 closed
+	const float thigh = -0.15f + 0.6f * open, shin = 0.25f - 0.45f * open;               // thighs out, shins back in
+	for (int i = 0; i < 2; i++) {
+		p.thigh[i] = thigh; p.knee[i] = thigh - shin;
+		p.upperArm[i] = -0.10f + 0.45f * open;   // in (crossed) when the knees close
+		p.elbow[i] = -0.35f + 0.35f * open;
+	}
+	p.head = 0.12f * std::sin(PI_F * ((float) count + beat));
+	return p;
+}
+
+/// Pogo: straight up on every beat, 7 px, legs together, arms stiff at the sides; a fist goes up on every fourth.
+static inline Pose dancePogo(float beat, uint32_t count) {
+	Pose p; p.view = VIEW_FRONT;
+	const float air = std::max(0.0f, std::sin(PI_F * std::min(1.0f, beat / 0.75f)));   // off the rail for 3/4 of the beat
+	p.lift = 7.0f * air;
+	const float land = std::max(0.0f, 1.0f - beat / 0.12f) + std::max(0.0f, (beat - 0.85f) / 0.15f);   // knees give as he lands
+	for (int i = 0; i < 2; i++) {
+		p.thigh[i] = 0.02f + 0.25f * land; p.knee[i] = 0.5f * land;
+		p.upperArm[i] = 0.12f + 0.25f * air;
+	}
+	p.head = ((count % 2) ? 0.15f : -0.15f) * air;
+	if (count % 4 == 3) { p.upperArm[1] = 2.6f * smooth01(beat / 0.2f); p.elbow[1] = 0.1f; }   // 2.9 went through his head
+	return p;
+}
+
+/// Floss: straight arms swing low to one side as the hips go to the other, a side per beat.
+static inline Pose danceFloss(float beat, uint32_t count) {
+	Pose p; p.view = VIEW_FRONT;
+	const float sd = std::sin(PI_F * ((float) count + beat));   // + : arms to screen left (arm 0 out, arm 1 in)
+	p.upperArm[0] = 0.12f + 0.65f * sd; p.upperArm[1] = 0.12f - 0.65f * sd;
+	p.thigh[0] = 0.10f - 0.18f * sd; p.thigh[1] = 0.10f + 0.18f * sd;   // hips to the right: he leans back over them
+	p.knee[0] = p.knee[1] = 0.1f;
+	p.lean = 0.10f * sd; p.head = -0.08f * sd;
+	return p;
+}
+
+/// Cabbage patch: fists in front of the chest stirring round, one circle per two beats, elbows out; the body rocks
+/// with them and the knees bob.
+static inline Pose danceCabbage(float beat, uint32_t count) {
+	Pose p; p.view = VIEW_FRONT;
+	const float a = PI_F * ((float) count + beat);
+	const float cx = std::cos(a), cy = std::sin(a);
+	// Both hands go the same way on screen: arm 0's outward is screen left, arm 1's screen right
+	p.upperArm[0] = 1.0f - 0.25f * cx + 0.15f * cy; p.upperArm[1] = 1.0f + 0.25f * cx + 0.15f * cy;
+	p.elbow[0] = forearmAt(p.upperArm[0], -1.25f + 0.35f * cx); p.elbow[1] = forearmAt(p.upperArm[1], -1.25f - 0.35f * cx);
+	p.lean = 0.07f * cx; p.head = 0.05f * cx;
+	for (int i = 0; i < 2; i++) { p.thigh[i] = 0.12f; p.knee[i] = 0.25f + 0.15f * (0.5f + 0.5f * cy); }
+	return p;
+}
+
+/// Raise the roof: palms push up above the head on each beat, elbows out, and sink back by the next; knees bob.
+static inline Pose danceRaiseRoof(float beat, uint32_t count) {
+	Pose p; p.view = VIEW_FRONT;
+	const float push = (beat < 0.18f) ? smooth01(beat / 0.18f) : 1.0f - smooth01((beat - 0.4f) / 0.6f);
+	for (int i = 0; i < 2; i++) {
+		p.upperArm[i] = 1.35f + 0.75f * push; p.elbow[i] = forearmAt(p.upperArm[i], 2.85f + 0.2f * push);   // forearms up
+		p.thigh[i] = 0.1f; p.knee[i] = 0.4f * (1.0f - push);
+	}
+	p.head = ((count % 2) ? 0.1f : -0.1f) * push;
+	return p;
+}
+
+/// Lasso: the right hand circles over his head once a beat, the left on the hip, hopping from foot to foot.
+static inline Pose danceLasso(float beat, uint32_t count) {
+	Pose p; p.view = VIEW_FRONT;
+	const float a = 2.0f * PI_F * ((float) count + beat);
+	// Elbow high, the forearm sweeping over the head: with the upper arm at 2.55 the hand swept through it
+	p.upperArm[1] = 2.75f; p.elbow[1] = forearmAt(2.75f, PI_F + 0.15f + 0.75f * std::cos(a));
+	p.upperArm[0] = HIP_UPPER; p.elbow[0] = forearmAt(HIP_UPPER, HIP_FORE);
+	const int up = (count % 2) ? 0 : 1;   // this knee comes up
+	const float k = std::sin(PI_F * beat);
+	p.thigh[up] = 0.15f + 0.55f * k; p.knee[up] = 1.4f * k;
+	p.thigh[1 - up] = 0.05f;
+	p.lift = 2.0f * k;
+	p.lean = (up ? -0.05f : 0.05f) * k;
+	return p;
+}
+
+/// Cossack: squatting, arms folded, a heel shoots out on each beat, the legs taking turns. The squatting foot is
+/// 10.6 px below the hip, and so is the heel of the leg straight out at 0.98 rad: kicked higher, the straight leg
+/// reached lower than the squatting one and he stood on it. Out further than that it is more than 30 px wide.
+static inline Pose danceCossack(float beat, uint32_t count) {
+	Pose p; p.view = VIEW_FRONT;
+	const int kick = count % 2;
+	const float k = std::sin(PI_F * std::min(1.0f, beat / 0.7f));
+	const float SQUAT_THIGH = 0.95f, SQUAT_KNEE = 1.95f, KICK_THIGH = 0.98f;
+	for (int i = 0; i < 2; i++) {
+		const float kk = (i == kick) ? k : 0.0f;
+		p.thigh[i] = SQUAT_THIGH + (KICK_THIGH - SQUAT_THIGH) * kk;
+		p.knee[i] = SQUAT_KNEE * (1.0f - kk);
+		p.upperArm[i] = FOLD_UPPER; p.elbow[i] = forearmAt(FOLD_UPPER, FOLD_FORE);
+	}
+	p.head = (kick ? 0.08f : -0.08f) * k;
+	return p;
+}
+
+/// The rhythmic dance in one of the styles.
+static inline Pose dance(int style, float beat, uint32_t count) {
+	switch (style) {
+		case STYLE_TWIST: return danceTwist(beat, count);
+		case STYLE_DISCO_POINT: return danceDiscoPoint(beat, count);
+		case STYLE_CHARLESTON: return danceCharleston(beat, count);
+		case STYLE_POGO: return dancePogo(beat, count);
+		case STYLE_FLOSS: return danceFloss(beat, count);
+		case STYLE_CABBAGE: return danceCabbage(beat, count);
+		case STYLE_RAISE_ROOF: return danceRaiseRoof(beat, count);
+		case STYLE_LASSO: return danceLasso(beat, count);
+		case STYLE_COSSACK: return danceCossack(beat, count);
+		default: return danceRhythmic(beat, count);
+	}
 }
 
 /// Standing still. Side view.
@@ -2302,6 +2471,7 @@ struct Figure {
 	float beatPhase = 0.0f, beatPeriod = 0.5f;
 	uint32_t beatCount = 0;
 	float floatPhase = 0.0f;     // the floaty dance's sway
+	int danceStyle = 0;          // the rhythmic dance's style (clip::DanceStyle), picked as he starts it
 	int waveArm = 0;             // which hand waves
 	// Sitting: sitSide -1/+1 on that side edge of a module, legs over the drop; 0 cross-legged on the top
 	int sitSide = 0;
@@ -2450,7 +2620,7 @@ struct Figure {
 			case DANCE:
 				poseDance();
 				if (!standingValid(w, true)) { hide(); break; }
-				if (stateTime >= stateLength) chooseGoal(w);
+				if (stateTime >= stateLength && pose.lift < 0.5f) chooseGoal(w);   // jumping: not in mid-air, he'd drop to the rail
 				break;
 			case FLOAT:
 				// One sway per two beats, or every 2.4 s without a beat
@@ -2810,7 +2980,7 @@ struct Figure {
 	/// Dancing, alone or in a pair. In a pair the one who joined mirrors the one who leads, on his beat (dancePair
 	/// copies it over each frame). Not the floaty dance: there the wave runs on through both (dancePair).
 	void poseDance() {
-		pose = (state == DANCE) ? clip::danceRhythmic(beatPhase, beatCount) : (state == ROBOT) ? clip::robot(beatPhase, beatCount) : clip::danceFloaty(floatPhase);
+		pose = (state == DANCE) ? clip::dance(danceStyle, beatPhase, beatCount) : (state == ROBOT) ? clip::robot(beatPhase, beatCount) : clip::danceFloaty(floatPhase);
 		if (partner >= 0 && !leads && state != FLOAT) pose = clip::mirror(pose);
 	}
 
@@ -3376,13 +3546,14 @@ struct Figure {
 		const bool inPocket = mine >= 0 && parts.closedIn[(size_t) mine] && mine != parts.biggest;
 		const bool cramped = parts.sizeAt(w, c, r) < ROOMY, pocket = mine >= 0 && parts.closedIn[(size_t) mine];
 		if (cutOff && (cramped || pocket) && rnd.uniform() < (cramped ? 0.3f : 0.1f)) { hide(); leaveFar = true; return; }
-		// With a beat he mostly dances; without one, now and then a floaty dance to nothing.
+		// With a beat he mostly dances; without one, now and then a floaty dance to nothing. The rhythmic dance has ten
+		// styles to share its turns: 0.17 before them, 0.25 now.
 		// When the whole rack has been quiet a while he mostly falls asleep.
 		// Air drums only where there are drum modules (no candidates otherwise).
 		// Fishing only where an edge has a drop beside it (no candidates otherwise).
 		//                                       idle   listen tap    wave   dance  float  headbang sit    robot  moon   conduct sleep  drums  peek   fish   juggle read   selfie
 		static const float noBeat[NUM_GOALS] = {0.10f, 0.27f, 0.12f, 0.08f, 0.00f, 0.08f, 0.00f, 0.08f, 0.04f, 0.04f, 0.03f, 0.00f, 0.06f, 0.06f, 0.05f, 0.06f, 0.04f, 0.03f};
-		static const float onBeat[NUM_GOALS] = {0.04f, 0.13f, 0.07f, 0.05f, 0.17f, 0.07f, 0.09f, 0.04f, 0.09f, 0.07f, 0.07f, 0.00f, 0.12f, 0.03f, 0.02f, 0.05f, 0.00f, 0.03f};
+		static const float onBeat[NUM_GOALS] = {0.04f, 0.13f, 0.07f, 0.05f, 0.25f, 0.07f, 0.09f, 0.04f, 0.09f, 0.07f, 0.07f, 0.00f, 0.12f, 0.03f, 0.02f, 0.05f, 0.00f, 0.03f};
 		static const float hushed[NUM_GOALS] = {0.05f, 0.05f, 0.00f, 0.05f, 0.00f, 0.00f, 0.00f, 0.08f, 0.00f, 0.00f, 0.00f, 0.65f, 0.00f, 0.00f, 0.05f, 0.00f, 0.08f, 0.00f};
 		const float* kindShare = (quiet > QUIET_FOR_SLEEP) ? hushed : beatPresent ? onBeat : noBeat;
 		// A kind he can only do past modules (air drums, with the only drum module in a pocket) gets the same smaller
@@ -3481,7 +3652,13 @@ struct Figure {
 				break;
 			case G_TAP: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); setState(TAP, 6.0f + 6.0f * rnd.uniform()); break;
 			case G_WAVE: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); waveArm = (rnd.uniform() < 0.5f) ? 0 : 1; setState(WAVE, 2.0f + 1.5f * rnd.uniform()); break;
-			case G_DANCE: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); setState(DANCE, beatPeriod * (36.0f + 24.0f * rnd.uniform())); break;
+			case G_DANCE:
+				root = World::feet(c, r) + V2(HP * 0.5f, 0.0f);
+				// The first style (the one he always had) twice as often as each of the others. In a pair dance
+				// dancePair puts the leader's over this.
+				danceStyle = std::max(0, (int) (rnd.uniform() * (clip::NUM_STYLES + 1)) - 1);
+				setState(DANCE, beatPeriod * (36.0f + 24.0f * rnd.uniform()));
+				break;
 			case G_FLOAT: root = World::feet(c, r) + V2(HP * 0.5f, 0.0f); floatPhase = 0.0f; setState(FLOAT, 24.0f + 18.0f * rnd.uniform()); break;
 			case G_HEADBANG:
 				// Side view, but he leans 14 px forward: he stands in the back one of two cells and bangs into the other
@@ -3850,6 +4027,7 @@ static inline bool tryJoinDance(Figure& a, Figure& b, const World& w) {
 	if (b.state != Figure::DANCE && b.state != Figure::FLOAT && b.state != Figure::ROBOT) return false;
 	const Figure::State s = a.state;
 	if (s != Figure::IDLE && s != Figure::TAP && s != Figure::WAVE && s != Figure::LISTEN && s != Figure::DANCE && s != Figure::FLOAT) return false;
+	if (a.pose.lift > 0.5f) return false;   // in mid-air (pogo): he'd drop to the rail as he set off
 	if (a.rnd.uniform() >= JOIN_CHANCE) return false;   // before the path search, the costly part
 	// b stands on the line between cells bl and bl + 1; the spots beside him are bl + 2, bl + 3 and bl - 2, bl - 1.
 	// For the floaty dance one cell further out: arms 18.7 px each way, hand to hand 7.6 px apart over the free cell.
@@ -3895,6 +4073,7 @@ static inline void dancePair(Figure& x, Figure& y) {
 	if (follow.state != lead.state) return;   // still on his way
 	follow.beatPresent = lead.beatPresent; follow.beatPhase = lead.beatPhase;
 	follow.beatPeriod = lead.beatPeriod; follow.beatCount = lead.beatCount;
+	follow.danceStyle = lead.danceStyle;
 	// The wave runs on from the leader's hands to the follower's, a lag per hand, whichever side he stands
 	follow.floatPhase = lead.floatPhase + ((follow.root.x > lead.root.x) ? -1.0f : 1.0f) * 2.0f * clip::FLOAT_LAG / (2.0f * PI_F);
 	follow.floatPhase -= std::floor(follow.floatPhase);

@@ -30,7 +30,9 @@ idle        stand, breathe
 listen      stethoscope at a module's side; silent module: shrug
 tap         foot tapping on a module top
 wave        one arm, under a module overhead
-dance       rhythmic (front)        float  floaty dance, also without a beat
+dance       front, on the beat. A style per dance: rhythmic (twice as likely), twist, disco point, Charleston,
+            pogo (jumps 7 px, ends only once landed), floss, cabbage patch, raise the roof, lasso, Cossack
+float       arms level, forearms wave hand to hand; needs a free cell each side. Also without a beat
 headbang    small lean, head nods   robot  robot dance
 moonwalk    glides over 3 cells and back, legs slide on the beat
 conduct     4/4 with a gold baton
@@ -58,7 +60,8 @@ WITH OTHER NISSENS
 ------------------
 greet       high five, fist bump or bow (bow 1 HP further apart)
 walk-over   now and then walks over to meet (trip <= 60 s, walking and climbing only)
-pair dance  joins a dance (rhythmic, float, robot), mirrored, on the leader's beat
+pair dance  joins a dance (any style, float, robot), mirrored, on the leader's beat and style. Float: a cell
+            between them, not mirrored, the wave runs on into the partner's arms
 catch       6-10 tosses, 2-5 HP apart on one rail; the leader's clock runs it
 Spots taken by others (World::others) are skipped when picking a place.
 
