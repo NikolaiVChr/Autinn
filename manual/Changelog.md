@@ -1,6 +1,11 @@
 ## Changelog
 2.6.41
 * Nissen: New visual panel. It spawns a stick-person that will wander around the rack among the modules, and do various activities like dancing etc. Will also interact with stick-persons from other modules. A beat can be supplied to the panel to help it follow the rhythm.
+* Rad: Background radiation can be turned off in the context menu.
+* Rad: Equipment variations in the context menu.
+* Rad: The click no longer gets thinner at sample rates above 48 kHz.
+* Vibrato: With a new knob, width can now go down to 0.05 ms.
+* Brighter treble and less aliasing in several modules that oversample. A bit more latency is the main cost.
 
 2.6.40
 * Fluencerator: Context menu option Generator v2: melodies move mostly as sung melodies. Old patches keep v1.
