@@ -33,7 +33,8 @@ wave        one arm, under a module overhead
 dance       front, on the beat. A style per dance: rhythmic (twice as likely), twist, disco point, Charleston,
             pogo (jumps 7 px, ends only once landed), floss, cabbage patch, raise the roof, lasso, Cossack
 float       arms level, forearms wave hand to hand; needs a free cell each side. Also without a beat
-headbang    small lean, head nods   robot  robot dance
+headbang    small lean, head nods
+robot       robot dance
 moonwalk    glides over 3 cells and back, legs slide on the beat
 conduct     4/4 with a gold baton
 sit         on a module's edge (legs over the drop) or cross-legged on top
