@@ -36,7 +36,10 @@
 #define GAP_NORMAL 0.87f
 #define GAP_LEGATO 0.99f
 #define GLIDE_MAXIMUM 0.060f
-#define NUMBER_OF_MODES 13
+#define NUMBER_OF_MODES 18
+// The modes there were before Harmonic Minor and the others were added at the end. Mode CV spreads these over
+// ±5 V as it always did, so patches keep their scales; the newer ones follow above +5 V (see readModeCV()).
+#define NUMBER_OF_MODES_BEFORE 13
 #define REST_MAX 10
 #define TONIC_MIN 60
 #define TONIC_MAX 71
@@ -80,6 +83,8 @@ struct Melody : Module {
 		CV_GLIDE_INPUT,
 		/// @brief CV control for Rest amount.
 		CV_REST_INPUT,
+		/// @brief Trigger: back to the first note of the phrase. Last, so cables in saved patches keep their ports.
+		RESET_INPUT,
 		NUM_INPUTS
 	};
 	enum OutputIds {
@@ -133,6 +138,10 @@ struct Melody : Module {
 	/// @brief Schmitt trigger state for detecting the rising edge of the external clock input.
 	//bool clockExt_prev[16] = {};
 	dsp::SchmittTrigger clockTrigger[16];
+	dsp::SchmittTrigger resetTrigger[16];
+	/// @brief Set by RESET: the next clock plays the first note instead of moving on from it. Until then the gate
+	/// stays closed, so a reset while the clock is stopped does not sound a note.
+	bool resetArmed[16] = {};
 	/// @brief Process steps counter tracking 'time' since the last clock pulse.
 	/// Used to calculate the linear interpolation for Glide effects.
 	long int frameCount[16] = {};
@@ -228,6 +237,7 @@ struct Melody : Module {
 			frameCount_last[c] = 0;
 			//clockExt_prev[c] = false;
 			clockTrigger[c].reset();
+			resetArmed[c] = false;
 
 			// Generate initial 'next' state
 			this->generateMelody(c);
@@ -240,7 +250,9 @@ struct Melody : Module {
 		configSwitch(Melody::TONIC_PARAM, TONIC_MIN, TONIC_MAX, 62, "Tonic", {"C", "C#", "D", "D#","E","F","F#","G","G#","A","A#","B"});
 		configSwitch(Melody::MODE_PARAM, 0, NUMBER_OF_MODES-1, 4, "Mode", { "I: Major", "II: Dorian", "III: Phrygian", "IV: Lydian", "V: Mixolydian",
 															"VI: Minor", "VII: Locrian", "Double Harmonic Major", "Double Harmonic Minor",
-															"Hexatonic Blues", "Bebop Dominant", "Major Pentatonic", "Chromatic"});
+															"Hexatonic Blues", "Bebop Dominant", "Major Pentatonic", "Chromatic",
+															"Harmonic Minor", "Phrygian Dominant", "Ukrainian Dorian", "Melodic Minor",
+															"Minor Pentatonic"});
 		configSwitch(Melody::GAP_PARAM, 0, 3, 2.50f, "Expression", {"Staccatissimo", "Staccato", "Normal", "Legato"});
 		getParamQuantity(Melody::GAP_PARAM)->snapEnabled = false;
 		configButton(Melody::BUTTON_GENERATE_PARAM, "Generate new phrase from settings (will start when current phrase ends)");
@@ -250,13 +262,14 @@ struct Melody : Module {
 		configParam(Melody::REST_PARAM, 0, REST_MAX, 2, "Clock cycle rests before starting next phrase");
 		configInput(CLOCK_INPUT, "Ext. Clock");
 		configInput(GENERATE_INPUT, "Trigger Generate");
+		configInput(RESET_INPUT, "Reset (back to the first note of the phrase)");
 		configOutput(FREQ_OUTPUT, "1V/Oct");
 		configOutput(GATE_OUTPUT, "Gate");
 		configOutput(ACCENT_OUTPUT, "Accent");
 		configBypass(CLOCK_INPUT, GATE_OUTPUT);
 		configOutput(NEW_PHRASE_OUTPUT, "Starting new phrase");
 		configOutput(START_PHRASE_OUTPUT, "Starting phrase");
-		configInput(CV_MODE_INPUT, "Mode CV ±5V");
+		configInput(CV_MODE_INPUT, "Mode CV ±5V (Harmonic Minor and on: above +5V)");
 		configInput(CV_TONIC_INPUT, "Tonic CV ±5V");
 		configInput(CV_PHRASE_INPUT, "Length CV ±5V");
 		configInput(CV_GLIDE_INPUT, "Glides CV ±5V");
@@ -511,7 +524,13 @@ struct Melody : Module {
 												{3,2,1,1,3,2},    //   Hexatonic Blues
 												{2,2,1,2,2,1,1,1},//   Bebop dominant
 												{2,2,3,2,3},      //   Major Pentatonic
-												{1,1,1,1,1,1,1,1,1,1,1,1} //   Chromatic
+												{1,1,1,1,1,1,1,1,1,1,1,1}, //   Chromatic
+												// Added later, so at the end: the knob is saved as an index
+												{2,1,2,2,1,3,1},  //   Harmonic Minor
+												{1,3,1,2,1,2,2},  //   Phrygian Dominant (Hijaz, freygish: the 5th mode of harmonic minor)
+												{2,1,3,1,2,1,2},  //   Ukrainian Dorian (misheberakh, Romanian minor)
+												{2,1,2,2,2,2,1},  //   Melodic Minor (ascending)
+												{3,2,2,3,2}       //   Minor Pentatonic
 											  };
 
 	//float note2freq (int note);
@@ -526,6 +545,8 @@ struct Melody : Module {
 	void rhythmStructured (int c, int length);
 	void attenuvertInt(int CV, int KNOB, int min_result, int max_result);
 	void attenuvertFloat(int CV, int KNOB, float min_result, float max_result);
+	void readModeCV();
+	void readCVs();
 
 	void onReset(const ResetEvent& e) override {
 		immediate = false;
@@ -598,19 +619,17 @@ void Melody::process(const ProcessArgs &args) {
 	outputs[START_PHRASE_OUTPUT].setChannels(active_voices);
 	outputs[NEW_PHRASE_OUTPUT].setChannels(active_voices);
 
+	// The CVs set the knobs (readCVs()). The knobs are only used when a phrase is generated, so they are read then,
+	// on the same sample: a sequencer changing Tonic or Mode on the clock edge that also triggers Generate gets the
+	// new scale. Every 513 samples as well, so the knobs show where the CVs have them.
 	stepCounter++;
 	if (stepCounter > 512) {
 		stepCounter = 0;
 	}
-
+	bool cvsRead = false;
 	if (stepCounter == 512) {
-		this->attenuvertInt(CV_TONIC_INPUT, TONIC_PARAM, TONIC_MIN, TONIC_MAX);
-		this->attenuvertInt(CV_MODE_INPUT, MODE_PARAM, 0, NUMBER_OF_MODES-1);
-		this->attenuvertInt(CV_PHRASE_INPUT, PHRASE_PARAM, PHRASE_LENGTH_MIN, PHRASE_LENGTH_MAX);
-		this->attenuvertInt(CV_ACCENT_INPUT, ACCENT_PARAM, 0, 100);
-		this->attenuvertInt(CV_GLIDE_INPUT, GLIDE_PARAM, 0, 100);
-		this->attenuvertInt(CV_REST_INPUT, REST_PARAM, 0, REST_MAX);
-		this->attenuvertFloat(CV_GAP_INPUT, GAP_PARAM, 0, 3);
+		this->readCVs();
+		cvsRead = true;
 	}
 
 	int genInCh = inputs[GENERATE_INPUT].getChannels();
@@ -624,6 +643,10 @@ void Melody::process(const ProcessArgs &args) {
 			generateCV = generated[0];
 		}
 		if (generateCV || generateButton) {
+			if (!cvsRead) {
+				this->readCVs();
+				cvsRead = true;
+			}
 			this->generateMelody(c);
 			generated[c] = true;
 		} else {
@@ -644,12 +667,31 @@ void Melody::process(const ProcessArgs &args) {
 			clockPulse0 = clockPulse;
 		}
 
+		// RESET: back to the first note of this phrase (a new one only with Generate). Before the clock, so a reset
+		// and a clock on the same sample play the first note. A mono reset cable resets every voice.
+		const int resetChannel = (inputs[RESET_INPUT].getChannels() > c) ? c : 0;
+		if (resetTrigger[c].process(inputs[RESET_INPUT].getPolyVoltage(resetChannel))) {
+			phrase_index[c] = 0;
+			passedClocks[c] = 0;
+			resting[c] = 0;
+			frameCount[c] = 0;
+			resetArmed[c] = true;
+			pendingStartPulse[c] = true;// sent with the first note, on the next clock
+		}
+
 		if (generated[c] && immediate) {
 			// we pretend the generation was accompanied by a clock pulse
 			passedClocks[c] = 0;// reset clock index
 			resting[c] = 0;// skip resting
+			resetArmed[c] = false;// this is the clock that plays the first note
 			switch_to_next_phrase(c);// this will set phrase_index to 0
 			frameCount_last[c] = frameCount[c];
+			frameCount[c] = 0;
+		} else if (clockPulse && resetArmed[c]) {
+			// The first clock after a reset plays the first note, so it does not move on. The time since the reset
+			// is not a clock period: frameCount_last keeps the last one, which sets the gate length and glide time
+			// (0 here, from a reset on the clock edge, closed the first note's gate at once).
+			resetArmed[c] = false;
 			frameCount[c] = 0;
 		} else if (clockPulse) {
 			if (resting[c] == 0) {
@@ -677,7 +719,7 @@ void Melody::process(const ProcessArgs &args) {
 
 		// The phrase starts when its first note does, which is after the rest between phrases. Sending the
 		// pulses already in switch_to_next_phrase() made them arrive Rest clocks early.
-		if (pendingStartPulse[c] && resting[c] == 0) {
+		if (pendingStartPulse[c] && resting[c] == 0 && !resetArmed[c]) {
 			startPulse[c].trigger(); // 1ms pulse
 			if (pendingNewPhrasePulse[c]) newPhrasePulse[c].trigger(); // 1ms pulse
 			pendingStartPulse[c] = false;
@@ -726,7 +768,7 @@ void Melody::process(const ProcessArgs &args) {
 		bool isNextGliding = phrase_index[c]==phrase[c].size()-1?false:phraseGlides[c][phrase_index[c]+1];
 		bool isGap = (frameCount[c] > frameCount_last[c]*gap[c] && passedClocks[c] >= phraseDurations[c][phrase_index[c]]-1);
 		bool keepGateOpenForGlide = isNextGliding && gateOnWhenGliding;
-		if (resting[c] > 0 || (isGap && !keepGateOpenForGlide)) {
+		if (resting[c] > 0 || resetArmed[c] || (isGap && !keepGateOpenForGlide)) {
 			// We drop the gate only if we are in the Gap time, and we are not gliding to the next note (unless closeGateWhenGliding==true).
 			outputs[GATE_OUTPUT].setVoltage(0.0f, c);
 		} else {
@@ -1071,6 +1113,36 @@ void Melody::attenuvertFloat(int CV, int KNOB, float min_result, float max_resul
 	}
 }
 
+/// Mode CV. The modes there were from the start (NUMBER_OF_MODES_BEFORE) spread over ±5 V as they always did, +5 V
+/// and up to it still Chromatic, so patches driving Mode by CV keep their scales. The newer modes follow above
+/// +5 V, as far apart (0.77 V): Harmonic Minor just above +5 V, up to Minor Pentatonic from +8.08 V.
+void Melody::readModeCV() {
+	if (!inputs[CV_MODE_INPUT].isConnected()) return;
+	const float v = inputs[CV_MODE_INPUT].getVoltage();
+	int mode;
+	if (v <= 5.0f) {
+		// as attenuvertInt() did it before, to the last bit
+		mode = clamp((int) std::floor(rescale(v, -5.0f, 5.0f, 0, 1) * NUMBER_OF_MODES_BEFORE), 0, NUMBER_OF_MODES_BEFORE - 1);
+	} else {
+		const float apart = 10.0f / NUMBER_OF_MODES_BEFORE;
+		mode = clamp(NUMBER_OF_MODES_BEFORE - 1 + (int) std::ceil((v - 5.0f) / apart), NUMBER_OF_MODES_BEFORE, NUMBER_OF_MODES - 1);
+	}
+	if (std::abs(params[MODE_PARAM].getValue() - (float) mode) > 0.1f) {
+		params[MODE_PARAM].setValue((float) mode);
+	}
+}
+
+/// The CVs set their knobs, which generateMelody() reads.
+void Melody::readCVs() {
+	this->attenuvertInt(CV_TONIC_INPUT, TONIC_PARAM, TONIC_MIN, TONIC_MAX);
+	this->readModeCV();
+	this->attenuvertInt(CV_PHRASE_INPUT, PHRASE_PARAM, PHRASE_LENGTH_MIN, PHRASE_LENGTH_MAX);
+	this->attenuvertInt(CV_ACCENT_INPUT, ACCENT_PARAM, 0, 100);
+	this->attenuvertInt(CV_GLIDE_INPUT, GLIDE_PARAM, 0, 100);
+	this->attenuvertInt(CV_REST_INPUT, REST_PARAM, 0, REST_MAX);
+	this->attenuvertFloat(CV_GAP_INPUT, GAP_PARAM, 0, 3);
+}
+
 int Melody::getSemiNoteOffset (int steps, int referenceIndex, const std::vector<int>& mode) {
 	int indexMax = mode.size()-1;
 	int index = referenceIndex;
@@ -1172,6 +1244,8 @@ struct MelodyWidget : ModuleWidget {
 
 		// Ext. Clock
 		addInput(createInput<InPortAutinn>(Vec(16 * RACK_GRID_WIDTH*0.15-HALF_PORT, 320), module, Melody::CLOCK_INPUT));
+		// Reset, over the clock
+		addInput(createInput<InPortAutinn>(Vec(16 * RACK_GRID_WIDTH*0.15-HALF_PORT, 270), module, Melody::RESET_INPUT));
 
 		// Outputs
 		addOutput(createOutput<OutPortAutinn>(Vec(16 * RACK_GRID_WIDTH*0.55-HALF_PORT, 270), module, Melody::START_PHRASE_OUTPUT));

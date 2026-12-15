@@ -38,7 +38,7 @@ robot       robot dance
 moonwalk    glides over 3 cells and back, legs slide on the beat
 conduct     4/4 with a gold baton
 sit         on a module's edge (legs over the drop) or cross-legged on top
-sleep       sitting, Zs; when the rack has been quiet 30 s. Wakes with a stretch
+sleep       sitting, Zs; naps where the modules around it are quiet, and sometimes just because it's tired. Wakes with a stretch
 airdrum     beside or on a module tagged "Drum"; also when a drum he listens to plays
 peek        out from behind a module's side
 fish        from an edge over a drop: cast, nibble, strike, fish shown and let go
