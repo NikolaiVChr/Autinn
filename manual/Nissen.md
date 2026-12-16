@@ -2,6 +2,8 @@ A small person who lives in your rack. Visual only.
 
 It walks the rails between modules, climbs their sides and jumps small gaps (now and then it forgets, and falls). It listens to modules, dances, juggles, fishes, reads, takes selfies, and falls asleep when the whole rack has been quiet for a while. Now and then it travels to another group of modules.
 
+In total it has 43 animations (v2.6.41).
+
 BEAT input: a clock or gates. It dances in time to it.
 
 What it notices:

@@ -161,7 +161,8 @@
       "name": "Sjip",
       "description": "Oscillator with rounded waveform",
       "tags": [
-        "Oscillator"
+        "Oscillator",
+        "Polyphonic"
       ]
     },
     {

@@ -39,7 +39,12 @@ struct Sjip : Module {
 		NUM_LIGHTS
 	};
 
-	float phase = 0.0f;
+	simd::float_4 phase[4] = {};
+	simd::float_4 freq[4] = {};
+	simd::float_4 freqPitch[4];   // the pitch freq was worked out for: std::exp2f is only called when it moves
+	// How much is left of harmonics 3, 5 .. 15 (fade()), worked out with freq, and when the sample rate changes
+	simd::float_4 fades[4][7];
+	float fadeRate = 0.0f;   // the sample rate they were worked out for
 	float blinkTime = 0.0f;
 
 	Sjip() {
@@ -47,6 +52,7 @@ struct Sjip : Module {
 		configParam(Sjip::PITCH_PARAM,  -4.0f, 4.0f, 0.0f, "Frequency"," Hz", 2.0f, dsp::FREQ_C4);
 		configInput(PITCH_INPUT, "1V/Oct CV");
 		configOutput(OSC_OUTPUT, "Audio");
+		for (int k = 0; k < 4; k++) freqPitch[k] = -100.0f;   // no pitch: freq is worked out on the first sample
 	}
 
 	void process(const ProcessArgs &args) override;
@@ -60,120 +66,72 @@ void Sjip::process(const ProcessArgs &args) {
 		return;
 	}
 
-	float deltaTime = args.sampleTime;
+	const float deltaTime = args.sampleTime;
+	const int channels = std::max(1, inputs[PITCH_INPUT].getChannels());
+	outputs[OSC_OUTPUT].setChannels(channels);
 
-	float pitch = params[PITCH_PARAM].getValue();
-	pitch += inputs[PITCH_INPUT].getVoltage();
-	pitch = clamp(pitch, -4.0f, 6.0f);
-	float freq = dsp::FREQ_C4 * std::exp2f(pitch);
-
-//	float radius = 5.0f;
-//	float slow_period = 0.5f;
-	float period = 2.0f*M_PI;//radius*4.0f/slow_period;
-	float deltaPhase = freq * deltaTime * period;
-	phase += deltaPhase;
-	phase = std::fmod(phase, period);
-
+	const float period = 2.0f*M_PI;
 	// when sweeping pitch, turning of a harmonics due to nyquist, can create zipper noise
 	// So we fade out the harmonics over 2000Hz
-	float fadeBand = 2000.0f;
-	float invFade = 1.0f / fadeBand;
-	float nyquist = args.sampleRate*0.5f;
+	const float fadeBand = 2000.0f;
+	const float invFade = 1.0f / fadeBand;
+	const float nyquist = args.sampleRate*0.5f;
+	// How much of a harmonic at mul x freq is left
+	auto fade = [&](const simd::float_4& f, float mul) {
+		const simd::float_4 hFreq = f * mul;
+		return simd::ifelse(hFreq >= nyquist, 0.0f, simd::ifelse(hFreq > (nyquist - fadeBand), (nyquist - hFreq) * invFade, 1.0f));
+	};
+	const bool rateMoved = args.sampleRate != fadeRate;
+	fadeRate = args.sampleRate;
 
-	float b = 1.0f;
-	float c = 1.0f;
-	float d = 1.0f;
-	float e = 1.0f;
-	float f = 1.0f;
-	float g = 1.0f;
-	float h = 1.0f;
+	for (int c = 0; c < channels; c += 4) {
+		const int k = c / 4;
+		simd::float_4 pitch = params[PITCH_PARAM].getValue() + inputs[PITCH_INPUT].getPolyVoltageSimd<simd::float_4>(c);
+		pitch = simd::clamp(pitch, -4.0f, 6.0f);
+		// The frequency as with one voice: std::exp2f per voice (simd::exp2 is an approximation). Only when the pitch
+		// moved; held notes cost nothing here.
+		const bool pitchMoved = simd::movemask(pitch != freqPitch[k]);
+		if (pitchMoved) {
+			for (int i = 0; i < 4; i++) freq[k][i] = dsp::FREQ_C4 * std::exp2f(pitch[i]);
+			freqPitch[k] = pitch;
+		}
+		if (pitchMoved || rateMoved) {
+			if (simd::movemask(freq[k] * 15.0f > (nyquist - fadeBand))) {
+				for (int n = 0; n < 7; n++) fades[k][n] = fade(freq[k], 3.0f + 2.0f * n);
+			} else {
+				for (int n = 0; n < 7; n++) fades[k][n] = 1.0f;   // the 15th is below the band, so are all
+			}
+		}
 
-	// Helper macro to keep code clean but inline (fastest possible option)
-	// We use a macro or just raw math to ensure zero function-call overhead
-	// Macro: takes Integer ID (e.g., 15) and Float Multiplier (e.g., 15.0f)
-    #define CALC_FADE(ID, MUL) \
-	    float hFreq_##ID = freq * MUL; \
-	    if (hFreq_##ID >= nyquist) { \
-	        val_##ID = 0.0f; \
-	    } else if (hFreq_##ID > (nyquist - fadeBand)) { \
-	        val_##ID = (nyquist - hFreq_##ID) * invFade; \
-	    }
+		phase[k] += freq[k] * deltaTime * period;
+		if (simd::movemask(phase[k] >= period)) {
+			for (int i = 0; i < 4; i++) phase[k][i] = std::fmod(phase[k][i], period);
+		}
 
-    // Optimization: Check highest harmonic (15x) first.
-    // If 15x is completely safe (below fade band), all lower ones are safe too.
-    if (freq * 15.0f > (nyquist - fadeBand)) {
+		const simd::float_4 b = fades[k][0], cc = fades[k][1], d = fades[k][2], e = fades[k][3], f = fades[k][4], g = fades[k][5], h = fades[k][6];
 
-        // 15th Harmonic
-        float val_15 = 1.0f;
-        CALC_FADE(15, 15.0f);
-        h = val_15;
+		// BesselJ[1, Pi/2] Sin[x] - (BesselJ[1, (3 Pi)/2] Sin[3 x])/ 3 + (BesselJ[1, (5 Pi)/2] Sin[5 x])/ 5 - (BesselJ[1, (7 Pi)/2] Sin[7 x])/ 7 + (BesselJ[1, (9 Pi)/2] Sin[9 x])/9
+		// 0.566824088906  -0.281657908751/3  0.211263431004/5  -0.176096934095/7  0.154115070794/9  -0.138723869537/11  0.127177675472/13  -0.118103773801/15
+		//
+		// One sine, the harmonics from it: sin((n + 2)x) = 2 cos(2x) sin(nx) - sin((n - 2)x), with 2 cos(2x) = 2 - 4 sin²x.
+		const simd::float_4 s1 = simd::sin(phase[k]);
+		const simd::float_4 twoCos2x = 2.0f - 4.0f * s1 * s1;
+		const simd::float_4 s3 = twoCos2x * s1 + s1;   // sin(-x) = -sin(x)
+		const simd::float_4 s5 = twoCos2x * s3 - s1;
+		const simd::float_4 s7 = twoCos2x * s5 - s3;
+		const simd::float_4 s9 = twoCos2x * s7 - s5;
+		const simd::float_4 s11 = twoCos2x * s9 - s7;
+		const simd::float_4 s13 = twoCos2x * s11 - s9;
+		const simd::float_4 s15 = twoCos2x * s13 - s11;
+		const simd::float_4 y = 0.566824088906f*s1 + b*0.281657908751f*s3/3.0f + cc*0.211263431004f*s5/5.0f + d*0.176096934095f*s7/7.0f
+				+ e*0.154115070794f*s9/9.0f + f*0.138723869537f*s11/11.0f + g*0.127177675472f*s13/13.0f + h*0.118103773801f*s15/15.0f;
 
-        // Only check 13th if 15th was affected
-        if (freq * 13.0f > (nyquist - fadeBand)) {
-            float val_13 = 1.0f;
-            CALC_FADE(13, 13.0f);
-            g = val_13;
+		outputs[OSC_OUTPUT].setVoltageSimd(y*10.0f, c);//10V PP
+	}
 
-            if (freq * 11.0f > (nyquist - fadeBand)) {
-                float val_11 = 1.0f;
-                CALC_FADE(11, 11.0f);
-                f = val_11;
-
-                if (freq * 9.0f > (nyquist - fadeBand)) {
-                    float val_9 = 1.0f;
-                    CALC_FADE(9, 9.0f);
-                    e = val_9;
-
-                    if (freq * 7.0f > (nyquist - fadeBand)) {
-                        float val_7 = 1.0f;
-                        CALC_FADE(7, 7.0f);
-                        d = val_7;
-
-                        if (freq * 5.0f > (nyquist - fadeBand)) {
-                            float val_5 = 1.0f;
-                            CALC_FADE(5, 5.0f);
-                            c = val_5;
-
-                            if (freq * 3.0f > (nyquist - fadeBand)) {
-                                float val_3 = 1.0f;
-                                CALC_FADE(3, 3.0f);
-                                b = val_3;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    #undef CALC_FADE
-
-	// BesselJ[1, Pi/2] Sin[x] - (BesselJ[1, (3 Pi)/2] Sin[3 x])/ 3 + (BesselJ[1, (5 Pi)/2] Sin[5 x])/ 5 - (BesselJ[1, (7 Pi)/2] Sin[7 x])/ 7 + (BesselJ[1, (9 Pi)/2] Sin[9 x])/9
-	// 0.566824088906  -0.281657908751/3  0.211263431004/5  -0.176096934095/7  0.154115070794/9  -0.138723869537/11  0.127177675472/13  -0.118103773801/15
-	//
-	// One sine, the harmonics from it: sin((n + 2)x) = 2 cos(2x) sin(nx) - sin((n - 2)x), with 2 cos(2x) = 2 - 4 sin²x.
-	// All in float.
-	const float s1 = std::sin(phase);
-	const float twoCos2x = 2.0f - 4.0f * s1 * s1;
-	const float s3 = twoCos2x * s1 + s1;   // sin(-x) = -sin(x)
-	const float s5 = twoCos2x * s3 - s1;
-	const float s7 = twoCos2x * s5 - s3;
-	const float s9 = twoCos2x * s7 - s5;
-	const float s11 = twoCos2x * s9 - s7;
-	const float s13 = twoCos2x * s11 - s9;
-	const float s15 = twoCos2x * s13 - s11;
-	float y = 0.566824088906f*s1 + b*0.281657908751f*s3/3.0f + c*0.211263431004f*s5/5.0f + d*0.176096934095f*s7/7.0f
-			+ e*0.154115070794f*s9/9.0f + f*0.138723869537f*s11/11.0f + g*0.127177675472f*s13/13.0f + h*0.118103773801f*s15/15.0f;
-//  float y = 1.78073*sin(phase + M_PI/2)+ 0.29494*sin(3*(phase + M_PI/2)) + 0.13274*sin(5*(phase + M_PI/2)) + 0.07903*sin(7*(phase+M_PI/2));
-//	if (phase <= period*slow_period) {
-//		y = sqrt(radius*radius-(phase*slow_period-radius)*(phase*slow_period-radius));
-//	} else {
-//		y = -sqrt(radius*radius-(phase*slow_period-radius-period*0.5f*slow_period)*(phase*slow_period-radius-period*0.5f*slow_period));
-//	}
-
-	outputs[OSC_OUTPUT].setVoltage(y*10.0f);//10V PP
-
+	// The light blinks with the first voice
 	blinkTime += deltaTime;
-	float blinkPeriod = 1.0f/(freq*0.01f);
+	float blinkPeriod = 1.0f/(freq[0][0]*0.01f);
 	blinkTime = std::fmod(blinkTime, blinkPeriod);
 	lights[BLINK_LIGHT].value = (blinkTime < blinkPeriod*0.5f) ? 1.0 : 0.0;
 }

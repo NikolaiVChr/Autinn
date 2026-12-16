@@ -5,7 +5,6 @@ All Autinn modules are either dual or polyphony, except for:
 * Bass
 * Mera
 * Flopper
-* Sjip
 * Aliasmeter
 
 ## Download
