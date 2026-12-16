@@ -72,7 +72,7 @@ void Sjip::process(const ProcessArgs &args) {
 	float period = 2.0f*M_PI;//radius*4.0f/slow_period;
 	float deltaPhase = freq * deltaTime * period;
 	phase += deltaPhase;
-	phase = fmod(phase, period);
+	phase = std::fmod(phase, period);
 
 	// when sweeping pitch, turning of a harmonics due to nyquist, can create zipper noise
 	// So we fade out the harmonics over 2000Hz
@@ -149,9 +149,21 @@ void Sjip::process(const ProcessArgs &args) {
 
 	// BesselJ[1, Pi/2] Sin[x] - (BesselJ[1, (3 Pi)/2] Sin[3 x])/ 3 + (BesselJ[1, (5 Pi)/2] Sin[5 x])/ 5 - (BesselJ[1, (7 Pi)/2] Sin[7 x])/ 7 + (BesselJ[1, (9 Pi)/2] Sin[9 x])/9
 	// 0.566824088906  -0.281657908751/3  0.211263431004/5  -0.176096934095/7  0.154115070794/9  -0.138723869537/11  0.127177675472/13  -0.118103773801/15
-	float y = 0.566824088906*sin(phase)+ b*0.281657908751*sin(3.0f*phase)/3.0f + c*0.211263431004*sin(5.0f*phase)/5.0f + d*0.176096934095*sin(7.0f*phase)/7.0f
-			+ e*0.154115070794*sin(9.0f*phase)/9.0f + f*0.138723869537*sin(11.0f*phase)/11.0f + g*0.127177675472*sin(13.0f*phase)/13.0f + h*0.118103773801*sin(15.0f*phase)/15.0f;
-	//float y = 1.78073*sin(phase + M_PI/2)+ 0.29494*sin(3*(phase + M_PI/2)) + 0.13274*sin(5*(phase + M_PI/2)) + 0.07903*sin(7*(phase+M_PI/2));
+	//
+	// One sine, the harmonics from it: sin((n + 2)x) = 2 cos(2x) sin(nx) - sin((n - 2)x), with 2 cos(2x) = 2 - 4 sin²x.
+	// All in float.
+	const float s1 = std::sin(phase);
+	const float twoCos2x = 2.0f - 4.0f * s1 * s1;
+	const float s3 = twoCos2x * s1 + s1;   // sin(-x) = -sin(x)
+	const float s5 = twoCos2x * s3 - s1;
+	const float s7 = twoCos2x * s5 - s3;
+	const float s9 = twoCos2x * s7 - s5;
+	const float s11 = twoCos2x * s9 - s7;
+	const float s13 = twoCos2x * s11 - s9;
+	const float s15 = twoCos2x * s13 - s11;
+	float y = 0.566824088906f*s1 + b*0.281657908751f*s3/3.0f + c*0.211263431004f*s5/5.0f + d*0.176096934095f*s7/7.0f
+			+ e*0.154115070794f*s9/9.0f + f*0.138723869537f*s11/11.0f + g*0.127177675472f*s13/13.0f + h*0.118103773801f*s15/15.0f;
+//  float y = 1.78073*sin(phase + M_PI/2)+ 0.29494*sin(3*(phase + M_PI/2)) + 0.13274*sin(5*(phase + M_PI/2)) + 0.07903*sin(7*(phase+M_PI/2));
 //	if (phase <= period*slow_period) {
 //		y = sqrt(radius*radius-(phase*slow_period-radius)*(phase*slow_period-radius));
 //	} else {
@@ -162,7 +174,7 @@ void Sjip::process(const ProcessArgs &args) {
 
 	blinkTime += deltaTime;
 	float blinkPeriod = 1.0f/(freq*0.01f);
-	blinkTime = fmod(blinkTime, blinkPeriod);
+	blinkTime = std::fmod(blinkTime, blinkPeriod);
 	lights[BLINK_LIGHT].value = (blinkTime < blinkPeriod*0.5f) ? 1.0 : 0.0;
 }
 
