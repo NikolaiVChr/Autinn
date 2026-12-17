@@ -66,11 +66,11 @@ struct Snare : Module {
     int stepDivider = 33;
     float baseFreq;
     float sweepDepth;
+    float drive;
     float pitchDecayCoeff;
     float noiseGain;
     // The knobs, read every 33 samples
     float snapKnob = 0.25f;
-    float driveKnob = 2.0f;
     float decayKnob = 0.2f;
     float sampleTime = 1.0f / 44100.0f;
 
@@ -78,7 +78,7 @@ struct Snare : Module {
     // of the hit: in Rack every cable delays a sample, so a sequencer's accent can come a sample or two after its
     // trigger, and an accent moving later must not bend the tail.
     static constexpr float CATCH_TIME = 0.003f;
-    float catchLeft[MAX_CHANNELS] = {};   // seconds left to catch this hit's CVs
+    float catchLeft[MAX_CHANNELS] = {};   // seconds left to catch this hit's accent
     float accent[MAX_CHANNELS] = {};      // 0 to 1: the max seen in the catch time
     float decayCv[MAX_CHANNELS] = {};     // V
     float snapCv[MAX_CHANNELS] = {};      // V
@@ -87,7 +87,6 @@ struct Snare : Module {
     float bodyCoeff[MAX_CHANNELS] = {};
     float noiseCoeff[MAX_CHANNELS] = {};
     float snapLevel[MAX_CHANNELS] = {};
-    float drive[MAX_CHANNELS] = {};
 
     static constexpr float DECAY_MIN = 0.05f;
     static constexpr float DECAY_MAX = 0.8f;
@@ -147,9 +146,7 @@ struct Snare : Module {
         bodyCoeff[c] = clamp(bodyCoeff[c], 0.0f, 1.0f);
         noiseCoeff[c] = clamp(noiseCoeff[c], 0.0f, 1.0f);
 
-        // Accent hits harder: more snap, and up to twice the drive into the saturation.
-        snapLevel[c] = clamp(snapKnob + snapCv[c] * 0.1f, 0.0f, 1.0f) * (1.0f + 0.5f * accent[c]);
-        drive[c] = driveKnob * (1.0f + accent[c]);
+        snapLevel[c] = clamp(snapKnob + snapCv[c] * 0.1f, 0.0f, 1.0f);
     }
 
     void process(const ProcessArgs &args) override;
@@ -169,11 +166,11 @@ void Snare::process(const ProcessArgs &args) {
         baseFreq = params[FREQ_PARAM].getValue();
         sweepDepth = params[SWEEP_PARAM].getValue() * 200.0f;
         snapKnob = params[SNAP_PARAM].getValue();
-        driveKnob = 1.0f + params[DRIVE_PARAM].getValue();
+        drive = 1.0f + params[DRIVE_PARAM].getValue();
         decayKnob = params[DECAY_PARAM].getValue();
         sampleTime = dt;
 
-        // Decay coefficients, snap and drive, per voice, with the CVs as they are now. Only the voices in use.
+        // Decay coefficients and snap, per voice. Only the voices in use.
         for (int c = 0; c < channels; c++) {
             decayCv[c] = finitePolyVoltage(DECAY_CV_INPUT, c);
             snapCv[c] = finitePolyVoltage(SNAP_CV_INPUT, c);
@@ -191,7 +188,6 @@ void Snare::process(const ProcessArgs &args) {
 
     for (int c = 0; c < channels; c++) {
         // Trigger
-        bool hit = false;
         if (triggers[c].process(inputs[TRIG_INPUT].getPolyVoltage(c))) {
             ampEnv[c] = 1.0f;
             noiseEnv[c] = 1.0f;
@@ -208,20 +204,15 @@ void Snare::process(const ProcessArgs &args) {
 
             catchLeft[c] = CATCH_TIME;
             accent[c] = 0.0f;
-            hit = true;
+            // The hit starts with the CVs as they are now
+            decayCv[c] = finitePolyVoltage(DECAY_CV_INPUT, c);
+            snapCv[c] = finitePolyVoltage(SNAP_CV_INPUT, c);
+            voiceSettings(c);
         }
         if (catchLeft[c] > 0.0f) {
             catchLeft[c] -= dt;
             // Accent: 0 V (or unplugged) a hit as always, 10 V full accent; the max seen in the catch time
-            const float acc = std::max(accent[c], clamp(finitePolyVoltage(ACCENT_INPUT, c) * 0.1f, 0.0f, 1.0f));
-            const float dec = finitePolyVoltage(DECAY_CV_INPUT, c);
-            const float snp = finitePolyVoltage(SNAP_CV_INPUT, c);
-            if (hit || acc != accent[c] || dec != decayCv[c] || snp != snapCv[c]) {
-                accent[c] = acc;
-                decayCv[c] = dec;
-                snapCv[c] = snp;
-                voiceSettings(c);
-            }
+            accent[c] = std::max(accent[c], clamp(finitePolyVoltage(ACCENT_INPUT, c) * 0.1f, 0.0f, 1.0f));
         }
 
         // Envelopes
@@ -269,11 +260,12 @@ void Snare::process(const ProcessArgs &args) {
             wireFilter[c].reset();
         }
 
-        float snare = hpfNoise * noiseEnv[c] * snapLevel[c];
+        // Accent hits harder: more snap, and up to twice the drive into the saturation
+        float snare = hpfNoise * noiseEnv[c] * snapLevel[c] * (1.0f + 0.5f * accent[c]);
 
         // Mix
         float mix = (body * ampEnv[c]) + snare;
-        float signal = mix * drive[c];
+        float signal = mix * drive * (1.0f + accent[c]);
 
         // Saturation
         float x = tanh_fast_low(signal);

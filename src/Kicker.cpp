@@ -65,7 +65,7 @@ struct Kicker : Module {
     // of the hit: in Rack every cable delays a sample, so a sequencer's accent can come a sample or two after its
     // trigger, and an accent moving later must not bend the tail.
     static constexpr float CATCH_TIME = 0.003f;
-    float catchLeft[MAX_CHANNELS] = {};   // seconds left to catch this hit's CVs
+    float catchLeft[MAX_CHANNELS] = {};   // seconds left to catch this hit's accent
     float accent[MAX_CHANNELS] = {};      // 0 to 1: the max seen in the catch time
     float decayCv[MAX_CHANNELS] = {};     // V
     float sweepCv[MAX_CHANNELS] = {};     // V
@@ -73,8 +73,6 @@ struct Kicker : Module {
     float vcaDecayCoeff[MAX_CHANNELS] = {};
     float envBlend[MAX_CHANNELS] = {};
     float sweepDepthOct[MAX_CHANNELS] = {};
-    float clickLevel[MAX_CHANNELS] = {};
-    float drive[MAX_CHANNELS] = {};
 
     static constexpr float DECAY_MIN = 0.1f;
     static constexpr float DECAY_MAX = 0.8f;
@@ -85,8 +83,8 @@ struct Kicker : Module {
     float baseFreq = 60.0f;
     // The knobs, read every 33 samples
     float sweepKnob = 0.0f;
-    float clickKnob = 0.0f;
-    float driveKnob = 1.0f;
+    float clickLevel = 0.0f;
+    float drive = 1.0f;
     float decayKnob = 0.2f;
     float sampleRate = 44100.0f;
     float clickAlpha = 0.0f;
@@ -145,10 +143,6 @@ struct Kicker : Module {
 
         const float sweep = clamp(sweepKnob + sweepCv[c] * (SWEEP_MAX / 10.0f), 0.0f, SWEEP_MAX);
         sweepDepthOct[c] = sweep * 5.0f;//since we allow up to 140%, we allow up to 7 octaves
-
-        // Accent hits harder, as on analog drums: more click, and up to twice the drive into the saturation.
-        clickLevel[c] = clickKnob * (1.0f + 0.5f * accent[c]);
-        drive[c] = driveKnob * (1.0f + accent[c]);
     }
 
     void process(const ProcessArgs &args) override;
@@ -170,8 +164,8 @@ void Kicker::process(const ProcessArgs &args) {
 
         baseFreq = params[FREQ_PARAM].getValue();
         sweepKnob = params[SWEEP_PARAM].getValue();
-        clickKnob = params[CLICK_PARAM].getValue();
-        driveKnob = 1.0f + params[DRIVE_PARAM].getValue();
+        clickLevel = params[CLICK_PARAM].getValue();
+        drive = 1.0f + params[DRIVE_PARAM].getValue();
         decayKnob = params[VOL_DECAY_PARAM].getValue();
         sampleRate = args.sampleRate;
         float decayValPitch = params[PITCH_DECAY_PARAM].getValue();
@@ -182,7 +176,7 @@ void Kicker::process(const ProcessArgs &args) {
         // Pitch envelope creates the thump - needs to be faster than amp envelope
         pitchDecayCoeff = std::exp(-1.0f / (decayValPitch * args.sampleRate));
 
-        // Vca envelope, sweep, click and drive, per voice, with the CVs as they are now. Only the voices in use.
+        // Vca envelope and sweep, per voice. Only the voices in use.
         for (int c = 0; c < channels; c++) {
             decayCv[c] = finitePolyVoltage(DECAY_CV_INPUT, c);
             sweepCv[c] = finitePolyVoltage(SWEEP_CV_INPUT, c);
@@ -196,7 +190,6 @@ void Kicker::process(const ProcessArgs &args) {
     for (int c = 0; c < channels; c++) {
         // Trigger Logic
         float trigVoltage = inputs[TRIG_INPUT].getPolyVoltage(c);
-        bool hit = false;
         if (triggers[c].process(trigVoltage)) {
             ampEnv[c] = 1.0f;
             pitchEnv[c] = 1.0f;
@@ -205,20 +198,15 @@ void Kicker::process(const ProcessArgs &args) {
             lightActive = true;
             catchLeft[c] = CATCH_TIME;
             accent[c] = 0.0f;
-            hit = true;
+            // The hit starts with the CVs as they are now
+            decayCv[c] = finitePolyVoltage(DECAY_CV_INPUT, c);
+            sweepCv[c] = finitePolyVoltage(SWEEP_CV_INPUT, c);
+            voiceSettings(c);
         }
         if (catchLeft[c] > 0.0f) {
             catchLeft[c] -= dt;
             // Accent: 0 V (or unplugged) a hit as always, 10 V full accent; the max seen in the catch time
-            const float acc = std::max(accent[c], clamp(finitePolyVoltage(ACCENT_INPUT, c) * 0.1f, 0.0f, 1.0f));
-            const float dec = finitePolyVoltage(DECAY_CV_INPUT, c);
-            const float swp = finitePolyVoltage(SWEEP_CV_INPUT, c);
-            if (hit || acc != accent[c] || dec != decayCv[c] || swp != sweepCv[c]) {
-                accent[c] = acc;
-                decayCv[c] = dec;
-                sweepCv[c] = swp;
-                voiceSettings(c);
-            }
+            accent[c] = std::max(accent[c], clamp(finitePolyVoltage(ACCENT_INPUT, c) * 0.1f, 0.0f, 1.0f));
         }
 
         if (!activeState[c]) {
@@ -283,10 +271,11 @@ void Kicker::process(const ProcessArgs &args) {
         float highPass = white - filteredClick;// reverse the filter, cause to lazy to change the code
         float pEnv2 = pitchEnv[c] * pitchEnv[c];
         float clickEnv = pEnv2 * pEnv2;
-        float click = highPass * clickEnv * clickLevel[c];
+        // Accent hits harder, as on analog drums: more click, and up to twice the drive into the saturation
+        float click = highPass * clickEnv * clickLevel * (1.0f + 0.5f * accent[c]);
 
         // Mix & Saturate
-        float signal = (body * finalVcaEnv + click) * drive[c];
+        float signal = (body * finalVcaEnv + click) * drive * (1.0f + accent[c]);
         float x = tanh_fast_low(signal);
 
         outputs[AUDIO_OUTPUT].setVoltage(x * 5.0f, c);
