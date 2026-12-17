@@ -4,6 +4,7 @@
 * Fluencerator: Added reset input, will move the phrase back to first note.
 * Fluencerator: CVs are read the moment a phrase is generated, so a sequencer can change Tonic or Mode on the same clock as Generate.
 * Sjip: Is now polyphonic.
+* Stomp and Punch: Added accent, decay and sweep/snappy CV inputs.
 
 2.6.41
 * Nissen: New visual panel. It spawns a stick-person that will wander around the rack among the modules, and do various activities like dancing etc. Will also interact with stick-persons from other modules. A beat can be supplied to the panel to help it follow the rhythm.
