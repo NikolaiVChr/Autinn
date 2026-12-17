@@ -35,6 +35,9 @@ struct Snare : Module {
     enum InputIds {
         TRIG_INPUT,
         VOCT_INPUT,
+        ACCENT_INPUT,
+        DECAY_CV_INPUT,
+        SNAP_CV_INPUT,
         NUM_INPUTS
     };
     enum OutputIds {
@@ -63,18 +66,37 @@ struct Snare : Module {
     int stepDivider = 33;
     float baseFreq;
     float sweepDepth;
-    float snapLevel;
-    float drive;
-    float bodyCoeff;
-    float noiseCoeff;
     float pitchDecayCoeff;
     float noiseGain;
+    // The knobs, read every 33 samples
+    float snapKnob = 0.25f;
+    float driveKnob = 2.0f;
+    float decayKnob = 0.2f;
+    float sampleTime = 1.0f / 44100.0f;
+
+    // The accent CV of a hit. Each voice keeps reading it for CATCH_TIME after its trigger, then holds it for the rest
+    // of the hit: in Rack every cable delays a sample, so a sequencer's accent can come a sample or two after its
+    // trigger, and an accent moving later must not bend the tail.
+    static constexpr float CATCH_TIME = 0.003f;
+    float catchLeft[MAX_CHANNELS] = {};   // seconds left to catch this hit's CVs
+    float accent[MAX_CHANNELS] = {};      // 0 to 1: the max seen in the catch time
+    float decayCv[MAX_CHANNELS] = {};     // V
+    float snapCv[MAX_CHANNELS] = {};      // V
+
+    // What each voice plays with: the knobs plus its CVs, from voiceSettings()
+    float bodyCoeff[MAX_CHANNELS] = {};
+    float noiseCoeff[MAX_CHANNELS] = {};
+    float snapLevel[MAX_CHANNELS] = {};
+    float drive[MAX_CHANNELS] = {};
+
+    static constexpr float DECAY_MIN = 0.05f;
+    static constexpr float DECAY_MAX = 0.8f;
 
 
     Snare() {
         config(NUM_PARAMS, NUM_INPUTS, NUM_OUTPUTS, NUM_LIGHTS);
         configParam(FREQ_PARAM, 100.0f, 400.0f, dsp::FREQ_C4/2.0f, "Tune", " Hz");
-        configParam<Param3Digits>(DECAY_PARAM, 0.05f, 0.8f, 0.2f, "Decay", " s");
+        configParam<Param3Digits>(DECAY_PARAM, DECAY_MIN, DECAY_MAX, 0.2f, "Decay", " s");
         configParam<Param4Digits>(SWEEP_PARAM, 0.0f, 1.0f, 0.2f, "Sweep", "%",0, 100);
         configParam<Param4Digits>(SNAP_PARAM, 0.0f, 1.0f, 0.25f, "Snappy", "%",0, 100);
         configParam<Param3Digits>(DRIVE_PARAM, 0.0f, 5.0f, 1.0f, "Drive", "");
@@ -82,6 +104,9 @@ struct Snare : Module {
 
         configInput(TRIG_INPUT, "Trigger");
         configInput(VOCT_INPUT, "V/Oct");
+        configInput(ACCENT_INPUT, "Accent amount");
+        configInput(DECAY_CV_INPUT, "Decay CV");
+        configInput(SNAP_CV_INPUT, "Snappy CV");
         configOutput(AUDIO_OUTPUT, "Audio");
 
         for (int i = 0; i < 16; i++) {
@@ -97,9 +122,34 @@ struct Snare : Module {
             ampEnv[c] = 0.0f;
             pitchEnv[c] = 0.0f;
             noiseEnv[c] = 0.0f;
+            catchLeft[c] = 0.0f;
+            accent[c] = 0.0f;
+            decayCv[c] = 0.0f;
+            snapCv[c] = 0.0f;
             outputs[AUDIO_OUTPUT].setVoltage(0.0f, c);
             wireFilter[c].reset();
         }
+    }
+
+    /// A port's voltage for channel c, or 0 when it is not finite (NaN from a misbehaving module)
+    float finitePolyVoltage(int id, int c) {
+        const float v = inputs[id].getPolyVoltage(c);
+        return std::isfinite(v) ? v : 0.0f;
+    }
+
+    void voiceSettings(int c) {
+        const float decayParam = clamp(decayKnob + decayCv[c] * ((DECAY_MAX - DECAY_MIN) / 10.0f), DECAY_MIN, DECAY_MAX);
+        // Body decays slightly faster than noise
+        bodyCoeff[c] = 1.0f - (10.0f * sampleTime / decayParam);
+        // Noise tail
+        noiseCoeff[c] = 1.0f - (5.0f * sampleTime / decayParam);
+
+        bodyCoeff[c] = clamp(bodyCoeff[c], 0.0f, 1.0f);
+        noiseCoeff[c] = clamp(noiseCoeff[c], 0.0f, 1.0f);
+
+        // Accent hits harder: more snap, and up to twice the drive into the saturation.
+        snapLevel[c] = clamp(snapKnob + snapCv[c] * 0.1f, 0.0f, 1.0f) * (1.0f + 0.5f * accent[c]);
+        drive[c] = driveKnob * (1.0f + accent[c]);
     }
 
     void process(const ProcessArgs &args) override;
@@ -118,19 +168,17 @@ void Snare::process(const ProcessArgs &args) {
 
         baseFreq = params[FREQ_PARAM].getValue();
         sweepDepth = params[SWEEP_PARAM].getValue() * 200.0f;
-        snapLevel = params[SNAP_PARAM].getValue();
-        drive = 1.0f + params[DRIVE_PARAM].getValue();
+        snapKnob = params[SNAP_PARAM].getValue();
+        driveKnob = 1.0f + params[DRIVE_PARAM].getValue();
+        decayKnob = params[DECAY_PARAM].getValue();
+        sampleTime = dt;
 
-        // Decay Coefficients
-        float decayParam = params[DECAY_PARAM].getValue();
-
-        // Body decays slightly faster than noise
-        bodyCoeff = 1.0f - (10.0f * dt / decayParam);
-        // Noise tail
-        noiseCoeff = 1.0f - (5.0f * dt / decayParam);
-
-        bodyCoeff = clamp(bodyCoeff, 0.0f, 1.0f);
-        noiseCoeff = clamp(noiseCoeff, 0.0f, 1.0f);
+        // Decay coefficients, snap and drive, per voice, with the CVs as they are now. Only the voices in use.
+        for (int c = 0; c < channels; c++) {
+            decayCv[c] = finitePolyVoltage(DECAY_CV_INPUT, c);
+            snapCv[c] = finitePolyVoltage(SNAP_CV_INPUT, c);
+            voiceSettings(c);
+        }
 
         float pitchDecaySeconds = params[PITCH_DECAY_PARAM].getValue();// 1 ms to 100 ms (must not be lower than 1 ms)
         pitchDecayCoeff = 1.0f - (1.0f/pitchDecaySeconds * dt); // Very fast pitch drop
@@ -143,11 +191,12 @@ void Snare::process(const ProcessArgs &args) {
 
     for (int c = 0; c < channels; c++) {
         // Trigger
+        bool hit = false;
         if (triggers[c].process(inputs[TRIG_INPUT].getPolyVoltage(c))) {
             ampEnv[c] = 1.0f;
             noiseEnv[c] = 1.0f;
             pitchEnv[c] = 1.0f;
-            phase[c] = 0.0f; 
+            phase[c] = 0.0f;
             active = true;
 
             // Configure the Filter
@@ -156,11 +205,28 @@ void Snare::process(const ProcessArgs &args) {
             float wireQ = 1.0f;     // Q of 1.0 is broad and natural
             wireFilter[c].setParameters(wireFilter[c].BANDPASS, wireFreq / args.sampleRate, wireQ, 1.0f);
             wireFilter[c].reset(); // Clear old filter energy for a fresh hit
+
+            catchLeft[c] = CATCH_TIME;
+            accent[c] = 0.0f;
+            hit = true;
+        }
+        if (catchLeft[c] > 0.0f) {
+            catchLeft[c] -= dt;
+            // Accent: 0 V (or unplugged) a hit as always, 10 V full accent; the max seen in the catch time
+            const float acc = std::max(accent[c], clamp(finitePolyVoltage(ACCENT_INPUT, c) * 0.1f, 0.0f, 1.0f));
+            const float dec = finitePolyVoltage(DECAY_CV_INPUT, c);
+            const float snp = finitePolyVoltage(SNAP_CV_INPUT, c);
+            if (hit || acc != accent[c] || dec != decayCv[c] || snp != snapCv[c]) {
+                accent[c] = acc;
+                decayCv[c] = dec;
+                snapCv[c] = snp;
+                voiceSettings(c);
+            }
         }
 
         // Envelopes
-        ampEnv[c] *= bodyCoeff;
-        noiseEnv[c] *= noiseCoeff;
+        ampEnv[c] *= bodyCoeff[c];
+        noiseEnv[c] *= noiseCoeff[c];
         pitchEnv[c] *= pitchDecayCoeff;
 
         // If all envelopes are effectively zero, go to sleep.
@@ -177,7 +243,7 @@ void Snare::process(const ProcessArgs &args) {
         float voct = inputs[VOCT_INPUT].getPolyVoltage(c);
         float pitchMod = sweepDepth * pitchEnv[c];
         float freq = baseFreq * std::exp2f(voct) + pitchMod;
-        
+
         float deltaPhase = freq * dt;
         phase[c] += deltaPhase;
         if (phase[c] >= 1.0f) phase[c] -= 1.0f;
@@ -203,11 +269,11 @@ void Snare::process(const ProcessArgs &args) {
             wireFilter[c].reset();
         }
 
-        float snare = hpfNoise * noiseEnv[c] * snapLevel;
+        float snare = hpfNoise * noiseEnv[c] * snapLevel[c];
 
         // Mix
         float mix = (body * ampEnv[c]) + snare;
-        float signal = mix * drive;
+        float signal = mix * drive[c];
 
         // Saturation
         float x = tanh_fast_low(signal);
@@ -237,11 +303,19 @@ struct SnareWidget : ModuleWidget {
 
         // Row 1 (Large knobs)
         addParam(createParam<RoundMediumAutinnKnob>(Vec(34 - HALF_KNOB_MED, 60 + down - RACK_GRID_WIDTH/2), module, Snare::FREQ_PARAM));
-        addParam(createParam<RoundMediumAutinnKnob>(Vec(101 - HALF_KNOB_MED, 60 + down - RACK_GRID_WIDTH/2), module, Snare::DECAY_PARAM));
+        auto* decayKnob = createParam<AutinnArcMidKnob>(Vec(101 - HALF_KNOB_MED, 60 + down - RACK_GRID_WIDTH/2), module, Snare::DECAY_PARAM);
+        decayKnob->setModulation(Snare::DECAY_CV_INPUT, [](float cv, float val, float att) {
+                    return clamp(val + cv * ((Snare::DECAY_MAX - Snare::DECAY_MIN) / 10.0f), Snare::DECAY_MIN, Snare::DECAY_MAX);
+                });
+        addParam(decayKnob);
 
         // Row 2 (Small knobs)
         addParam(createParam<RoundSmallAutinnKnob>(Vec(34 - HALF_KNOB_SMALL, 120 + down), module, Snare::SWEEP_PARAM));
-        addParam(createParam<RoundSmallAutinnKnob>(Vec(101 - HALF_KNOB_SMALL, 120 + down), module, Snare::SNAP_PARAM));
+        auto* snapKnob = createParam<AutinnArcSmallKnob>(Vec(101 - HALF_KNOB_SMALL, 120 + down), module, Snare::SNAP_PARAM);
+        snapKnob->setModulation(Snare::SNAP_CV_INPUT, [](float cv, float val, float att) {
+                    return clamp(val + cv * 0.1f, 0.0f, 1.0f);
+                });
+        addParam(snapKnob);
 
         // Row 3 (Drive - centered)
         //addParam(createParam<RoundSmallAutinnKnob>(Vec(67.5 - HALF_KNOB_SMALL, 175 + down), module, Snare::DRIVE_PARAM));
@@ -259,6 +333,12 @@ struct SnareWidget : ModuleWidget {
         addInput(createInput<InPortAutinn>(Vec(23 - HALF_PORT, 320 + down - up), module, Snare::TRIG_INPUT));
         addInput(createInput<InPortAutinn>(Vec(67.5 - HALF_PORT, 320 + down - up), module, Snare::VOCT_INPUT));
         addOutput(createOutput<OutPortAutinn>(Vec(112 - HALF_PORT, 320 + down - up), module, Snare::AUDIO_OUTPUT));
+
+        // CV row
+        const float cvRowY = 320 + down - up - 48;
+        addInput(createInput<InPortAutinn>(Vec(23 - HALF_PORT, cvRowY), module, Snare::ACCENT_INPUT));
+        addInput(createInput<InPortAutinn>(Vec(67.5 - HALF_PORT, cvRowY), module, Snare::DECAY_CV_INPUT));
+        addInput(createInput<InPortAutinn>(Vec(112 - HALF_PORT, cvRowY), module, Snare::SNAP_CV_INPUT));
     }
 };
 
