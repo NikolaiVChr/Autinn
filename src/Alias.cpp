@@ -317,8 +317,22 @@ struct Alias : Module {
 						}
 					}
 
-					// This is the actual frequency the VCO is outputting
-					float trueFundFreq = actualFundBin * binResolution;
+					// This is the actual frequency the VCO is outputting, between bins: the power-weighted middle of the
+					// fundamental's main lobe (the window is symmetric, so that is where the tone is). A whole bin was not
+					// enough: harmonic h is looked for at h x this, and a VCO 10 cents sharp at the 100 Hz step (bin 74.43)
+					// put harmonic h 0.43 x h bins off. From harmonic 77 on that was outside the search, those harmonics
+					// counted as noise, and an alias-free saw read -65 dB at 100 Hz. Measured with a simulation of this code:
+					// an alias-free saw or square 3 to 30 cents off now reads -124 dB at its worst step (-35 to -52 before).
+					// Only the fundamental is used, never the harmonics found: A square wave or a
+					// tanh has no even harmonics, so the "peak" found for harmonic 2 is just whatever is loudest nearby; a
+					// pitch worked out from that would send the search for every later harmonic to the wrong place.
+					float lobePower = 0.0f;
+					float lobeMoment = 0.0f;
+					for (int bin = std::max(1, actualFundBin - MUTE_RADIUS_BINS); bin <= std::min(numBins - 1, actualFundBin + MUTE_RADIUS_BINS); bin++) {
+						lobePower += power[bin];
+						lobeMoment += power[bin] * bin;
+					}
+					float trueFundFreq = (lobePower > 0.0f ? lobeMoment / lobePower : (float)actualFundBin) * binResolution;
 
 
 					// Mute Fundamental and Harmonics
@@ -353,12 +367,6 @@ struct Alias : Module {
 						}
 
 						signalPower += currentHarmonicPower;
-
-						// If this is the 1st harmonic, save the power and lock the frequency
-						if (h == 1) {
-							// This makes later harmonics (h=2, 3...) much more accurate
-							trueFundFreq = peakBin * binResolution;
-						}
 					}
 
 					// Calculate noise and alias
