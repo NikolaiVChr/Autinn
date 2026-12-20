@@ -71,9 +71,13 @@ struct Alias : Module {
 	// With +-6, a VCO between bins still leaves its bin 7 (-134 dB) counted: its floor is about -135 dB.
 	const int MUTE_RADIUS_BINS = 6;
 	const int MINIMUM_FUNDAMENTAL_SEARCHRADIUS_BINS = 5;
-	const int MINIMUM_HARMONICS_SEARCHRADIUS_BINS = 4;
-	const float MAXIMUM_TOWARDS_NEXT_HARMONICS_SEARCH_FRACTION = 0.45f;
-	const float HARMONICS_SEARCHRADIUS = 0.10f;
+	// Each harmonic is looked for within this many bins of h x the measured pitch. The pitch is known to a small fraction
+	// of a bin (the lobe's centre), so +-1 is enough: a VCO 30 cents off reads the same as with the old +-10 % search.
+	// The wide search found trouble: where a harmonic is missing (a square or a tanh has no even ones) or weak, the
+	// loudest bin nearby is an alias, and that was muted as if it were the harmonic. Simulated, tanh in FX mode at
+	// 44.1 kHz: 40 steps read more than 10 dB too clean, at worst 60 dB (-124.8 dB at 1191 Hz, truly -65.0); with +-1:
+	// none, at worst 0.4 dB. A VCO that drifts during the 0.74 s recording may need 2.
+	const int HARMONIC_SEARCHRADIUS_BINS = 1;
 	const float FUNDAMENTAL_SEARCHRADIUS = 0.05f;
 
 	// debug
@@ -339,12 +343,8 @@ struct Alias : Module {
 					for (int h = 1; (h * trueFundFreq) < (args.sampleRate / 2.0f); h++) {
 						const float expectedHz = h * trueFundFreq;
 						const int expectedBin = (int)std::round(expectedHz / binResolution);
-						// Find the actual peak for this harmonic (h=1, 2, 3 etc.)
-						// We look in a +-10% window to handle drifting VCOs
-						int searchRadius = (int)std::round((expectedHz * HARMONICS_SEARCHRADIUS) / binResolution);
-						// Don't look so far that we hit the next harmonic
-						int maxSearch = (int)((trueFundFreq / binResolution) * MAXIMUM_TOWARDS_NEXT_HARMONICS_SEARCH_FRACTION);
-						searchRadius = std::min(std::max(searchRadius, MINIMUM_HARMONICS_SEARCHRADIUS_BINS), maxSearch);// note: do not use clamp
+						// Find the actual peak for this harmonic (h=1, 2, 3 etc.), a bin either side of where it should be
+						const int searchRadius = HARMONIC_SEARCHRADIUS_BINS;
 						int peakBin = expectedBin;
 						float maxMag2 = -1.0f;
 						// Search the window for the loudest bin
