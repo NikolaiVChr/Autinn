@@ -393,8 +393,10 @@ struct Alias : Module {
 						const int targetStep = int(std::round(targetLogP * (STEPS - 1)));
 
 						if (currentStep >= targetStep - 1 && currentStep <= targetStep + 1) {
-							// If this is the first time entering the window, or if we found a worse dB
-							if (!benchmarkRecorded[i] || currentRatio > benchmarkScores[i]) {
+							// The first step of the window, or a worse dB: keep the worst of the three steps.
+							// (It used to test !benchmarkRecorded[i] for "first time", but that only turns true on the last
+							// step, so all three steps passed and the display showed the last one, not the worst.)
+							if (currentStep == targetStep - 1 || currentRatio > benchmarkScores[i]) {
 								benchmarkScores[i] = currentRatio;
 							}
 							if (currentStep == targetStep + 1) {
