@@ -5,6 +5,8 @@
 * Fluencerator: CVs are read the moment a phrase is generated, so a sequencer can change Tonic or Mode on the same clock as Generate.
 * Sjip: Is now polyphonic.
 * Stomp and Punch: Added accent, decay and sweep/snappy CV inputs.
+* Aliasmeter: Much more accurate. VCOs slightly off pitch no longer show a false straight line, and aliasing can no longer hide under the harmonics.
+* Aliasmeter: Steps that can't be measured are shown as gaps (n/a), not as a perfect score.
 
 2.6.41
 * Nissen: New visual panel. It spawns a stick-person that will wander around the rack among the modules, and do various activities like dancing etc. Will also interact with stick-persons from other modules. A beat can be supplied to the panel to help it follow the rhythm.
