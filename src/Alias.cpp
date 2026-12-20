@@ -55,7 +55,8 @@ struct Alias : Module {
 	float ratioCurve[STEPS];
 	float targetFrequencies[3] = {100.0f, 997.0f, 9973.0f};// 997 is a prime and does not share a common factor with 44.1k or 48k
 	std::string benchmarkLabels[3] = {"100 Hz", " 1K Hz", "10K Hz"};
-	float benchmarkScores[3] = {-210.0f, -210.0f, -210.0f};
+	static constexpr float NO_RESULT_DB = -210.0f;// a step or benchmark not measured (yet): below the graph
+	float benchmarkScores[3] = {NO_RESULT_DB, NO_RESULT_DB, NO_RESULT_DB};
 	bool benchmarkRecorded[3] = {false, false, false};
 
 	dsp::RealFFT fft;
@@ -80,7 +81,10 @@ struct Alias : Module {
 	// 44.1 kHz: 40 steps read more than 10 dB too clean, at worst 60 dB (-124.8 dB at 1191 Hz, truly -65.0); with +-1:
 	// none, at worst 0.4 dB. A VCO that drifts during the 0.74 s recording may need 2.
 	const int HARMONIC_SEARCHRADIUS_BINS = 1;
-	const float FUNDAMENTAL_SEARCHRADIUS = 0.05f;
+	// How far off the sweep's pitch a VCO's fundamental is looked for: 10 %, as the manual promises (a semitone is 6 %,
+	// so a VCO with its coarse tune a semitone off still works). The loudest bin in that range is the fundamental, even
+	// for a naive saw. In FX mode the tone is the meter's own sine, so it is always exactly on pitch.
+	const float FUNDAMENTAL_SEARCHRADIUS = 0.10f;
 
 	// debug
 	//volatile float debugValue = 0.0f;
@@ -93,9 +97,7 @@ struct Alias : Module {
 		configInput(RETURN_INPUT, "Audio Return");
 		configOutput(TEST_OUTPUT, "Test Send");
 
-		for(int i = 0; i < STEPS; i++) ratioCurve[i] = -210.0f;
-
-		benchmarkRecorded[0] = benchmarkRecorded[1] = benchmarkRecorded[2] = false;
+		clearResults();
 
 		// 7-term Blackman-Harris window (Albrecht 2001, sidelobes -180 dB). It replaced the 4-term one (-92 dB
 		// sidelobes): a VCO's tone lands between bins unless it is within about 0.001 cent of the sweep, and then the
@@ -140,11 +142,20 @@ struct Alias : Module {
 		sweepBin = getBinOfFreq(sweepFreq);
 		sweepPhase = 0.0f;
 		sweepPhaseIndex = 0;
-		benchmarkScores[0] = benchmarkScores[1] = benchmarkScores[2] = -210.0f;
-		benchmarkRecorded[0] = benchmarkRecorded[1] = benchmarkRecorded[2] = false;
 		mode = false;
-		for(int i = 0; i < STEPS; i++) ratioCurve[i] = -210.0f;
+		clearResults();
 		Module::onReset(e);
+	}
+
+	/**
+	 * Forget the graph and the benchmarks
+	 */
+	void clearResults() {
+		for (int i = 0; i < 3; i++) {
+			benchmarkScores[i] = NO_RESULT_DB;
+			benchmarkRecorded[i] = false;
+		}
+		for (int i = 0; i < STEPS; i++) ratioCurve[i] = NO_RESULT_DB;
 	}
 
 	json_t *dataToJson() override {
@@ -223,9 +234,7 @@ struct Alias : Module {
 			currentState = NOT_READY;
 		} else if (currentState == NOT_READY) {
 			currentState = READY;
-			benchmarkScores[0] = benchmarkScores[1] = benchmarkScores[2] = -210.0f;
-			benchmarkRecorded[0] = benchmarkRecorded[1] = benchmarkRecorded[2] = false;
-			for(int i = 0; i < STEPS; i++) ratioCurve[i] = -210.0f;
+			clearResults();
 		}
 
 		if (startTrigger.process(params[START_BUTTON].getValue())) {
@@ -238,9 +247,7 @@ struct Alias : Module {
 				mode = params[VCO_MODE_SWITCH].getValue() > 0.5f;
 				sweepPhase = 0.0f;
 				sweepPhaseIndex = 0;
-				benchmarkScores[0] = benchmarkScores[1] = benchmarkScores[2] = -210.0f;
-				benchmarkRecorded[0] = benchmarkRecorded[1] = benchmarkRecorded[2] = false;
-				for(int i = 0; i < STEPS; i++) ratioCurve[i] = -210.0f;
+				clearResults();
 			}
 		}
 
@@ -280,11 +287,16 @@ struct Alias : Module {
 			// state
 			if (currentState == WAIT_ZERO_CROSS) {
 				if (crossedZero) {
-					// Snap to the new frequency precisely at 0.0V to prevent clicks
-					sweepFreq = getFreqForStep(currentStep);
-					sweepBin = getBinOfFreq(sweepFreq);
-					currentState = SETTLE;
-					settleCounter = 0;
+					if (currentStep >= STEPS) {
+						// Sweep done: stop at 0.0V too, so the end doesn't click either (it used to stop mid-cycle)
+						currentState = FINISHED;
+					} else {
+						// Snap to the new frequency precisely at 0.0V to prevent clicks
+						sweepFreq = getFreqForStep(currentStep);
+						sweepBin = getBinOfFreq(sweepFreq);
+						currentState = SETTLE;
+						settleCounter = 0;
+					}
 				}
 			} else if (currentState == SETTLE) {
 				settleCounter++;
@@ -337,7 +349,7 @@ struct Alias : Module {
 
 					// Find the fundamental
 					const int expectedFundBin = (int)std::round(sweepFreq / binResolution);
-					const int searchWidth = std::max(MINIMUM_FUNDAMENTAL_SEARCHRADIUS_BINS, (int)(expectedFundBin * FUNDAMENTAL_SEARCHRADIUS)); // Search +/- 5% around expected pitch
+					const int searchWidth = std::max(MINIMUM_FUNDAMENTAL_SEARCHRADIUS_BINS, (int)(expectedFundBin * FUNDAMENTAL_SEARCHRADIUS)); // Search +/- 10% around expected pitch
 
 					int actualFundBin = expectedFundBin;
 					float maxMag = 0.0f;
@@ -401,7 +413,7 @@ struct Alias : Module {
 					float noisePower = 0.0f;
 					for (int k = 1; k < numBins; k++) noisePower += power[k];
 
-					float currentRatio = -210.0f;
+					float currentRatio = NO_RESULT_DB;
 					if (signalPower > 1e-5f && noisePower > 1e-20f) {
 						// Signal to alias/noise ratio
 						currentRatio = 10.0f * std::log10(noisePower / signalPower);
@@ -433,13 +445,9 @@ struct Alias : Module {
 						}
 					}
 
-					// Advance to the next pixel
+					// Advance to the next pixel. After the last one, WAIT_ZERO_CROSS ends the sweep at 0.0V.
 					currentStep++;
-					if (currentStep >= STEPS) {
-						currentState = FINISHED;
-					} else {
-						currentState = WAIT_ZERO_CROSS; // Prepare for the next pitch
-					}
+					currentState = WAIT_ZERO_CROSS; // Prepare for the next pitch
 				}
 			}
 		}
@@ -472,7 +480,7 @@ struct AliasDisplay : TransparentWidget {
 		nvgFill(args.vg);
 
 		std::shared_ptr<Font> font = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
-		
+
 		if (font) {
 			nvgFontSize(args.vg, 12);
 			nvgFontFaceId(args.vg, font->handle);
@@ -511,7 +519,8 @@ struct AliasDisplay : TransparentWidget {
 			// mode
 			nvgFillColor(args.vg, nvgRGBA(0, 255, 0, 255));
 			nvgTextAlign(args.vg, NVG_ALIGN_RIGHT | NVG_ALIGN_TOP );
-			std::string modeText = (module->mode > 0.5f) ? "VCO" : "FX";
+			// The mode of the sweep running or shown (taken when it started), not the button
+			std::string modeText = module->mode ? "VCO" : "FX";
 			nvgText(args.vg, panelWidth, 55, modeText.c_str(), nullptr);
 
 			// samplerate
