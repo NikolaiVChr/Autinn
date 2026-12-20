@@ -34,14 +34,16 @@ The plugin is designed so you can scan a module, make changes to it, for example
 * For each step of the sweep, it does a FFT and compares fundamental and its harmonics total sum against noise and aliasing total sum.
 * The result is displayed in a 0 dB (top) to -144 dB (bottom) graph, lower numbers are better.
 * Also 100, 1k and 10k Hz are displayed (the worst result of frequency and its neighbor steps, so that aliasing cannot hide on top of a harmonic)  
-  Note: Each step is put on an FFT bin chosen so its aliasing does not land on top of its harmonics, where it would count as part of the waveform. In VCO mode that only holds while the VCO is on pitch, so a VCO scan can still dip on a step. That is why the 100, 1k and 10k values take the worst of three neighbor steps.
-* A gap in the graph, or n/a, means nothing came back from the module at that step.
+  Note: Each step is put on an FFT bin chosen so its aliasing does not land on top of its harmonics, where it would count as part of the waveform. In VCO mode that only works when the VCO is exactly on pitch, see Interpreting.
+* A gap in the graph, or n/a, means a step could not be measured.
 * The module waits for a zero-crossing before stepping to the next frequency to prevent audio clicks from corrupting the FFT buffer. So the scan progresses slower in the low frequencies and speeds up in the high.
 * Unplugging a cable or changing sample-rate will stop the scan.
 
 **Interpreting**
 * If a VCO scan ends in a horizontal line, most likely it does not support frequencies higher that the start of the line.
 * If a VCO scan have huge constant positive ratios, then the Aliasmeter could not locate its fundamental, it maybe drifted or the VCO is tuned to C3.
+* Gaps in a VCO scan, mostly in the low end: the VCO is not exactly on pitch, so on those steps its aliasing lands on top of its harmonics and cannot be told apart from them. Only a VCO exactly on pitch has none, typically a VCO with its tune knobs at default.
+* Gaps in any scan can also mean nothing came back from the module.
 
 **Examples**
 

@@ -58,7 +58,8 @@ struct Alias : Module {
 	// FFT bin first, and only the bin decides where the aliases land.
 	float targetFrequencies[3] = {100.0f, 997.0f, 9973.0f};
 	std::string benchmarkLabels[3] = {"100 Hz", " 1K Hz", "10K Hz"};
-	// A step or benchmark without a result: not measured yet, or nothing (or NaN) came back from the module. It used to
+	// A step or benchmark without a result: not measured yet, nothing (or NaN) came back from the module, or (VCO mode)
+	// its aliases landed on its harmonics. It used to
 	// be -210 dB, and that is the best score there is: a module that returned silence scored perfectly. Every use of
 	// a result tests for NaN, as comparisons with it are always false. (-funsafe-math-optimizations, which Rack uses,
 	// does not include -ffinite-math-only, so std::isnan works; the MetaModule build has no fast-math either.)
@@ -419,6 +420,18 @@ struct Alias : Module {
 					}
 					float trueFundFreq = (lobePower > 0.0f ? lobeMoment / lobePower : (float)actualFundBin) * binResolution;
 
+					// VCO mode: the VCO's own pitch, not the step's bin, decides where its aliases land (see
+					// ALIAS_FOLDS_CHECKED). A VCO a little off pitch puts them on its harmonics on some steps, and there they
+					// are muted with the harmonics and counted as waveform. Such a step can't be measured: no result. The
+					// pitch is the one measured in this very recording, so drift between steps does not matter.
+					bool aliasesOnHarmonics = false;
+					if (mode && trueFundFreq > 0.0f) {
+						for (int m = 1; m <= ALIAS_FOLDS_CHECKED; m++) {
+							const double fromHarmonicBelow = std::fmod(double(m) * double(args.sampleRate), double(trueFundFreq));
+							const double distanceBins = std::min(fromHarmonicBelow, double(trueFundFreq) - fromHarmonicBelow) / double(binResolution);
+							if (distanceBins <= double(MUTE_RADIUS_BINS + HARMONIC_SEARCHRADIUS_BINS)) aliasesOnHarmonics = true;
+						}
+					}
 
 					// Mute Fundamental and Harmonics
 					for (int h = 1; (h * trueFundFreq) < (args.sampleRate / 2.0f); h++) {
@@ -454,11 +467,12 @@ struct Alias : Module {
 					float noisePower = 0.0f;
 					for (int k = 1; k < numBins; k++) noisePower += power[k];
 
-					// No result if nothing came back. If something did, but every bin left is exactly 0, it is a perfect
+					// No result if nothing came back, or the aliases sat on the harmonics. If something did, but every bin
+					// left is exactly 0, it is a perfect
 					// -inf dB (that used to read -210 dB too, the same as silence). A NaN from the module makes the sums NaN,
 					// the test below false, and so no result as well.
 					float currentRatio = NO_RESULT;
-					if (signalPower > 1e-5f) {
+					if (signalPower > 1e-5f && !aliasesOnHarmonics) {
 						// Signal to alias/noise ratio
 						currentRatio = (noisePower > 1e-20f) ? 10.0f * std::log10(noisePower / signalPower) : -std::numeric_limits<float>::infinity();
 					}
