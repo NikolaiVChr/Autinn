@@ -88,6 +88,17 @@ struct Alias : Module {
 	// 44.1 kHz: 40 steps read more than 10 dB too clean, at worst 60 dB (-124.8 dB at 1191 Hz, truly -65.0); with +-1:
 	// none, at worst 0.4 dB. A VCO that drifts during the 0.74 s recording may need 2.
 	const int HARMONIC_SEARCHRADIUS_BINS = 1;
+	// Where a step's aliases land. A tone on bin k has its harmonics every k bins, and the sample rate is FFT_SIZE bins,
+	// so all aliases that folded at m x the sample rate land (m x FFT_SIZE mod k) bins from a harmonic. Within the
+	// mute radius they are muted with the harmonic and counted as waveform: at the 86 Hz step (bin 64, which divides
+	// 32768) every alias sat on a harmonic, and a hard clipper read -153.6 dB, truly -78. So each step takes, of the
+	// bins within +-1 % of its ideal frequency (at least +-3), the one whose first three folds land farthest from the
+	// harmonics. Simulated in FX mode, hard clip, asymmetric clip and tanh at 44.1 and 48 kHz: 7 to 12 steps used to
+	// read more than 10 dB too clean (up to 75 dB); now none, and at worst 0.4 dB. It holds in VCO mode too while the
+	// VCO is on pitch. Below about bin 15 between harmonics (the low end above 88.2 kHz) no nearby bin is clear.
+	static constexpr int ALIAS_FOLDS_CHECKED = 3;
+	static constexpr float BIN_PICK_SPREAD = 0.01f;// +-1 %: steps are 2.4 % apart
+	const int MINIMUM_BIN_PICK_SPREAD_BINS = 3;// at the low end 1 % is under a bin; 3 bins moves a step by at most 1.5 pixels
 	// How far off the sweep's pitch a VCO's fundamental is looked for: 10 %, as the manual promises (a semitone is 6 %,
 	// so a VCO with its coarse tune a semitone off still works). The loudest bin in that range is the fundamental, even
 	// for a naive saw. In FX mode the tone is the meter's own sine, so it is always exactly on pitch.
@@ -217,13 +228,36 @@ struct Alias : Module {
 			}
 		}
 
-		// Snap to the nearest FFT bin (Synchronous Sampling)
-		float binIndex = std::round(idealFreq / binRes);
+		// Snap to an FFT bin (Synchronous Sampling). Don't let it be bin 0 (DC).
+		const int idealBin = std::max(2, (int)std::round(idealFreq / binRes));
 
-		// Don't let it be bin 0 (DC)
-		if (binIndex < 2) binIndex = 2;
+		// Of the bins near the ideal one, take the one whose aliases land farthest from its harmonics; on a tie the one
+		// nearest the ideal (see ALIAS_FOLDS_CHECKED).
+		const int spreadBins = std::max(MINIMUM_BIN_PICK_SPREAD_BINS, (int)std::ceil(idealBin * BIN_PICK_SPREAD));
+		int bestBin = idealBin;
+		int bestDistance = -1;
+		for (int bin = std::max(2, idealBin - spreadBins); bin <= idealBin + spreadBins; bin++) {
+			const int distance = getAliasDistanceBins(bin);
+			if (distance > bestDistance || (distance == bestDistance && std::abs(bin - idealBin) < std::abs(bestBin - idealBin))) {
+				bestDistance = distance;
+				bestBin = bin;
+			}
+		}
 
-		return binIndex * binRes;
+		return bestBin * binRes;
+	}
+
+	/**
+	 * How close, in bins, the aliases of a tone on this bin come to its harmonics: the nearest of the first
+	 * ALIAS_FOLDS_CHECKED folds. Fold m holds the harmonics that folded at m x the sample rate, which is FFT_SIZE bins.
+	 */
+	static int getAliasDistanceBins(const int bin) {
+		int distance = bin;
+		for (int m = 1; m <= ALIAS_FOLDS_CHECKED; m++) {
+			const int fromHarmonicBelow = (m * FFT_SIZE) % bin;
+			distance = std::min(distance, std::min(fromHarmonicBelow, bin - fromHarmonicBelow));
+		}
+		return distance;
 	}
 
 	void process(const ProcessArgs &args) override {
