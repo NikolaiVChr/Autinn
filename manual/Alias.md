@@ -34,7 +34,8 @@ The plugin is designed so you can scan a module, make changes to it, for example
 * For each step of the sweep, it does a FFT and compares fundamental and its harmonics total sum against noise and aliasing total sum.
 * The result is displayed in a 0 dB (top) to -144 dB (bottom) graph, lower numbers are better.
 * Also 100, 1k and 10k Hz are displayed (the worst result of frequency and its neighbor steps, so that aliasing cannot hide on top of a harmonic)  
-Note: The 1K and 10K are prime frequencies (997 Hz and 9973 Hz). That prevents aliasing artifacts from hiding inside exact integer multiples of standard sample rates.
+  Note: Each step is rounded to the nearest FFT bin. On some steps the aliasing lands right on top of a harmonic, where it counts as part of the waveform, so the graph can dip there. That is why the 100, 1k and 10k values take the worst of three neighbor steps.
+* A gap in the graph, or n/a, means nothing came back from the module at that step.
 * The module waits for a zero-crossing before stepping to the next frequency to prevent audio clicks from corrupting the FFT buffer. So the scan progresses slower in the low frequencies and speeds up in the high.
 * Unplugging a cable or changing sample-rate will stop the scan.
 

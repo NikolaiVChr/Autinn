@@ -1,6 +1,7 @@
 #include "Autinn.hpp"
 #include "Autinn-dsp.hpp"
 #include <cmath>
+#include <limits>
 
 struct Alias : Module {
 	enum ParamIds {
@@ -33,7 +34,7 @@ struct Alias : Module {
 
 	State currentState = NOT_READY;
 	dsp::SchmittTrigger startTrigger;
-	
+
 	float sweepPhase = 0.0f;// VCO mode: only a timer for WAIT_ZERO_CROSS (and the naive saw self test)
 	float sweepFreq = 20.0f;
 	int sweepBin = 2;// the bin of sweepFreq: FX mode's sine makes exactly this many cycles in a record
@@ -53,10 +54,16 @@ struct Alias : Module {
 
 	// Graph Data
 	float ratioCurve[STEPS];
-	float targetFrequencies[3] = {100.0f, 997.0f, 9973.0f};// 997 is a prime and does not share a common factor with 44.1k or 48k
+	// The benchmarks. Being primes does not keep 997 and 9973 clear of anything: like every step they are snapped to an
+	// FFT bin first, and only the bin decides where the aliases land.
+	float targetFrequencies[3] = {100.0f, 997.0f, 9973.0f};
 	std::string benchmarkLabels[3] = {"100 Hz", " 1K Hz", "10K Hz"};
-	static constexpr float NO_RESULT_DB = -210.0f;// a step or benchmark not measured (yet): below the graph
-	float benchmarkScores[3] = {NO_RESULT_DB, NO_RESULT_DB, NO_RESULT_DB};
+	// A step or benchmark without a result: not measured yet, or nothing (or NaN) came back from the module. It used to
+	// be -210 dB, and that is the best score there is: a module that returned silence scored perfectly. Every use of
+	// a result tests for NaN, as comparisons with it are always false. (-funsafe-math-optimizations, which Rack uses,
+	// does not include -ffinite-math-only, so std::isnan works; the MetaModule build has no fast-math either.)
+	static constexpr float NO_RESULT = std::numeric_limits<float>::quiet_NaN();
+	float benchmarkScores[3] = {NO_RESULT, NO_RESULT, NO_RESULT};
 	bool benchmarkRecorded[3] = {false, false, false};
 
 	dsp::RealFFT fft;
@@ -152,10 +159,10 @@ struct Alias : Module {
 	 */
 	void clearResults() {
 		for (int i = 0; i < 3; i++) {
-			benchmarkScores[i] = NO_RESULT_DB;
+			benchmarkScores[i] = NO_RESULT;
 			benchmarkRecorded[i] = false;
 		}
-		for (int i = 0; i < STEPS; i++) ratioCurve[i] = NO_RESULT_DB;
+		for (int i = 0; i < STEPS; i++) ratioCurve[i] = NO_RESULT;
 	}
 
 	json_t *dataToJson() override {
@@ -413,10 +420,13 @@ struct Alias : Module {
 					float noisePower = 0.0f;
 					for (int k = 1; k < numBins; k++) noisePower += power[k];
 
-					float currentRatio = NO_RESULT_DB;
-					if (signalPower > 1e-5f && noisePower > 1e-20f) {
+					// No result if nothing came back. If something did, but every bin left is exactly 0, it is a perfect
+					// -inf dB (that used to read -210 dB too, the same as silence). A NaN from the module makes the sums NaN,
+					// the test below false, and so no result as well.
+					float currentRatio = NO_RESULT;
+					if (signalPower > 1e-5f) {
 						// Signal to alias/noise ratio
-						currentRatio = 10.0f * std::log10(noisePower / signalPower);
+						currentRatio = (noisePower > 1e-20f) ? 10.0f * std::log10(noisePower / signalPower) : -std::numeric_limits<float>::infinity();
 					}
 
 					//INFO("Ratio: %.2f dB, Signal Power: %.2f, Noise Power: %.2f, Sweep Freq: %.1f Hz, Fund Freq: %.1f Hz",currentThd, signalPower, noisePower, sweepFreq, trueFundFreq);
@@ -433,10 +443,10 @@ struct Alias : Module {
 						const int targetStep = int(std::round(targetLogP * (STEPS - 1)));
 
 						if (currentStep >= targetStep - 1 && currentStep <= targetStep + 1) {
-							// The first step of the window, or a worse dB: keep the worst of the three steps.
-							// (It used to test !benchmarkRecorded[i] for "first time", but that only turns true on the last
-							// step, so all three steps passed and the display showed the last one, not the worst.)
-							if (currentStep == targetStep - 1 || currentRatio > benchmarkScores[i]) {
+							// Keep the worst of the three steps that have a result; it stays NO_RESULT only if none of them
+							// has one. (It used to test !benchmarkRecorded[i] for "first time", but that only turns true on
+							// the last step, so all three steps passed and the display showed the last one, not the worst.)
+							if (!std::isnan(currentRatio) && (std::isnan(benchmarkScores[i]) || currentRatio > benchmarkScores[i])) {
 								benchmarkScores[i] = currentRatio;
 							}
 							if (currentStep == targetStep + 1) {
@@ -506,6 +516,9 @@ struct AliasDisplay : TransparentWidget {
 
 					if (!module->benchmarkRecorded[i]) {
 						nvgText(args.vg, 0, 25 + (i * 12), string::f("%s    --- dB", label.c_str()).c_str(), nullptr);
+					} else if (std::isnan(module->benchmarkScores[i])) {
+						// None of its three steps got anything back
+						nvgText(args.vg, 0, 25 + (i * 12), string::f("%s    n/a", label.c_str()).c_str(), nullptr);
 					} else if (std::isinf(module->benchmarkScores[i])) {
 						// Perfect score (Noise was 0.0, so log10 hit negative infinity)
 						nvgText(args.vg, 0, 25 + (i * 12), string::f("%s   -inf dB", label.c_str()).c_str(), nullptr);
@@ -574,17 +587,26 @@ struct AliasDisplay : TransparentWidget {
 			nvgSave(args.vg);
 			nvgScissor(args.vg, graphX, graphY, graphWidth, graphHeight);
 			nvgBeginPath(args.vg);
+			bool penDown = false;
 			for (int i = 0; i < Alias::STEPS; i++) {
+				const float ratio = module->ratioCurve[i];
+				if (std::isnan(ratio)) {
+					// No result (not measured yet, or nothing came back): a gap. Left in, clamp() would put it at the top,
+					// as fmin() and fmax() skip a NaN.
+					penDown = false;
+					continue;
+				}
 				float x = graphX + (i / float(Alias::STEPS-1)) * graphWidth;
-				
-				// Map -144dB (bottom) to 0dB (top)
-				float normalizedY = (module->ratioCurve[i] - DISPLAY_BOTTOM_DB) / (DISPLAY_TOP_DB - DISPLAY_BOTTOM_DB);
-				normalizedY = clamp(normalizedY, -100.0f, 1.0f);// 1.0 is top
-				
-				float y = graphY + graphHeight - (normalizedY * graphHeight); 
 
-				if (i == 0) nvgMoveTo(args.vg, x, y);
+				// Map -144dB (bottom) to 0dB (top)
+				float normalizedY = (ratio - DISPLAY_BOTTOM_DB) / (DISPLAY_TOP_DB - DISPLAY_BOTTOM_DB);
+				normalizedY = clamp(normalizedY, -100.0f, 1.0f);// 1.0 is top
+
+				float y = graphY + graphHeight - (normalizedY * graphHeight);
+
+				if (!penDown) nvgMoveTo(args.vg, x, y);
 				else nvgLineTo(args.vg, x, y);
+				penDown = true;
 			}
 
 			nvgStrokeColor(args.vg, nvgRGBA(0x44, 0xFF, 0x44, 0xFF)); 
