@@ -64,7 +64,12 @@ struct Alias : Module {
 	alignas(16) float power[numBins] = {};
 	int bufferIndex = 0;
 
-	const int MUTE_RADIUS_BINS = 5;// TODO: the 5th bin is -92dB of 0th bin. Have to mute it :(
+	// Bins muted each side of the fundamental and each harmonic. The 7-term window's main lobe reaches bin 6 (-92 dB
+	// for a tone right on a bin), so 6. Every muted bin is also a blind spot where an alias near a harmonic is not
+	// counted (+-8.1 Hz at 44.1 kHz), and that matters most at the low end where harmonics are close: at 50 Hz 35 % of
+	// the spectrum is muted (+-5: 30 %, +-8: 46 %). Simulated: +-8 read a naive saw 1-4 dB too clean at the low end.
+	// With +-6, a VCO between bins still leaves its bin 7 (-134 dB) counted: its floor is about -135 dB.
+	const int MUTE_RADIUS_BINS = 6;
 	const int MINIMUM_FUNDAMENTAL_SEARCHRADIUS_BINS = 5;
 	const int MINIMUM_HARMONICS_SEARCHRADIUS_BINS = 4;
 	const float MAXIMUM_TOWARDS_NEXT_HARMONICS_SEARCH_FRACTION = 0.45f;
@@ -86,18 +91,22 @@ struct Alias : Module {
 
 		benchmarkRecorded[0] = benchmarkRecorded[1] = benchmarkRecorded[2] = false;
 
-		// Blackman-Harris Window coefficients
-		constexpr float a0 = 0.35875f;
-		constexpr float a1 = 0.48829f;
-		constexpr float a2 = 0.14128f;
-		constexpr float a3 = 0.01168f;
+		// 7-term Blackman-Harris window (Albrecht 2001, sidelobes -180 dB). It replaced the 4-term one (-92 dB
+		// sidelobes): a VCO's tone lands between bins unless it is within about 0.001 cent of the sweep, and then the
+		// 4-term sidelobes put -94 to -123 dB in every bin, which summed to a floor of about -90 dB for a VCO with no
+		// aliasing at all. FX scans sit on bins and are unchanged. Worked out in double: in float the window itself
+		// would be the floor. The price is a wider main lobe, see MUTE_RADIUS_BINS.
+		constexpr int WINDOW_TERMS = 7;
+		constexpr double WINDOW_COEFFS[WINDOW_TERMS] = {0.27105140069342, 0.43329793923448, 0.21812299954311,
+			0.06592544638803, 0.01081174209837, 0.00077658482522, 0.00001388721735};
 
 		for (int i = 0; i < FFT_SIZE; i++) {
-			const float phase = (float)i / (float)(FFT_SIZE - 1);
-			windowArray[i] = a0
-						   - a1 * std::cos(2.0f * (float)M_PI * phase)
-						   + a2 * std::cos(4.0f * (float)M_PI * phase)
-						   - a3 * std::cos(6.0f * (float)M_PI * phase);
+			const double phase = double(i) / double(FFT_SIZE - 1);
+			double w = 0.0;
+			for (int k = 0; k < WINDOW_TERMS; k++) {
+				w += ((k & 1) ? -1.0 : 1.0) * WINDOW_COEFFS[k] * std::cos(2.0 * M_PI * k * phase);
+			}
+			windowArray[i] = (float)w;
 			windowSum += windowArray[i];
 		}
 
@@ -333,7 +342,7 @@ struct Alias : Module {
 								}
 							}
 						}
-						// Now scoop exactly 3 bins for the BH window power
+						// Now scoop the window's main lobe, MUTE_RADIUS_BINS each side
 						float currentHarmonicPower = 0.0f;
 
 						for (int i = peakBin - MUTE_RADIUS_BINS; i <= peakBin + MUTE_RADIUS_BINS; i++) {
