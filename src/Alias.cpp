@@ -34,9 +34,11 @@ struct Alias : Module {
 	State currentState = NOT_READY;
 	dsp::SchmittTrigger startTrigger;
 	
-	float sweepPhase = 0.0f;
+	float sweepPhase = 0.0f;// VCO mode: only a timer for WAIT_ZERO_CROSS (and the naive saw self test)
 	float sweepFreq = 20.0f;
-	
+	int sweepBin = 2;// the bin of sweepFreq: FX mode's sine makes exactly this many cycles in a record
+	int sweepPhaseIndex = 0;// FX mode: the sine's phase in 1/FFT_SIZE of a cycle, an integer, so it never rounds
+
 	int currentStep = 0;
 	int settleCounter = 0;
 	float lastSampleRate = 0.0f;
@@ -135,7 +137,9 @@ struct Alias : Module {
 	void onReset(const ResetEvent& e) override {
 		currentState = READY;
 		sweepFreq = getFreqForStep(0);
+		sweepBin = getBinOfFreq(sweepFreq);
 		sweepPhase = 0.0f;
+		sweepPhaseIndex = 0;
 		benchmarkScores[0] = benchmarkScores[1] = benchmarkScores[2] = -210.0f;
 		benchmarkRecorded[0] = benchmarkRecorded[1] = benchmarkRecorded[2] = false;
 		mode = false;
@@ -161,9 +165,20 @@ struct Alias : Module {
 	 * Calculate the frequency for a specific pixel on the graph
 	 *
 	 */
-	float getFreqForStep(const int step) const {
+	float getBinResolution() const {
 		const float sRate = (lastSampleRate > 0) ? lastSampleRate : 44100.0f;
-		const float binRes = sRate / float(FFT_SIZE);
+		return sRate / float(FFT_SIZE);
+	}
+
+	/**
+	 * The FFT bin of a frequency from getFreqForStep()
+	 */
+	int getBinOfFreq(const float freq) const {
+		return (int)std::round(freq / getBinResolution());
+	}
+
+	float getFreqForStep(const int step) const {
+		const float binRes = getBinResolution();
 
 		// Align start exactly to the bin nearest to START_HZ Hz
 		const float startFreq = std::round(START_HZ / binRes) * binRes;
@@ -218,9 +233,11 @@ struct Alias : Module {
 				currentState = WAIT_ZERO_CROSS;
 				currentStep = 0;
 				sweepFreq = getFreqForStep(0);
+				sweepBin = getBinOfFreq(sweepFreq);
 				activeSettleTime = params[SETTLE_KNOB].getValue();
 				mode = params[VCO_MODE_SWITCH].getValue() > 0.5f;
 				sweepPhase = 0.0f;
+				sweepPhaseIndex = 0;
 				benchmarkScores[0] = benchmarkScores[1] = benchmarkScores[2] = -210.0f;
 				benchmarkRecorded[0] = benchmarkRecorded[1] = benchmarkRecorded[2] = false;
 				for(int i = 0; i < STEPS; i++) ratioCurve[i] = -210.0f;
@@ -234,20 +251,30 @@ struct Alias : Module {
 			mode = params[VCO_MODE_SWITCH].getValue() > 0.5f;
 		} else if (currentState != READY && currentState != FINISHED) {
 
+			bool crossedZero = false;
 			if (mode) {
 				// 1V/Octave
 				out = std::log2(sweepFreq / FREQ_C4);
-			} else {
-				// Generate pure sine (+/- 5V)
-				out = std::sin(sweepPhase * 2.0f * float(M_PI)) * 5.0f;
-			}
 
-			// Advance phase and check for zero-crossing
-			sweepPhase += sweepFreq * args.sampleTime;
-			bool crossedZero = false;
-			if (sweepPhase >= 1.0f) {
-				sweepPhase -= 1.0f;
-				crossedZero = true; // The wave wrapped around 0
+				// The phase only times the zero-crossings here: the VCO makes the sound
+				sweepPhase += sweepFreq * args.sampleTime;
+				if (sweepPhase >= 1.0f) {
+					sweepPhase -= 1.0f;
+					crossedZero = true;
+				}
+			} else {
+				// Generate pure sine (+/- 5V). The sine sits on bin sweepBin: exactly sweepBin cycles per FFT_SIZE
+				// samples, so its phase steps sweepBin/FFT_SIZE of a cycle each sample. Counted as an integer that is
+				// exact; a float phase rounded on every add, and the float sin added its own error. Those errors made
+				// small unwanted tones that counted as aliasing: a plain cable read -110 dB at 5.75 kHz (44.1 kHz), and
+				// 17 steps worse than -130 dB. Exact: -147 dB median, -143 dB at worst (simulated). Done in double, as
+				// float sin is only good to about -140 dB.
+				out = (float)(std::sin(2.0 * M_PI * double(sweepPhaseIndex) / double(FFT_SIZE)) * 5.0);
+				sweepPhaseIndex += sweepBin;
+				if (sweepPhaseIndex >= FFT_SIZE) {
+					sweepPhaseIndex -= FFT_SIZE;
+					crossedZero = true; // The wave wrapped around 0
+				}
 			}
 
 			// state
@@ -255,6 +282,7 @@ struct Alias : Module {
 				if (crossedZero) {
 					// Snap to the new frequency precisely at 0.0V to prevent clicks
 					sweepFreq = getFreqForStep(currentStep);
+					sweepBin = getBinOfFreq(sweepFreq);
 					currentState = SETTLE;
 					settleCounter = 0;
 				}
