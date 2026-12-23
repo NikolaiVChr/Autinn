@@ -40,6 +40,7 @@ The plugin is designed so you can scan a module, make changes to it, for example
 * Unplugging a cable or changing sample-rate will stop the scan.
 
 **Interpreting**
+* A scan that is a high flat line in FX mode can be a module making its own tone, for example a filter that self-oscillates. That tone counts as noise. To measure cleanly in that case, tune resonance down before measuring.
 * If a VCO scan ends in a horizontal line, most likely it does not support frequencies higher that the start of the line.
 * If a VCO scan have huge constant positive ratios, then the Aliasmeter could not locate its fundamental, it maybe drifted or the VCO is tuned to C3.
 * Gaps in a VCO scan, mostly in the low end: the VCO is not exactly on pitch, so on those steps its aliasing lands on top of its harmonics and cannot be told apart from them. Only a VCO exactly on pitch has none, typically a VCO with its tune knobs at default.
