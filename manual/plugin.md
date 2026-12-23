@@ -17,7 +17,7 @@ Post on the [Autinn issue tracker](https://github.com/NikolaiVChr/Autinn/issues)
 
 ## History
 
-[Changelog](https://library.vcvrack.com/Autinn/Changelog.md)
+[Changelog](Changelog.md)
 
 ## Standards
 
