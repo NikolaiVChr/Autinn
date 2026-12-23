@@ -96,7 +96,8 @@ struct Alias : Module {
 	// bins within +-1 % of its ideal frequency (at least +-3), the one whose first three folds land farthest from the
 	// harmonics. Simulated in FX mode, hard clip, asymmetric clip and tanh at 44.1 and 48 kHz: 7 to 12 steps used to
 	// read more than 10 dB too clean (up to 75 dB); now none, and at worst 0.4 dB. It holds in VCO mode too while the
-	// VCO is on pitch. Below about bin 15 between harmonics (the low end above 88.2 kHz) no nearby bin is clear.
+	// VCO is on pitch. At the low end above 88.2 kHz (up to bin 25) no nearby bin is clear, and those steps get no
+	// result (see process()).
 	static constexpr int ALIAS_FOLDS_CHECKED = 3;
 	static constexpr float BIN_PICK_SPREAD = 0.01f;// +-1 %: steps are 2.4 % apart
 	const int MINIMUM_BIN_PICK_SPREAD_BINS = 3;// at the low end 1 % is under a bin; 3 bins moves a step by at most 1.5 pixels
@@ -192,8 +193,7 @@ struct Alias : Module {
 	}
 
 	/**
-	 * Calculate the frequency for a specific pixel on the graph
-	 *
+	 * The width of one FFT bin in Hz at the current sample rate
 	 */
 	float getBinResolution() const {
 		const float sRate = (lastSampleRate > 0) ? lastSampleRate : 44100.0f;
@@ -207,6 +207,10 @@ struct Alias : Module {
 		return (int)std::round(freq / getBinResolution());
 	}
 
+	/**
+	 * Calculate the frequency for a specific pixel on the graph
+	 *
+	 */
 	float getFreqForStep(const int step) const {
 		const float binRes = getBinResolution();
 
@@ -432,6 +436,9 @@ struct Alias : Module {
 							if (distanceBins <= double(MUTE_RADIUS_BINS + HARMONIC_SEARCHRADIUS_BINS)) aliasesOnHarmonics = true;
 						}
 					}
+					// FX mode: the step's bin was picked with its aliases as far from its harmonics as the nearby bins allow,
+					// but at the low end above 88.2 kHz none is clear, so the bin gets the same test.
+					if (!mode && getAliasDistanceBins(sweepBin) <= MUTE_RADIUS_BINS + HARMONIC_SEARCHRADIUS_BINS) aliasesOnHarmonics = true;
 
 					// Mute Fundamental and Harmonics
 					for (int h = 1; (h * trueFundFreq) < (args.sampleRate / 2.0f); h++) {
