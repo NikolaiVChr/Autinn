@@ -287,8 +287,8 @@ struct Excavi : Module {
 
 		const float jump0 = (w.saw * -2.0f + w.square * -2.0f * w.sqrGain) * dir;
 		const float jump5 = (w.square * 2.0f * w.sqrGain) * dir;
-	    const float corner0 = (w.tri * 8.0f) * dir;
-	    const float corner5 = (w.tri * -8.0f) * dir;
+	    const float corner0 = w.tri * 8.0f;
+	    const float corner5 = w.tri * -8.0f;
 
 	    const float nextPhase = phase + dt;
 
@@ -313,7 +313,7 @@ struct Excavi : Module {
 	            phase = nextPhase;
 	        } else { phase = nextPhase; }
 	    } else {
-	    	// TZFM (jump and corner's polarities are already flipped with the dir variable)
+	    	// TZFM (the jumps' polarities are already flipped with the dir variable, the corners' don't flip)
 	        if (nextPhase < 0.0f) {
 	            const float fraction = nextPhase / dt;
 	            if (jump0 != 0.0f) blep.jump(fraction, jump0);// saw or sqr drop (inv)
