@@ -270,6 +270,16 @@ struct Excavi : Module {
 	    return naive;
 	}
 
+	// The slope of calculateNaiveMorph() per unit of phase. Used for the BLAMP at a hard sync reset.
+	// The square is flat between its edges, so it has no slope.
+	static inline float calculateNaiveMorphSlope(const MorphWeights& w, const float phase) {
+	    float slope = 0.0f;
+	    if (w.sine != 0.0f) slope += w.sine * 2.0f * float(M_PI) * cos_fast_high(phase * 2.0f * float(M_PI));
+	    if (w.tri != 0.0f) slope += w.tri * (phase < 0.5f ? 4.0f : -4.0f);
+	    if (w.saw != 0.0f) slope += w.saw * 2.0f;
+	    return slope;
+	}
+
 	static inline float generateMorphingWaveform(const MorphWeights& w, float& phase, float dt, ReactiveBLEP& blep) {
 	    const float dir = (dt >= 0.0f) ? 1.0f : -1.0f;
 	    const float absDt = std::abs(dt);
@@ -362,20 +372,25 @@ struct Excavi : Module {
 			phaseAtSync -= std::floor(phaseAtSync);
 			if (phaseAtSync < 0.0f) phaseAtSync += 1.0f;
 
+			// A slave running backwards (TZFM) restarts at the end of its cycle, so it runs a whole cycle before it wraps.
+			const float resetPhase = (dtB >= 0.0f) ? 0.0f : 1.0f;
+
 			// Only calculate and insert the PolyBLEP residual for Hard Sync
 			if (hardSyncEnabled) {
 				const float naiveBefore = calculateNaiveMorph(wB, phaseAtSync);
-				const float naiveAfter = calculateNaiveMorph(wB, 0.0f);
-				float jumpMag = naiveAfter - naiveBefore;
+				const float naiveAfter = calculateNaiveMorph(wB, resetPhase);
+				blepB[c].jump(fraction, naiveAfter - naiveBefore);
 
-				if (dtA < 0.0f) jumpMag = -jumpMag;
-
-				blepB[c].jump(fraction, jumpMag);
+				// The reset changes the slope too, which needs a BLAMP. Matters for a sine slave, and for a
+				// triangle slave when the reset comes on its falling half.
+				// The slope is per unit of phase, and dtB turns it into per sub-sample, with the right sign.
+				const float slopeChange = calculateNaiveMorphSlope(wB, resetPhase) - calculateNaiveMorphSlope(wB, phaseAtSync);
+				blepB[c].corner(fraction, dtB, slopeChange);
 			}
 
-			phaseB[c] = dtB * fraction;
-			phaseB[c] -= std::floor(phaseB[c]);
-			if (phaseB[c] < 0.0f) phaseB[c] += 1.0f;
+			// the slave has already run on for the part of the sub-sample after the reset
+			phaseB[c] = resetPhase + dtB * fraction;
+			if (phaseB[c] < 0.0f || phaseB[c] > 1.0f) phaseB[c] -= std::floor(phaseB[c]);
 
 			outB = blepB[c].process(calculateNaiveMorph(wB, phaseB[c]));
 		} else {
