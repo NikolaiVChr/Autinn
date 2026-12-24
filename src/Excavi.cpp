@@ -288,6 +288,14 @@ struct Excavi : Module {
 	            if (jump0 != 0.0f) blep.jump(fraction, jump0);// saw or sqr drop
 	            if (corner0 != 0.0f) blep.corner(fraction, absDt, corner0);//triangle bottom
 	            phase = nextPhase - 1.0f;
+	            // The pulse can be narrower than one sub-sample: then the rise at pw comes in the same sub-sample
+	            // as the drop at the wrap, and needs its own BLEP. Without it only the drop was corrected, which
+	            // aliased badly.
+	            if (phase >= pw) {
+	                const float fractionPw = (phase - pw) / dt;
+	                if (jump5 != 0.0f) blep.jump(fractionPw, jump5);// sqr rise
+	                if (corner5 != 0.0f) blep.corner(fractionPw, absDt, corner5);//triangle top
+	            }
 	        } else if (phase < pw && nextPhase >= pw) {
 	            const float fraction = (nextPhase - pw) / dt;
 	            if (jump5 != 0.0f) blep.jump(fraction, jump5);// sqr rise
@@ -300,6 +308,13 @@ struct Excavi : Module {
 	            const float fraction = nextPhase / dt;
 	            if (jump0 != 0.0f) blep.jump(fraction, jump0);// saw or sqr drop (inv)
 	            if (corner0 != 0.0f) blep.corner(fraction, absDt, corner0);//triangle bottom (inv)
+	            // Same as above, running backwards. Here the phase passes pw first and wraps after,
+	            // so it is the phase before the wrap that tells whether pw was passed too.
+	            if (phase >= pw) {
+	                const float fractionPw = (nextPhase - pw) / dt;
+	                if (jump5 != 0.0f) blep.jump(fractionPw, jump5);// sqr rise (inv)
+	                if (corner5 != 0.0f) blep.corner(fractionPw, absDt, corner5);//triangle top (inv)
+	            }
 	            phase = 1.0f + nextPhase;
 	        } else if (phase >= pw && nextPhase < pw) {
 	            const float fraction = (nextPhase - pw) / dt;
