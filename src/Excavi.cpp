@@ -121,6 +121,18 @@ struct Excavi : Module {
 
 	//dsp::SchmittTrigger schmittButton;
 	dsp::SchmittTrigger syncTrigger[16];
+	// The sync input's voltage at the previous sample, to find where between two samples it crossed the trigger level.
+	float lastSyncVoltage[16] = {};
+	// The sync trigger's levels. They are the SDK's defaults, which differ between Rack and MetaModule. Written out here,
+	// since the reset is placed where the input crosses the high one.
+#ifdef METAMODULE
+	static constexpr float SYNC_LOW_VOLTAGE = 0.45f;
+	static constexpr float SYNC_HIGH_VOLTAGE = 0.55f;
+#else
+	static constexpr float SYNC_LOW_VOLTAGE = 0.0f;
+	static constexpr float SYNC_HIGH_VOLTAGE = 1.0f;
+#endif
+	static constexpr float NO_EXT_SYNC = -1.0f;
 	bool hardSyncEnabled = false;
 	bool softSyncEnabled = false;
 
@@ -191,6 +203,7 @@ struct Excavi : Module {
 			phaseA[c] = 0.0f;
 			phaseB[c] = 0.0f;
 			syncTrigger[c].reset();
+			lastSyncVoltage[c] = 0.0f;
 		}
 		hardSyncEnabled = false;
 		softSyncEnabled = false;
@@ -280,21 +293,28 @@ struct Excavi : Module {
 	    return slope;
 	}
 
-	static inline float generateMorphingWaveform(const MorphWeights& w, float& phase, float dt, ReactiveBLEP& blep) {
+	// Moves the phase on by step, and inserts BLEPs and BLAMPs for the edges and corners it passes.
+	// dt is the phase increment of a whole sub-sample. Usually step is dt, but an external sync can split a
+	// sub-sample in two: then step is the part before or after the reset, and tailFraction is how much of the
+	// sub-sample comes after the end of the step (0 for the part after the reset), so the BLEPs land right.
+	static inline void advanceMorphingPhase(const MorphWeights& w, float& phase, const float step, const float dt,
+											const float tailFraction, ReactiveBLEP& blep) {
 	    const float dir = (dt >= 0.0f) ? 1.0f : -1.0f;
 	    const float absDt = std::abs(dt);
 		const float pw = w.pulseWidth;
 
 		const float jump0 = (w.saw * -2.0f + w.square * -2.0f * w.sqrGain) * dir;
 		const float jump5 = (w.square * 2.0f * w.sqrGain) * dir;
+		// The corners keep their sign when running backwards: the triangle's bottom is still a bottom and its
+		// top still a top.
 	    const float corner0 = w.tri * 8.0f;
 	    const float corner5 = w.tri * -8.0f;
 
-	    const float nextPhase = phase + dt;
+	    const float nextPhase = phase + step;
 
 	    if (dt >= 0.0f) {
 	        if (nextPhase >= 1.0f) {
-	            const float fraction = (nextPhase - 1.0f) / dt;
+	            const float fraction = tailFraction + (nextPhase - 1.0f) / dt;
 	            if (jump0 != 0.0f) blep.jump(fraction, jump0);// saw or sqr drop
 	            if (corner0 != 0.0f) blep.corner(fraction, absDt, corner0);//triangle bottom
 	            phase = nextPhase - 1.0f;
@@ -302,12 +322,12 @@ struct Excavi : Module {
 	            // as the drop at the wrap, and needs its own BLEP. Without it only the drop was corrected, which
 	            // aliased badly.
 	            if (phase >= pw) {
-	                const float fractionPw = (phase - pw) / dt;
+	                const float fractionPw = tailFraction + (phase - pw) / dt;
 	                if (jump5 != 0.0f) blep.jump(fractionPw, jump5);// sqr rise
 	                if (corner5 != 0.0f) blep.corner(fractionPw, absDt, corner5);//triangle top
 	            }
 	        } else if (phase < pw && nextPhase >= pw) {
-	            const float fraction = (nextPhase - pw) / dt;
+	            const float fraction = tailFraction + (nextPhase - pw) / dt;
 	            if (jump5 != 0.0f) blep.jump(fraction, jump5);// sqr rise
 	            if (corner5 != 0.0f) blep.corner(fraction, absDt, corner5);//triangle top
 	            phase = nextPhase;
@@ -315,19 +335,19 @@ struct Excavi : Module {
 	    } else {
 	    	// TZFM (the jumps' polarities are already flipped with the dir variable, the corners' don't flip)
 	        if (nextPhase < 0.0f) {
-	            const float fraction = nextPhase / dt;
+	            const float fraction = tailFraction + nextPhase / dt;
 	            if (jump0 != 0.0f) blep.jump(fraction, jump0);// saw or sqr drop (inv)
 	            if (corner0 != 0.0f) blep.corner(fraction, absDt, corner0);//triangle bottom (inv)
 	            // Same as above, running backwards. Here the phase passes pw first and wraps after,
 	            // so it is the phase before the wrap that tells whether pw was passed too.
 	            if (phase >= pw) {
-	                const float fractionPw = (nextPhase - pw) / dt;
+	                const float fractionPw = tailFraction + (nextPhase - pw) / dt;
 	                if (jump5 != 0.0f) blep.jump(fractionPw, jump5);// sqr rise (inv)
 	                if (corner5 != 0.0f) blep.corner(fractionPw, absDt, corner5);//triangle top (inv)
 	            }
 	            phase = 1.0f + nextPhase;
 	        } else if (phase >= pw && nextPhase < pw) {
-	            const float fraction = (nextPhase - pw) / dt;
+	            const float fraction = tailFraction + (nextPhase - pw) / dt;
 	            if (jump5 != 0.0f) blep.jump(fraction, jump5);// sqr rise (inv)
 	            if (corner5 != 0.0f) blep.corner(fraction, absDt, corner5);//triangle top (inv)
 	            phase = nextPhase;
@@ -335,24 +355,38 @@ struct Excavi : Module {
 		        phase = nextPhase;
 	        }
 	    }
+	}
 
+	static inline float generateMorphingWaveform(const MorphWeights& w, float& phase, float dt, ReactiveBLEP& blep) {
+	    advanceMorphingPhase(w, phase, dt, dt, 0.0f, blep);
 	    return blep.process(calculateNaiveMorph(w, phase));
 	}
 
-	inline void processSubSample(int c, float dtA, float baseFreqB, float fmAmount, float osSampleTime, bool doExtSync,
+	// extSyncAt: where in this sub-sample the external sync resets the master, from 0 (its start) to 1 (its end).
+	// NO_EXT_SYNC when there is none in this sub-sample.
+	inline void processSubSample(int c, float dtA, float baseFreqB, float fmAmount, float osSampleTime, float extSyncAt,
 								const MorphWeights& wA, const MorphWeights& wB, float makeupGain, float& outA, float& outB) {
 		const float oldPhaseA = phaseA[c];
 
-		if (doExtSync) {
+		if (extSyncAt != NO_EXT_SYNC) {
+			// The reset lands between two sub-samples, where the sync input crossed the trigger level.
+			const float fraction = 1.0f - extSyncAt;
+			// the master runs up to the reset, with BLEPs for any edge it passes on the way
+			advanceMorphingPhase(wA, phaseA[c], dtA * extSyncAt, dtA, fraction, blepA[c]);
 			const float naiveBefore = calculateNaiveMorph(wA, phaseA[c]);
 			const float naiveAfter = calculateNaiveMorph(wA, 0.0f);
 			float jumpMag = naiveAfter - naiveBefore;
-			if (dtA < 0.0f) jumpMag = -jumpMag;// TZFM
-			blepA[c].jump(0.0f, jumpMag);// insert discontinuity from ext. sync
+			if (dtA < 0.0f) jumpMag = -jumpMag;// TZFM. Never runs: dtA comes from exp2f, so it is never negative.
+			blepA[c].jump(fraction, jumpMag);// insert discontinuity from ext. sync
+			// the slope changes too, as in hard sync below
+			blepA[c].corner(fraction, dtA, calculateNaiveMorphSlope(wA, 0.0f) - calculateNaiveMorphSlope(wA, phaseA[c]));
 			phaseA[c] = 0.0f;
+			// and on from the reset for the rest of the sub-sample
+			advanceMorphingPhase(wA, phaseA[c], dtA * fraction, dtA, 0.0f, blepA[c]);
+			outA = blepA[c].process(calculateNaiveMorph(wA, phaseA[c]));
+		} else {
+			outA = generateMorphingWaveform(wA, phaseA[c], dtA, blepA[c]);
 		}
-
-		outA = generateMorphingWaveform(wA, phaseA[c], dtA, blepA[c]);
 		lastOutA[c] = outA; // Store for TZFM
 
 		// TZFM
@@ -562,8 +596,21 @@ struct Excavi : Module {
             	fmAmount = clamp(fmAmount, -1.0f, 1.0f);
             }
 
-        	// ext. sync
-        	bool extSync = syncTrigger[c].process(inputs[CV_SYNC_INPUT].getPolyVoltage(c));
+        	// ext. sync: which sub-sample it lands in, and where in it
+        	const float syncVoltage = inputs[CV_SYNC_INPUT].getPolyVoltage(c);
+        	int extSyncSubSample = -1;
+        	float extSyncAt = NO_EXT_SYNC;
+        	if (syncTrigger[c].process(syncVoltage, SYNC_LOW_VOLTAGE, SYNC_HIGH_VOLTAGE)) {
+        		// where between the previous sample (0) and this one (1) the input crossed the trigger level
+        		const float rise = syncVoltage - lastSyncVoltage[c];
+        		float crossing = 1.0f;
+        		if (lastSyncVoltage[c] < SYNC_HIGH_VOLTAGE && rise > 0.0f) crossing = (SYNC_HIGH_VOLTAGE - lastSyncVoltage[c]) / rise;
+        		crossing = clamp(crossing, 0.0f, 1.0f);
+        		const float position = crossing * (float)oversample;
+        		extSyncSubSample = std::min((int)position, oversample - 1);
+        		extSyncAt = position - (float)extSyncSubSample;
+        	}
+        	lastSyncVoltage[c] = syncVoltage;
 
         	const float dtA = freqA * osSampleTime;
 
@@ -573,20 +620,20 @@ struct Excavi : Module {
         	if (oversample == 4) {
         		float outBufA[4], outBufB[4];
         		for (int i = 0; i < 4; i++) {
-        			processSubSample(c, dtA, baseFreqB, fmAmount, osSampleTime, (extSync && i == 0), wA, wB, makeupGain, outBufA[i], outBufB[i]);
+        			processSubSample(c, dtA, baseFreqB, fmAmount, osSampleTime, (i == extSyncSubSample) ? extSyncAt : NO_EXT_SYNC, wA, wB, makeupGain, outBufA[i], outBufB[i]);
         		}
         		finalOutA = decimatorA4[c].process(outBufA) * gA;
         		finalOutB = decimatorB4[c].process(outBufB) * gB;
         	} else if (oversample == 2) {
         		float outBufA[2], outBufB[2];
         		for (int i = 0; i < 2; i++) {
-        			processSubSample(c, dtA, baseFreqB, fmAmount, osSampleTime, (extSync && i == 0), wA, wB, makeupGain, outBufA[i], outBufB[i]);
+        			processSubSample(c, dtA, baseFreqB, fmAmount, osSampleTime, (i == extSyncSubSample) ? extSyncAt : NO_EXT_SYNC, wA, wB, makeupGain, outBufA[i], outBufB[i]);
         		}
         		finalOutA = decimatorA2[c].process(outBufA) * gA;
         		finalOutB = decimatorB2[c].process(outBufB) * gB;
         	} else {
         		// 1x (Bypass oversampling entirely at very high sample rates)
-        		processSubSample(c, dtA, baseFreqB, fmAmount, osSampleTime, extSync, wA, wB, makeupGain, finalOutA, finalOutB);
+        		processSubSample(c, dtA, baseFreqB, fmAmount, osSampleTime, extSyncAt, wA, wB, makeupGain, finalOutA, finalOutB);
         		finalOutA *= gA;
         		finalOutB *= gB;
         	}
