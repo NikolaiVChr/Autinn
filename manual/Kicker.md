@@ -12,4 +12,4 @@ Send a trigger into the trigger input. Polyphonic: each trigger channel plays it
 CV inputs:
 
 * Accent: 0 to 10 V. Hits harder: more click and more drive. Set for each hit, so send it with the trigger.
-* Decay and Sweep: Added to the Vol decay and Sweep knobs. 10 V covers the whole knob.
+* Decay and Sweep: Added to the Vol decay and Sweep knobs.

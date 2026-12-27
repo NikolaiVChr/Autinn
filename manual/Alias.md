@@ -3,7 +3,7 @@ A tool for plugin developers. Scans a VCO or effect module, and then outputs sig
 The plugin is designed so you can scan a module, make changes to it, for example add oversampling, then run the scan again and compare to see the effect quantified.
 
 **Scanning a VCO**
-1. If you plan on measuring aliasing, set the Rack sample-rate low, like 44.1KHz or 48KHz.
+1. Set the Rack sample-rate to either 44.1KHz or 48KHz.
 2. Select VCO mode
 3. Connect SEND to 1v/oct
 4. Connect VCO out to RETURN
@@ -11,14 +11,15 @@ The plugin is designed so you can scan a module, make changes to it, for example
 6. Press START and then wait.
 
 **Scanning an effect module**
-1. Select FX mode
-2. Connect SEND to effect in
-3. Connect effect out to RETURN
-4. Set the settle time as desired. For delay based effects, increase settle time to allow the signal to settle. But know that time to scan increases significantly by doing that.
-5. Press START and then wait.
+1. Set the Rack sample-rate to either 44.1KHz or 48KHz.
+2. Select FX mode
+3. Connect SEND to effect in
+4. Connect effect out to RETURN
+5. Set the settle time as desired. For delay based effects, increase settle time to allow the signal to settle. But know that time to scan increases significantly by doing that.
+6. Press START and then wait.
 
 **Requirement for VCO mode**
-* The VCO should be tuned to C4
+* The VCO should be tuned to C4 (261.6256 Hz).
 * The VCO fundamental should not differ more than 10% in frequency from the supplied 1v/oct CV from Aliasmeter.
 * To get cleanest results, dial down drift and similar effects that can change the waveform across periods.
 * Sub-oscillators & dividers wont give much meaningful data.
@@ -37,7 +38,7 @@ The plugin is designed so you can scan a module, make changes to it, for example
   Note: Each step is put on an FFT bin chosen so its aliasing does not land on top of its harmonics, where it would count as part of the waveform. In VCO mode that only works when the VCO is exactly on pitch, see Interpreting.
 * A gap in the graph, or n/a, means a step could not be measured.
 * The module waits for a zero-crossing before stepping to the next frequency to prevent audio clicks from corrupting the FFT buffer. So the scan progresses slower in the low frequencies and speeds up in the high.
-* Unplugging a cable or changing sample-rate will stop the scan.
+* Unplugging a cable or changing sample-rate will stop the scan and clear results.
 
 **Interpreting**
 * A scan that is a high flat line in FX mode can be a module making its own tone, for example a filter that self-oscillates. That tone counts as noise. To measure cleanly in that case, tune resonance down before measuring.

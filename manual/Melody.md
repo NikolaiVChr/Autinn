@@ -23,4 +23,4 @@ Context menu options:
   * Floaty: Free rhythm, phrases can drift.
   * Structured: Phrases follow beats and bars.
 
-Hint: If using this module with Autinn Bass, then enable the first two options.
+Hint: If using this module with !(Autinn Bass)[Bass.md], then enable the first two options.

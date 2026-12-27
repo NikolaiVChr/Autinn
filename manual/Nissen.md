@@ -1,6 +1,6 @@
 A small person who lives in your rack. Visual only.
 
-It walks the rails between modules, climbs their sides and jumps small gaps (now and then it forgets, and falls). It listens to modules, dances, juggles, fishes, reads, takes selfies, and falls asleep when the whole rack has been quiet for a while. Now and then it travels to another group of modules.
+It walks the rails between modules, climbs their sides and jumps small gaps (now and then it forgets, and falls). It listens to modules, dances, juggles, fishes, reads, takes selfies, and falls asleep where the surrounding modules have been quiet for a while, or just because it's tired. Now and then it travels to another group of modules.
 
 In total it has 43 animations (v2.6.41).
 
