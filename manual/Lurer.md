@@ -11,4 +11,4 @@ Send a trigger into the trigger input. Polyphonic: each trigger channel plays it
 CV inputs:
 
 * Accent: 0 to 10 V. Hits harder: more rattle and more drive. Set for each hit, so send it with the trigger.
-* Decay and Snap: Added to the Decay and Snappy knobs.
+* Decay, Sweep, Snap, Pitch decay and Drive: Added to their knobs. 10 V turns a knob through its whole range.

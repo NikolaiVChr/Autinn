@@ -39,6 +39,23 @@ static const float HALF_LIGHT_SMALL  = mm2px(2.0f)*0.5f;// Was 6.4252f in Rack 1
 static const float HALF_LIGHT_MEDIUM = mm2px(3.0f)*0.5f;
 static const float HALF_LIGHT_LARGE  = mm2px(5.0f)*0.5f;
 
+/// The Autinn CV standard, for a CV without an attenuator: 10 V moves the value across the knob's whole range, as an
+/// attenuator at half would (at full, 5 V would). At 0 V the result is exactly the knob.
+inline float knobPlusCv(float knob, float cv, float minValue, float maxValue) {
+	return clamp(knob + cv * ((maxValue - minValue) / 10.0f), minValue, maxValue);
+}
+
+/// The 12 HP drum panels (Stomp, Punch, Clash, Cruise, Edgy) share one grid. Centres in px; their SVGs are made
+/// from the same numbers.
+namespace drumPanel {
+static constexpr float BIG_KNOB_X[2] = {45.0f, 135.0f};   // TUNE and DECAY: a quarter and three quarters of 180 px
+static constexpr float BIG_KNOB_Y = 91.5f;
+static constexpr float LIGHT_X = 90.0f;                     // the activity light, between them
+static constexpr float COLUMN_X[4] = {22.5f, 67.5f, 112.5f, 157.5f};
+static constexpr float ROW_Y[4] = {150.0f, 200.0f, 250.0f, 300.0f};
+static constexpr float OUT_Y = 346.0f;                      // OUT, in the last column, beside the logo
+}
+
 inline float px2mm(float px) {
 	return px / (SVG_DPI / MM_PER_IN);
 }

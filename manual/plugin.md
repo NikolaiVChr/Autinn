@@ -37,7 +37,7 @@ Input to CV is +/- 5V, and I want that to span the entire modulation range.
 1. Set the attenuator to half.
 2. The main knob to half.
 
-
+Most CV input without an attenuator works like one set to half: 10V spans the entire range.
 
 ### LED KNOBS
 

@@ -39,6 +39,9 @@ struct Kicker : Module {
         ACCENT_INPUT,
         DECAY_CV_INPUT,
         SWEEP_CV_INPUT,
+        CLICK_CV_INPUT,
+        PITCH_DECAY_CV_INPUT,
+        DRIVE_CV_INPUT,
         NUM_INPUTS
     };
     enum OutputIds {
@@ -70,41 +73,54 @@ struct Kicker : Module {
     float accent[MAX_CHANNELS] = {};      // 0 to 1: the max seen in the catch time
     float decayCv[MAX_CHANNELS] = {};     // V
     float sweepCv[MAX_CHANNELS] = {};     // V
+    float clickCv[MAX_CHANNELS] = {};     // V
+    float pitchDecayCv[MAX_CHANNELS] = {};// V
+    float driveCv[MAX_CHANNELS] = {};     // V
 
     float vcaDecayCoeff[MAX_CHANNELS] = {};
     float envBlend[MAX_CHANNELS] = {};
     float sweepDepthOct[MAX_CHANNELS] = {};
+    float clickLevel[MAX_CHANNELS] = {};
+    float pitchDecayCoeff[MAX_CHANNELS] = {};
+    float drive[MAX_CHANNELS] = {};
 
     static constexpr float DECAY_MIN = 0.1f;
     static constexpr float DECAY_MAX = 0.8f;
     static constexpr float SWEEP_MAX = 1.4f;
+    static constexpr float CLICK_MAX = 1.0f;
+    static constexpr float DRIVE_MAX = 5.0f;          // 0 to 5: gain 1 to 6
+    static constexpr float PITCH_DECAY_MIN = 0.005f;  // s
+    static constexpr float PITCH_DECAY_MAX = 0.1f;
 
     int stepDivider = 33;
     float noiseGain = 1.0f;
     float baseFreq = 60.0f;
     // The knobs, read every 33 samples
     float sweepKnob = 0.0f;
-    float clickLevel = 0.0f;
-    float drive = 1.0f;
+    float clickKnob = 0.0f;
+    float driveKnob = 0.0f;
     float decayKnob = 0.2f;
+    float pitchDecayKnob = 0.035f;
     float sampleRate = 44100.0f;
     float clickAlpha = 0.0f;
-    float pitchDecayCoeff = 0.0f;
 
     Kicker() {
         config(NUM_PARAMS, NUM_INPUTS, NUM_OUTPUTS, NUM_LIGHTS);
         configParam(FREQ_PARAM, 30.0f, 200.0f, dsp::FREQ_C4/4.0f, "Tune", " Hz");
         configParam<Param3Digits>(VOL_DECAY_PARAM, DECAY_MIN, DECAY_MAX, 0.2f, "Vol Decay", " s");
         configParam<Param4Digits>(SWEEP_PARAM, 0.0f, SWEEP_MAX, 0.35f, "Sweep", "%",0, 100);
-        configParam<Param4Digits>(CLICK_PARAM, 0.0f, 1.00f, 0.5f, "Click", "%",0, 100);
-        configParam<Param3Digits>(DRIVE_PARAM, 0.0f, 5.0f, 1.0f, "Drive", ""); // 0 to 5x gain
-        configParam<Param3Digits>(PITCH_DECAY_PARAM, 0.005f, 0.1f, 0.035f, "Pitch Decay", " ms",0,1000);
+        configParam<Param4Digits>(CLICK_PARAM, 0.0f, CLICK_MAX, 0.5f, "Click", "%",0, 100);
+        configParam<Param3Digits>(DRIVE_PARAM, 0.0f, DRIVE_MAX, 1.0f, "Drive", ""); // 0 to 5x gain
+        configParam<Param3Digits>(PITCH_DECAY_PARAM, PITCH_DECAY_MIN, PITCH_DECAY_MAX, 0.035f, "Pitch Decay", " ms",0,1000);
 
         configInput(TRIG_INPUT, "Trigger");
         configInput(VOCT_INPUT, "V/Oct");
         configInput(ACCENT_INPUT, "Accent amount");
         configInput(DECAY_CV_INPUT, "Vol Decay CV");
         configInput(SWEEP_CV_INPUT, "Sweep CV");
+        configInput(CLICK_CV_INPUT, "Click CV");
+        configInput(PITCH_DECAY_CV_INPUT, "Pitch Decay CV");
+        configInput(DRIVE_CV_INPUT, "Drive CV");
         configOutput(AUDIO_OUTPUT, "Audio");
 
         for (int i = 0; i < 16; i++) {
@@ -125,6 +141,9 @@ struct Kicker : Module {
             accent[c] = 0.0f;
             decayCv[c] = 0.0f;
             sweepCv[c] = 0.0f;
+            clickCv[c] = 0.0f;
+            pitchDecayCv[c] = 0.0f;
+            driveCv[c] = 0.0f;
             outputs[AUDIO_OUTPUT].setVoltage(0.0f, c);
         }
     }
@@ -138,14 +157,31 @@ struct Kicker : Module {
     /// Done here and not in the per-sample code, so the per-sample sums are the same as before the CVs: at 0 V, or
     /// unplugged, every value here is exactly the knob's.
     void voiceSettings(int c) {
-        const float decayValVca = clamp(decayKnob + decayCv[c] * ((DECAY_MAX - DECAY_MIN) / 10.0f), DECAY_MIN, DECAY_MAX);
+        const float decayValVca = knobPlusCv(decayKnob, decayCv[c], DECAY_MIN, DECAY_MAX);
         // vca envelope decay
         vcaDecayCoeff[c] = std::exp(-1.0f / (decayValVca * sampleRate));
         // Adaptive envelope blend
         envBlend[c] = clamp((decayValVca - 0.4f) * 5.0f, 0.0f, 1.0f);
 
-        const float sweep = clamp(sweepKnob + sweepCv[c] * (SWEEP_MAX / 10.0f), 0.0f, SWEEP_MAX);
+        const float sweep = knobPlusCv(sweepKnob, sweepCv[c], 0.0f, SWEEP_MAX);
         sweepDepthOct[c] = sweep * 5.0f;//since we allow up to 140%, we allow up to 7 octaves
+
+        clickLevel[c] = knobPlusCv(clickKnob, clickCv[c], 0.0f, CLICK_MAX);
+        drive[c] = 1.0f + knobPlusCv(driveKnob, driveCv[c], 0.0f, DRIVE_MAX);
+
+        // Pitch envelope creates the thump - needs to be faster than amp envelope
+        const float decayValPitch = knobPlusCv(pitchDecayKnob, pitchDecayCv[c], PITCH_DECAY_MIN, PITCH_DECAY_MAX);
+        pitchDecayCoeff[c] = std::exp(-1.0f / (decayValPitch * sampleRate));
+    }
+
+    /// Every CV of channel c, then voice
+    void readCvs(int c) {
+        decayCv[c] = finitePolyVoltage(DECAY_CV_INPUT, c);
+        sweepCv[c] = finitePolyVoltage(SWEEP_CV_INPUT, c);
+        clickCv[c] = finitePolyVoltage(CLICK_CV_INPUT, c);
+        pitchDecayCv[c] = finitePolyVoltage(PITCH_DECAY_CV_INPUT, c);
+        driveCv[c] = finitePolyVoltage(DRIVE_CV_INPUT, c);
+        voiceSettings(c);
     }
 
     void process(const ProcessArgs &args) override;
@@ -167,23 +203,18 @@ void Kicker::process(const ProcessArgs &args) {
 
         baseFreq = params[FREQ_PARAM].getValue();
         sweepKnob = params[SWEEP_PARAM].getValue();
-        clickLevel = params[CLICK_PARAM].getValue();
-        drive = 1.0f + params[DRIVE_PARAM].getValue();
+        clickKnob = params[CLICK_PARAM].getValue();
+        driveKnob = params[DRIVE_PARAM].getValue();
         decayKnob = params[VOL_DECAY_PARAM].getValue();
+        pitchDecayKnob = params[PITCH_DECAY_PARAM].getValue();
         sampleRate = args.sampleRate;
-        float decayValPitch = params[PITCH_DECAY_PARAM].getValue();
 
         float clickCutoffFreq = 1750.0f;// 1000=wood/knock, 2500=synth click.
         clickAlpha = 1.0f - std::exp(-2.0f * M_PI * clickCutoffFreq * dt);
 
-        // Pitch envelope creates the thump - needs to be faster than amp envelope
-        pitchDecayCoeff = std::exp(-1.0f / (decayValPitch * args.sampleRate));
-
-        // Vca envelope and sweep, per voice. Only the voices in use.
+        // The knobs plus the CVs, per voice. Only the voices in use.
         for (int c = 0; c < channels; c++) {
-            decayCv[c] = finitePolyVoltage(DECAY_CV_INPUT, c);
-            sweepCv[c] = finitePolyVoltage(SWEEP_CV_INPUT, c);
-            voiceSettings(c);
+            readCvs(c);
         }
     }
 
@@ -202,9 +233,7 @@ void Kicker::process(const ProcessArgs &args) {
             catchLeft[c] = CATCH_TIME;
             accent[c] = 0.0f;
             // The hit starts with the CVs as they are now
-            decayCv[c] = finitePolyVoltage(DECAY_CV_INPUT, c);
-            sweepCv[c] = finitePolyVoltage(SWEEP_CV_INPUT, c);
-            voiceSettings(c);
+            readCvs(c);
         }
         if (catchLeft[c] > 0.0f) {
             catchLeft[c] -= dt;
@@ -219,7 +248,7 @@ void Kicker::process(const ProcessArgs &args) {
 
         // Envelopes
         ampEnv[c] *= vcaDecayCoeff[c];
-        pitchEnv[c] *= pitchDecayCoeff;
+        pitchEnv[c] *= pitchDecayCoeff[c];
 
         // If both envelopes are effectively zero, go to sleep.
         if (ampEnv[c] <= 0.001f && pitchEnv[c] <= 0.001f) {
@@ -275,10 +304,10 @@ void Kicker::process(const ProcessArgs &args) {
         float pEnv2 = pitchEnv[c] * pitchEnv[c];
         float clickEnv = pEnv2 * pEnv2;
         // Accent hits harder, as on analog drums: more click, and up to twice the drive into the saturation
-        float click = highPass * clickEnv * clickLevel * (1.0f + 0.5f * accent[c]);
+        float click = highPass * clickEnv * clickLevel[c] * (1.0f + 0.5f * accent[c]);
 
         // Mix & Saturate
-        float signal = (body * finalVcaEnv + click) * drive * (1.0f + accent[c]);
+        float signal = (body * finalVcaEnv + click) * drive[c] * (1.0f + accent[c]);
         float x = tanh_fast_low(signal);
 
         outputs[AUDIO_OUTPUT].setVoltage(x * 5.0f, c);
@@ -293,51 +322,61 @@ void Kicker::process(const ProcessArgs &args) {
 
 struct KickerWidget : ModuleWidget {
     KickerWidget(Kicker *module) {
+        using namespace drumPanel;
         setModule(module);
-        setPanel(createPanel(asset::plugin(pluginInstance, "res/KickerModule.svg"))); // You need to make this SVG
+        setPanel(createPanel(asset::plugin(pluginInstance, "res/KickerModule.svg")));
 
         addChild(createWidget<ScrewStarAutinn>(Vec(RACK_GRID_WIDTH, 0)));
         addChild(createWidget<ScrewStarAutinn>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, 0)));
         addChild(createWidget<ScrewStarAutinn>(Vec(RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
         addChild(createWidget<ScrewStarAutinn>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
 
-        float down = 20;
-        float up = 4 * RACK_GRID_WIDTH;
-        float fullX = this->getBox().size.x;
-
-        // Row 1 (Large knobs)
-        addParam(createParam<RoundMediumAutinnKnob>(Vec(34 - HALF_KNOB_MED, 60 + down - RACK_GRID_WIDTH/2), module, Kicker::FREQ_PARAM));
-        auto* decayKnob = createParam<AutinnArcMidKnob>(Vec(101 - HALF_KNOB_MED, 60 + down - RACK_GRID_WIDTH/2), module, Kicker::VOL_DECAY_PARAM);
+        // Top: TUNE and DECAY, the activity light between them
+        addParam(createParamCentered<RoundMediumAutinnKnob>(Vec(BIG_KNOB_X[0], BIG_KNOB_Y), module, Kicker::FREQ_PARAM));
+        auto* decayKnob = createParamCentered<AutinnArcMidKnob>(Vec(BIG_KNOB_X[1], BIG_KNOB_Y), module, Kicker::VOL_DECAY_PARAM);
         decayKnob->setModulation(Kicker::DECAY_CV_INPUT, [](float cv, float val, float att) {
-                    return clamp(val + cv * ((Kicker::DECAY_MAX - Kicker::DECAY_MIN) / 10.0f), Kicker::DECAY_MIN, Kicker::DECAY_MAX);
+                    return knobPlusCv(val, cv, Kicker::DECAY_MIN, Kicker::DECAY_MAX);
                 });
         addParam(decayKnob);
+        addChild(createLightCentered<SmallLight<GreenLight>>(Vec(LIGHT_X, BIG_KNOB_Y), module, Kicker::ACT_LIGHT));
 
-        // Row 2 (Small knobs)
-        auto* sweepKnob = createParamCentered<AutinnArcSmallKnob>(Vec(fullX * 0.25f, 120 + down + HALF_KNOB_SMALL), module, Kicker::SWEEP_PARAM);
+        // Row 1: SWEEP, CLICK, P.DECAY, DRIVE (each with a CV, so each shows it)
+        auto* sweepKnob = createParamCentered<AutinnArcSmallKnob>(Vec(COLUMN_X[0], ROW_Y[0]), module, Kicker::SWEEP_PARAM);
         sweepKnob->setModulation(Kicker::SWEEP_CV_INPUT, [](float cv, float val, float att) {
-                    return clamp(val + cv * (Kicker::SWEEP_MAX / 10.0f), 0.0f, Kicker::SWEEP_MAX);
+                    return knobPlusCv(val, cv, 0.0f, Kicker::SWEEP_MAX);
                 });
         addParam(sweepKnob);
-        addParam(createParamCentered<RoundSmallAutinnKnob>(Vec(fullX * 0.75f, 120 + down + HALF_KNOB_SMALL), module, Kicker::CLICK_PARAM));
+        auto* clickKnob = createParamCentered<AutinnArcSmallKnob>(Vec(COLUMN_X[1], ROW_Y[0]), module, Kicker::CLICK_PARAM);
+        clickKnob->setModulation(Kicker::CLICK_CV_INPUT, [](float cv, float val, float att) {
+                    return knobPlusCv(val, cv, 0.0f, Kicker::CLICK_MAX);
+                });
+        addParam(clickKnob);
+        auto* pitchDecayKnob = createParamCentered<AutinnArcSmallKnob>(Vec(COLUMN_X[2], ROW_Y[0]), module, Kicker::PITCH_DECAY_PARAM);
+        pitchDecayKnob->setModulation(Kicker::PITCH_DECAY_CV_INPUT, [](float cv, float val, float att) {
+                    return knobPlusCv(val, cv, Kicker::PITCH_DECAY_MIN, Kicker::PITCH_DECAY_MAX);
+                });
+        addParam(pitchDecayKnob);
+        auto* driveKnob = createParamCentered<AutinnArcSmallKnob>(Vec(COLUMN_X[3], ROW_Y[0]), module, Kicker::DRIVE_PARAM);
+        driveKnob->setModulation(Kicker::DRIVE_CV_INPUT, [](float cv, float val, float att) {
+                    return knobPlusCv(val, cv, 0.0f, Kicker::DRIVE_MAX);
+                });
+        addParam(driveKnob);
 
-        // Row 3 (Small knobs)
-        addParam(createParamCentered<RoundSmallAutinnKnob>(Vec(fullX * 0.25f, 175 + down + HALF_KNOB_SMALL), module, Kicker::PITCH_DECAY_PARAM));
-        addParam(createParamCentered<RoundSmallAutinnKnob>(Vec(fullX * 0.75f, 175 + down + HALF_KNOB_SMALL), module, Kicker::DRIVE_PARAM));
+        // Row 2: TRIG, ACCENT
+        addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[0], ROW_Y[1]), module, Kicker::TRIG_INPUT));
+        addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[1], ROW_Y[1]), module, Kicker::ACCENT_INPUT));
 
-        // Light
-        addChild(createLight<SmallLight<GreenLight>>(Vec(fullX * 0.5f, 182 + down), module, Kicker::ACT_LIGHT));
+        // Row 3: CVs for SWEEP, CLICK, P.DECAY, under their knobs
+        addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[0], ROW_Y[2]), module, Kicker::SWEEP_CV_INPUT));
+        addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[1], ROW_Y[2]), module, Kicker::CLICK_CV_INPUT));
+        addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[2], ROW_Y[2]), module, Kicker::PITCH_DECAY_CV_INPUT));
 
-        // Ports (Evenly distributed: x = 23, 67.5, 112)
-        addInput(createInput<InPortAutinn>(Vec(23 - HALF_PORT, 320 + down - up), module, Kicker::TRIG_INPUT));
-        addInput(createInput<InPortAutinn>(Vec(67.5 - HALF_PORT, 320 + down - up), module, Kicker::VOCT_INPUT));
-        addOutput(createOutput<OutPortAutinn>(Vec(112 - HALF_PORT, 320 + down - up), module, Kicker::AUDIO_OUTPUT));
+        // Row 4: V/OCT, DECAY CV, and DRIVE CV under its knob
+        addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[0], ROW_Y[3]), module, Kicker::VOCT_INPUT));
+        addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[1], ROW_Y[3]), module, Kicker::DECAY_CV_INPUT));
+        addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[3], ROW_Y[3]), module, Kicker::DRIVE_CV_INPUT));
 
-        // CV row
-        const float cvRowY = 320 + down - up - 48;
-        addInput(createInput<InPortAutinn>(Vec(23 - HALF_PORT, cvRowY), module, Kicker::ACCENT_INPUT));
-        addInput(createInput<InPortAutinn>(Vec(67.5 - HALF_PORT, cvRowY), module, Kicker::DECAY_CV_INPUT));
-        addInput(createInput<InPortAutinn>(Vec(112 - HALF_PORT, cvRowY), module, Kicker::SWEEP_CV_INPUT));
+        addOutput(createOutputCentered<OutPortAutinn>(Vec(COLUMN_X[3], OUT_Y), module, Kicker::AUDIO_OUTPUT));
     }
 };
 
