@@ -1,4 +1,11 @@
 ## Changelog
+2.6.44
+* Stomp and Punch: Wider panels (12 HP) with more CV inputs.
+* Stomp and Punch: Two modules hit at the same time no longer make identical noise.
+* Clash: New 12 HP crash-cymbal module.
+* Edgy: New 12 HP rim-shot module.
+* Cruise: New 12 HP ride-cymbal module.
+
 2.6.43
 * Hotfix for typos in manual markdown links. 
 

@@ -434,6 +434,39 @@
       "tags": [
         "Visual"
       ]
+    },
+    {
+      "slug": "Crash",
+      "name": "Clash",
+      "description": "Crash cymbal",
+      "manualUrl": "https://library.vcvrack.com/Autinn/Crash#manual",
+      "keywords": "cymbal metal",
+      "tags": [
+        "Drum",
+        "Polyphonic"
+      ]
+    },
+    {
+      "slug": "Ride",
+      "name": "Cruise",
+      "description": "Ride cymbal",
+      "manualUrl": "https://library.vcvrack.com/Autinn/Ride#manual",
+      "keywords": "cymbal metal bell",
+      "tags": [
+        "Drum",
+        "Polyphonic"
+      ]
+    },
+    {
+      "slug": "Rim",
+      "name": "Edgy",
+      "description": "Rim shot",
+      "manualUrl": "https://library.vcvrack.com/Autinn/Rim#manual",
+      "keywords": "rimshot sidestick cross stick",
+      "tags": [
+        "Drum",
+        "Polyphonic"
+      ]
     }
   ]
 }

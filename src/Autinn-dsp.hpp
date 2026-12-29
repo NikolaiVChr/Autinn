@@ -380,51 +380,93 @@ public:
 
 struct ADAATanhMid {
 private:
-    float lastX = 0.0f;
-    // Constants derived from the partial fraction decomposition of the [5/4] polynomial
-    float c1 = 1.0f / 30.0f;
-    float c2 = 77.0f / 60.0f;
-    float c3 = 49.f/(15.f*std::sqrt(133.f));
-    float root1 = 14.f-std::sqrt(133.f);
-    float root2 = 14.f+std::sqrt(133.f);
+    static constexpr float CLAMP = 3.6447f;   // where tanh_fast_mid clamps
+    // Below this step the ADAA quotient is replaced by tanh at the midpoint. That differs from the true ADAA by
+    // about step^2 / 24 * tanh'': under 1e-7 here. Above it the quotient's float rounding is at most about
+    // 6e-8 * |F(x)| / step: 3e-5 at x = 1. With 1e-4 that was 3e-4 (-70 dB at 1 V).
+    static constexpr float SMALL_STEP = 1e-3f;
+    static constexpr int TABLE_SIZE = 512;    // intervals over 0 to CLAMP
 
-    // Antiderivative of the [5/4] Padé tanh_fast_mid
+    /**
+     * The antiderivative F of the [5/4] Padé tanh_fast_mid, taken as 0 at x = 0, in a table with its slope
+     * (tanh_fast_mid itself), read by cubic Hermite interpolation. Worked out once, in double, from
+     *   c1 x^2 + c2 log(x^4 + 28 x^2 + 63) - c3 log((x^2 + root1) / (x^2 + root2)), minus its value at 0,
+     * written with log1p. Why a table: the two logs cost 30 ns a call, and the drive in Autinn-metal.hpp makes
+     * four calls a sample (2x oversampled, two samples a step); the table costs about 4 ns.
+     * Why 0 at x = 0: before, F carried the constant F(0) = 5.3, and its float rounding (3e-7) divided by a small
+     * step drowned small signals: 0.01 V at 44.1 kHz came out 0.7 dB too loud, as noise; at 0.002 V the error was
+     * -4 dB re the output. Near 0 the table holds about x^2 / 2 at full float precision. Hermite is exact for
+     * x^2, so what is left is from the x^4 term: measured against long double, the output error is under -92 dB.
+     */
+    struct Table {
+        float F[TABLE_SIZE + 1];
+        float slope[TABLE_SIZE + 1];
+        float clampOffset;   // past the clamp the slope is 1: F = |x| + clampOffset
+        Table() {
+            const double c1 = 1.0 / 30.0, c2 = 77.0 / 60.0, c3 = 49.0 / (15.0 * std::sqrt(133.0));
+            const double root1 = 14.0 - std::sqrt(133.0), root2 = 14.0 + std::sqrt(133.0);
+            const double rootRatio = (root2 - root1) / root1;
+            // log((1 + x^2/root1) / (1 + x^2/root2)) = log1p(rootRatio x^2 / (root2 + x^2)): one log, exact
+            auto antiderivative = [&](double x) {
+                const double x2 = x * x;
+                return c1 * x2 + c2 * std::log1p((x2 * x2 + 28.0 * x2) / 63.0) - c3 * std::log1p(rootRatio * x2 / (root2 + x2));
+            };
+            for (int i = 0; i <= TABLE_SIZE; i++) {
+                const double x = double(CLAMP) * i / TABLE_SIZE;
+                const double x2 = x * x;
+                F[i] = float(antiderivative(x));
+                slope[i] = float(x * (945.0 + x2 * (105.0 + x2)) / (945.0 + x2 * (420.0 + 15.0 * x2)));
+            }
+            clampOffset = float(antiderivative(double(CLAMP)) - double(CLAMP));
+        }
+    };
+
+    static const Table& table() {
+        static const Table t;
+        return t;
+    }
+
+    const Table* t = &table();
+    float lastX = 0.0f;
+    float lastF = 0.0f;   // antiderivative(lastX), kept
+
     float antiderivative(const float x) const {
         const float absX = std::abs(x);
-
-        if (absX >= 3.6447f) {
-            // Clamped region integral: F(3.6447) + 1.0 * (absX - 3.6447)
-            // F(3.6447) ~ 8.931825. 8.931825 - 3.6447 = 5.2871254
-            return absX + 5.28713327121f;
+        if (absX >= CLAMP) {
+            return absX + t->clampOffset;
         }
-
-        // Padé region integral
-        const float x2 = absX * absX;
-        const float x4 = x2 * x2;
-
-        return c1 * x2
-             + c2 * std::log(x4 + 28.0f * x2 + 63.0f)
-             - c3 * std::log((x2 + root1) / (x2 + root2));
+        const float h = CLAMP / TABLE_SIZE;
+        const float pos = absX * (TABLE_SIZE / CLAMP);
+        int i = int(pos);
+        if (i > TABLE_SIZE - 1) i = TABLE_SIZE - 1;
+        const float s = pos - float(i);
+        const float s2 = s * s;
+        const float s3 = s2 * s;
+        return (2.0f * s3 - 3.0f * s2 + 1.0f) * t->F[i] + (s3 - 2.0f * s2 + s) * h * t->slope[i]
+             + (3.0f * s2 - 2.0f * s3) * t->F[i + 1] + (s3 - s2) * h * t->slope[i + 1];
     }
 
 public:
     float process(const float x) {
         float out;
         const float diff = x - lastX;
+        const float f = antiderivative(x);
 
-        if (std::abs(diff) < 1e-4f) {
+        if (std::abs(diff) < SMALL_STEP) {
             // Fallback for when delta is too small to avoid division by zero
             out = tanh_fast_mid((x + lastX) * 0.5f);
         } else {
-            out = (antiderivative(x) - antiderivative(lastX)) / diff;
+            out = (f - lastF) / diff;
         }
 
         lastX = x;
+        lastF = f;
         return out;
     }
 
     void reset() {
         lastX = 0.0f;
+        lastF = 0.0f;
     }
 };
 

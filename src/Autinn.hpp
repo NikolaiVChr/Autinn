@@ -573,6 +573,9 @@ extern Model *modelAlias;
 extern Model *modelTrace;
 extern Model *modelAu;
 extern Model *modelMyria;
+extern Model *modelCrash;
+extern Model *modelRide;
+extern Model *modelRim;
 #ifndef METAMODULE
 extern Model *modelNissen;
 #endif

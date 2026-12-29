@@ -101,3 +101,40 @@ struct FastDecimator {
 		return out;
 	}
 };
+
+/**
+ * A decimator by 2 as FastDecimator<2, Q> (Rack's kernel: windowed sinc), but one tap shorter, so that the drive's
+ * whole chain (upsampler, ADAA, this) delays by a whole number of samples: measured with an impulse, 15.000 with
+ * this and 15.250 with FastDecimator<2, 16>, symmetric about 15 to 5e-8. A dry signal can then be delayed to line
+ * up with the driven one exactly, at all frequencies; no plain delay can match 15.25.
+ */
+template <int QUALITY>
+struct OddDecimator2 {
+	static constexpr int LENGTH = 2 * QUALITY - 1;
+
+	float kernel[LENGTH];
+	float history[2 * LENGTH] = {};// history[pos + i]: the input i (oversampled) samples ago, twice in a row
+	int pos = 0;
+
+	explicit OddDecimator2(const float cutoff) {
+		rack::dsp::boxcarLowpassIR(kernel, LENGTH, cutoff * 0.25f);
+		rack::dsp::blackmanHarrisWindow(kernel, LENGTH);
+	}
+
+	void reset() {
+		for (float& h : history) h = 0.0f;
+		pos = 0;
+	}
+
+	/// `in`: two oversampled samples, oldest first.
+	float process(const float* in) {
+		for (int i = 0; i < 2; i++) {
+			pos = (pos == 0) ? LENGTH - 1 : pos - 1;
+			history[pos] = history[pos + LENGTH] = in[i];
+		}
+		const float* h = &history[pos];
+		float out = 0.0f;
+		for (int i = 0; i < LENGTH; i++) out += kernel[i] * h[i];
+		return out;
+	}
+};

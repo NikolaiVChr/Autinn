@@ -76,6 +76,9 @@ void init(rack::Plugin *plugin) {
 	plugin->addModel(modelTrace);
 	plugin->addModel(modelAu);
 	plugin->addModel(modelMyria);
+	plugin->addModel(modelCrash);
+	plugin->addModel(modelRide);
+	plugin->addModel(modelRim);
 #ifndef METAMODULE
 	plugin->addModel(modelNissen);
 #endif

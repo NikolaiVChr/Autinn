@@ -31,6 +31,9 @@ Saw     4x (Fixed)    Wavetable            Interpolated band-limited LUTs. Depre
 Punch   No            None
 Stomp   No            None
 Rad     No            None
+Clash   2x (Fixed)    MinBLEP              Machine side. Acoustic side fades resonators near Nyquist. Drive: ADAA tanh at 2x.
+Cruise  2x (Fixed)    MinBLEP              As Clash.
+Edgy    No            Harmonic Limiting    Both sides are resonators: fade near Nyquist. Drive: ADAA tanh at 2x.
 
 
 Effects & Processors
@@ -71,7 +74,7 @@ Non, Zod
 
 Mono
 ----
-Bass, Mera, Flopper, Sjip
+Bass, Mera, Flopper
 
 Polyphony
 ----
