@@ -1,4 +1,5 @@
 #include "Autinn.hpp"
+#include "Autinn-dsp.hpp"
 #include <cmath>
 #include <algorithm>
 
@@ -61,7 +62,7 @@ struct Snare : Module {
     // Highpass filter state for the noise (Simple 1-pole)
     float noiseHp[MAX_CHANNELS] = {};
     dsp::BiquadFilter wireFilter[MAX_CHANNELS];
-    uint32_t noiseState[16] = {};
+    WhiteNoise noise[16];
 
     int stepDivider = 33;
     float baseFreq;
@@ -109,8 +110,9 @@ struct Snare : Module {
         configOutput(AUDIO_OUTPUT, "Audio");
 
         for (int i = 0; i < 16; i++) {
-            // Give every channel a different starting seed
-            noiseState[i] = 0x12345678 + (i * 0xdeadbeef);
+            // A seed of its own for every channel and every module: with fixed seeds, two Punch modules hit by the
+            // same trigger made exactly the same noise, as the noise only runs while the drum sounds.
+            noise[i].seed(random::u32());
         }
     }
 
@@ -244,12 +246,7 @@ void Snare::process(const ProcessArgs &args) {
         float body = sine + 0.2f * sin(phase[c] * 6.0f * M_PI);
 
         // Snappy Layer (White Noise -> Highpass)
-        uint32_t& s = noiseState[c];
-        s ^= s << 13;
-        s ^= s >> 17;
-        s ^= s << 5;
-        // Using a float cast on the raw bits for a fast [-1.0, 1.0] range
-        float white = (int32_t(s) >> 8) * (1.0f / 8388608.0f);
+        float white = noise[c].next();
         white *= noiseGain;
 
         // Process the noise through the filter

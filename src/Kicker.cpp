@@ -1,4 +1,5 @@
 #include "Autinn.hpp"
+#include "Autinn-dsp.hpp"
 #include <cmath>
 #include <algorithm>
 
@@ -57,7 +58,7 @@ struct Kicker : Module {
     float pitchEnv[MAX_CHANNELS] = {};
     dsp::SchmittTrigger triggers[MAX_CHANNELS];
     float lightDecay = 0.0f;
-    uint32_t noiseState[16] = {};
+    WhiteNoise noise[16];
     float lastClickFilter[16] = {};
     bool activeState[MAX_CHANNELS] = {};
 
@@ -107,7 +108,9 @@ struct Kicker : Module {
         configOutput(AUDIO_OUTPUT, "Audio");
 
         for (int i = 0; i < 16; i++) {
-            noiseState[i] = 0x12345678 + (i * 0xdeadbeef);
+            // A seed of its own for every channel and every module: with fixed seeds, two Stomp modules hit by the
+            // same trigger made exactly the same noise, as the noise only runs while the drum sounds.
+            noise[i].seed(random::u32());
         }
     }
 
@@ -249,7 +252,7 @@ void Kicker::process(const ProcessArgs &args) {
         float body = sin(phase[c] * 2.0f * M_PI);
 
         // Click (Short burst of noise)
-        float white = (int32_t(noiseState[c] = noiseState[c] * 1664525 + 1013904223) >> 8) * (1.0f / 8388608.0f);
+        float white = noise[c].next();
         white *= noiseGain;
 
         //Adaptive Envelope
