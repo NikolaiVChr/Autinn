@@ -2,7 +2,7 @@ A bass synth emulating a classic hardware synth.
 
 Send the audio tone into OSC input. Send the note gate/trigger into GATE input, and click the white button to select gate or trigger. Send accent gate into ACCENT input, it should be either on or off. Changing accent gate in middle of a note wont affect anything, except during the very short attack at the start of the note (see Late accent below).
 
-Use accent knob to adjust how much accented notes are emphasized (higher volume and higher pitch if in fast succession). Both the picth and volume envelope is shaped different for accented notes.
+Use accent knob to adjust how much accented notes are emphasized (higher volume and higher pitch if in fast succession). Both the pitch and volume envelope is shaped different for accented notes.
 
 Use env mod knob to adjust the range of the envelope that controls the filter sweep. The way this knob works was redone, in old patches to use the new method use context menu and select ENVMOD v2.
 

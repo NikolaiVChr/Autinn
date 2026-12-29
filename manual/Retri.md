@@ -4,14 +4,14 @@ It attenuate 24dB/octave.
 
 It tries to recreate the classic warm sound of the original analog transistor-ladder filter.
 
-This manual page is shared with !(Fauna)[Fauna.md]. Below is listed the differences between them.
+This manual page is shared with ![Fauna](Fauna.md). Below is listed the differences between them.
 
 **Fauna vs. Flora**
-* !(Fauna)[Fauna.md] uses ZDF. Flora with Cutoff tuning v2 is as accurate, with v1 (older patches) its cutoff might diverge a small bit from the knob setting.
-* !(Fauna)[Fauna.md] use x2 oversampling, Flora use x1 to x8 depending on Rack sample-rate. At low/mid sample-rates, Flora uses more CPU.
+* ![Fauna](Fauna.md) uses ZDF. Flora with Cutoff tuning v2 is as accurate, with v1 (older patches) its cutoff might diverge a small bit from the knob setting.
+* ![Fauna](Fauna.md) use x2 oversampling, Flora use x1 to x8 depending on Rack sample-rate. At low/mid sample-rates, Flora uses more CPU.
 * Flora; the resonance peak remains strong and screaming even when the drive is pushed hard.
-* !(Fauna)[Fauna.md]; applying heavy drive will squash the resonance peak, preventing clean self-oscillation while distorted.
-* Flora cutoff max is 18K Hz, while !(Fauna)[Fauna.md] is 20K Hz.
+* ![Fauna](Fauna.md); applying heavy drive will squash the resonance peak, preventing clean self-oscillation while distorted.
+* Flora cutoff max is 18K Hz, while ![Fauna](Fauna.md) is 20K Hz.
 
 **CUTOFF**
 

@@ -1,4 +1,7 @@
 ## Changelog
+2.6.43
+* Hotfix for typos in manual markdown links. 
+
 2.6.42
 * Fluencerator: Added 5 new scales. On Mode CV they sit above +5 V, so old patches keep their scales.
 * Fluencerator: Added reset input, will move the phrase back to first note.

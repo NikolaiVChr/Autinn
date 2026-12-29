@@ -1,4 +1,4 @@
-Non is a limiter, see documentation for Zod to understand how to use it.
+Non is a limiter, see documentation for ![Zod](Zod.md) to understand how to use it.
 
 Context menu option Maximizer: Automatically applies make-up gain, so the limiter threshold becomes the output ceiling at 0dB (5V).
 
