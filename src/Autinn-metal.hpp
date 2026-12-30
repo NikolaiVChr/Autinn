@@ -552,46 +552,70 @@ struct ModalVoice {
 
 // ---------------------------------------------------------------------------------------------------- network
 
+static constexpr int NETWORK_LINES = 8;
+static constexpr int NETWORK_RINGS = 10;
+
+/// One stripe of the ringing: a window on the network.
+struct Ring {
+	float hz, widthHz, gain;
+};
+
 /// The delay network's design: see MetalNetwork.
 struct NetworkSpec {
-	float lengths[8];        // the delay lines, in samples at NETWORK_RATE and at Tune 0
+	float lengths[NETWORK_LINES];   // the delay lines, in samples at NETWORK_RATE and at Tune 0
 	float t60;               // s: how long the network rings (DECAY scales it)
-	float lowHz, highHz;     // the band it is fed with and heard in (TONE moves it, an octave each way)
+	float lowHz, highHz;     // the band the wash is heard in (TONE moves it, an octave each way)
 	float strikeLevel;       // the noise at a hit, into the network: loud at once, as a real crash is from its first
 	float strikeT60;         // millisecond; s: it fades out over this. (A 2 ms burst stood out as a click and hit the
 	                         // limiter; a separate stick sound, of noise, a pulse, wood or a tink, did not sound right.)
 	float bloomLevel;        // noise fed after the hit (BLOOM scales it)
 	float bloomRiseSec, bloomT60;
-	float direct;            // the excitation heard directly, besides the network: the wash (WASH scales it)
+	float direct;            // the excitation heard directly, besides the network: it covers the first ms, before
+	                         // the shortest line has sounded
+	float hitGain, hitT60;   // s: the wash is this much louder at the hit, on top of its own level, fading over this
+	Ring ring[NETWORK_RINGS];// the ringing: see MetalNetwork
+	float ringPickup[NETWORK_LINES];   // +1 or -1 per line: how the ringing hears the network
+	float ringPower;         // the ringing's power re the wash's, for WASH to keep the level with
 	float outputGain;
 };
 
 static constexpr float NETWORK_RATE = 48000.0f;   // the lengths are in samples at this rate
 static constexpr float NETWORK_RANGE = 2.0f;      // Tune moves the network an octave each way; past it the lines stay
-static constexpr int NETWORK_LINES = 8;
 
 /**
  * A crash's metal: eight delay lines that feed each other (a feedback delay network, mixed by an 8 x 8 Hadamard,
  * which keeps the energy). Together they ring as about 0.17 resonances per Hz: some 2000 sharp lines between 2 and
- * 16 kHz, each ringing as long as the whole. That is what a real crash has and a resonator bank cannot afford:
- * measured on a reference crash, 2555 lines standing 12 dB or more above the noise around them, all fading at
- * 12 to 14 dB a second; today's 96 resonators gave 748, mostly low, which is what made it a bell.
- * A noise burst strikes it and a bloom of noise keeps feeding it, band-passed; the band is also what is heard.
+ * 16 kHz, each ringing as long as the whole. That is what a real crash has and a resonator bank cannot afford.
+ * A noise burst strikes it and a bloom of noise keeps feeding it.
+ *
+ * It is heard twice:
+ *  - the wash: everything in one wide band, louder at the hit (hitGain). That is the hit and the tail;
+ *  - the ringing: ten narrow windows (band-passes) on the same network. A real crash has stripes of tones that stand
+ *    out and ring from the hit through the tail. Each holds many close tones that beat against each other,
+ *    where a bell has one pure tone; a window on the network gives just that, and its tones fade with the tail.
+ *    The ringing hears the lines with signs of its own (ringPickup), found by trying all 128 with each window moved
+ *    up to 100 Hz: the strongest tone of a stripe then holds 5 to 8 % of it. With the wash's signs it was 11 to 27 %,
+ *    and one tone at 4163 Hz stood out as a bell. In the whole sound the strongest tone has 1.4 % of the power.
  * Tune changes the lengths: fractional, through a first-order allpass in each line (Thiran), so a line keeps its
  * level whatever the fraction (linear interpolation would have damped the highs on every pass, so the ring time
  * would have changed with the tune). Every line's loss is set from its length so all ring with the same T60.
  */
 struct MetalNetwork {
+	static constexpr float RING_TILT_HZ = 6000.0f;   // TONE turns the ringing up above this and down below it
 	const NetworkSpec* spec = nullptr;
 	float sampleRate = 48000.0f;
-	float tune = 1.0f, decay = 1.0f, tone = 0.0f, bloomAmount = 1.0f, washAmount = 1.0f;
+	float tune = 1.0f, decay = 1.0f, tone = 0.0f, bloomAmount = 1.0f, washAmount = -1.0f;   // -1: not set yet
+	float washGain = 1.0f, ringGain = 1.0f, washTarget = 1.0f, ringTarget = 1.0f, smoothing = 0.0f;
+	float hitEnvelope = 0.0f, hitFall = 0.0f;
+	rack::dsp::BiquadFilter ringWindow[NETWORK_RINGS];
+	float ringLevel[NETWORK_RINGS] = {};
 	std::vector<float> line[NETWORK_LINES];
 	int pos[NETWORK_LINES] = {};
 	int whole[NETWORK_LINES] = {};                  // the integer part of each delay
 	float eta[NETWORK_LINES] = {};                  // its allpass coefficient: the fraction
 	float apIn[NETWORK_LINES] = {}, apOut[NETWORK_LINES] = {};
 	float loss[NETWORK_LINES] = {};
-	rack::dsp::BiquadFilter inLow1, inLow2, inHigh, outLow, outHigh;
+	rack::dsp::BiquadFilter inHigh, washLow1, washLow2, washLow3, washHigh;
 	WhiteNoise noise;
 	float noiseScale = 1.0f;                        // noise power per Hz the same at every rate
 	float strikeEnvelope = 0.0f, strikeFall = 0.0f, hitVelocity = 0.0f;
@@ -616,6 +640,9 @@ struct MetalNetwork {
 		noiseScale = std::sqrt(rate / NETWORK_RATE);
 		bloomRise = std::exp(-1.0f / (spec->bloomRiseSec * rate));
 		strikeFall = t60ToMultiplier(spec->strikeT60, rate);
+		hitFall = t60ToMultiplier(spec->hitT60, rate);
+		smoothing = std::exp(-1.0f / (BLEND_SMOOTHING_SEC * rate));
+		setAmounts(bloomAmount, washAmount < 0.0f ? 1.0f : washAmount);
 		applyTuneDecay(tune, decay);
 		applyTone(tone);
 		sounding = false;
@@ -647,24 +674,48 @@ struct MetalNetwork {
 
 	void applyTone(float t) {
 		tone = t;
-		const float shift = std::max(1.0f / NETWORK_RANGE, std::min(NETWORK_RANGE, tune)) * std::pow(2.0f, t);
+		const float ratio = std::max(1.0f / NETWORK_RANGE, std::min(NETWORK_RANGE, tune));
+		const float shift = ratio * std::pow(2.0f, t);
 		const float top = NYQUIST_FADE_END * sampleRate;
 		const float low = std::min(spec->lowHz * shift, top), high = std::min(spec->highHz * shift, top);
-		inLow1.setParameters(rack::dsp::BiquadFilter::HIGHPASS, low / sampleRate, 0.707f, 1.0f);
-		inLow2.setParameters(rack::dsp::BiquadFilter::HIGHPASS, low / sampleRate, 0.707f, 1.0f);
+		// The low cuts are on the wash alone, so the ringing can reach below its band. (They were in front of the
+		// network; it is linear, so that is the same sound.)
 		inHigh.setParameters(rack::dsp::BiquadFilter::LOWPASS, high / sampleRate, 0.707f, 1.0f);
-		outLow.setParameters(rack::dsp::BiquadFilter::HIGHPASS, std::min(0.8f * low, top) / sampleRate, 0.707f, 1.0f);
-		outHigh.setParameters(rack::dsp::BiquadFilter::LOWPASS, std::min(1.2f * high, top) / sampleRate, 0.707f, 1.0f);
+		washLow1.setParameters(rack::dsp::BiquadFilter::HIGHPASS, low / sampleRate, 0.707f, 1.0f);
+		washLow2.setParameters(rack::dsp::BiquadFilter::HIGHPASS, low / sampleRate, 0.707f, 1.0f);
+		washLow3.setParameters(rack::dsp::BiquadFilter::HIGHPASS, std::min(0.8f * low, top) / sampleRate, 0.707f, 1.0f);
+		washHigh.setParameters(rack::dsp::BiquadFilter::LOWPASS, std::min(1.2f * high, top) / sampleRate, 0.707f, 1.0f);
+		// The ringing follows Tune, as the network does. TONE tilts it, 6 dB per octave at full: the metal keeps its
+		// pitch. A window tuned up towards Nyquist fades out.
+		for (int k = 0; k < NETWORK_RINGS; k++) {
+			const Ring& r = spec->ring[k];
+			const float hz = r.hz * ratio;
+			const float fade = (NYQUIST_FADE_END - hz / sampleRate) / (NYQUIST_FADE_END - NYQUIST_FADE_START);
+			ringLevel[k] = r.gain * std::pow(r.hz / RING_TILT_HZ, t) * std::max(0.0f, std::min(1.0f, fade));
+			ringWindow[k].setParameters(rack::dsp::BiquadFilter::BANDPASS, std::min(hz, top) / sampleRate, r.hz / r.widthHz, 1.0f);
+		}
 	}
 
-	/// BLOOM and WASH, as gains (1 = as designed)
+	/**
+	 * BLOOM and WASH, as gains (1 = as designed). WASH is the balance between the wash and the ringing: at 0 only the
+	 * hit and the ringing are left, at full the wash covers the ringing. The level is held (equal power, ringPower),
+	 * or +18 dB of wash would only have pushed the limiter.
+	 */
 	void setAmounts(float bloom, float wash) {
 		bloomAmount = bloom;
+		if (wash == washAmount) return;
 		washAmount = wash;
+		ringTarget = std::sqrt((1.0f + spec->ringPower) / (wash * wash + spec->ringPower));
+		washTarget = wash * ringTarget;
 	}
 
 	void hit(float velocity) {
+		if (!sounding) {   // from silence there is nothing to glide from
+			washGain = washTarget;
+			ringGain = ringTarget;
+		}
 		hitVelocity = velocity;
+		hitEnvelope = 1.0f;
 		strikeEnvelope = std::max(strikeEnvelope, velocity);
 		bloomCharge = std::min(bloomCharge + velocity, BLOOM_MAX_CHARGE);
 		silentAfter = long((spec->t60 + spec->bloomT60) * decay * 1.5f * sampleRate);
@@ -695,8 +746,9 @@ struct MetalNetwork {
 			std::fill(line[i].begin(), line[i].end(), 0.0f);
 			apIn[i] = apOut[i] = 0.0f;
 		}
-		inLow1.reset(); inLow2.reset(); inHigh.reset(); outLow.reset(); outHigh.reset();
-		bloomCharge = bloomLevel = strikeEnvelope = 0.0f;
+		inHigh.reset(); washLow1.reset(); washLow2.reset(); washLow3.reset(); washHigh.reset();
+		for (auto& w : ringWindow) w.reset();
+		bloomCharge = bloomLevel = strikeEnvelope = hitEnvelope = 0.0f;
 		sounding = false;
 	}
 
@@ -706,10 +758,10 @@ struct MetalNetwork {
 		bloomLevel = bloomLevel * bloomRise + bloomCharge * (1.0f - bloomRise);
 		bloomCharge *= bloomFall;
 		x += spec->bloomLevel * bloomAmount * bloomLevel * noise.next();
-		x = inHigh.process(inLow2.process(inLow1.process(x * noiseScale)));
+		x = inHigh.process(x * noiseScale);
 
 		float a[NETWORK_LINES];
-		float heard = 0.0f;
+		float heard = 0.0f, ringHeard = 0.0f;
 		for (int i = 0; i < NETWORK_LINES; i++) {
 			const int size = int(line[i].size());
 			int r = pos[i] - whole[i];
@@ -720,6 +772,7 @@ struct MetalNetwork {
 			apOut[i] = out;
 			a[i] = out;
 			heard += (i & 1) ? -out : out;
+			ringHeard += spec->ringPickup[i] * out;
 		}
 		// Hadamard 8, then 1 / sqrt(8): lossless mixing
 		for (int h = 1; h < NETWORK_LINES; h *= 2)
@@ -733,7 +786,16 @@ struct MetalNetwork {
 			line[i][pos[i]] = loss[i] * a[i] * 0.35355339f + x;
 			if (++pos[i] == int(line[i].size())) pos[i] = 0;
 		}
-		const float y = outHigh.process(outLow.process(heard * 0.25f + spec->direct * washAmount * x)) * spec->outputGain;
+		const float direct = spec->direct * x;
+		const float wash = washHigh.process(washLow3.process(washLow2.process(washLow1.process(heard * 0.25f + direct))));
+		ringHeard = ringHeard * 0.25f + direct;
+		float ringing = 0.0f;
+		for (int k = 0; k < NETWORK_RINGS; k++) ringing += ringLevel[k] * ringWindow[k].process(ringHeard);
+
+		washGain = washTarget + (washGain - washTarget) * smoothing;
+		ringGain = ringTarget + (ringGain - ringTarget) * smoothing;
+		const float y = (wash * (washGain + spec->hitGain * hitEnvelope) + ringing * ringGain) * spec->outputGain;
+		hitEnvelope *= hitFall;
 		if (--silentAfter <= 0) clear();
 		return y;
 	}
@@ -749,8 +811,8 @@ struct MetalNetwork {
  * is the lowest needed within the look-ahead, then averaged over it, so it moves smoothly and is low enough when
  * the peak comes out (every average that covers the peak's output time includes the peak's own gain). It recovers
  * over RELEASE_SEC. Costs LOOKAHEAD_SEC of latency.
- * Normal hits stay below the knee (see the output gains): it is for rolls with long decays and other extremes,
- * which reached 15 V without it.
+ * Normal hits on Cruise and Edgy stay below the knee (see the output gains): it is for rolls with long decays and
+ * other extremes, which reached 15 V without it. Clash's hit goes into it by 1 dB on average.
  */
 struct SoftLimiter {
 	static constexpr float KNEE_V = 4.0f;
@@ -894,6 +956,12 @@ struct Drive {
 		targetGain = 1.0f + ((knob < 0.0f) ? 0.0f : knob);
 	}
 
+	/// To the settings at once, without the glide: for a hit from silence, where there is nothing to click.
+	void snap() {
+		gain = targetGain;
+		wet = targetWet;
+	}
+
 	inline float process(float x) {
 		wet = targetWet + (wet - targetWet) * smoothing;
 		gain = targetGain + (gain - targetGain) * smoothing;
@@ -952,6 +1020,11 @@ struct BlendVoice {
 	float gainA = 1.0f, gainB = 0.0f, targetA = 1.0f, targetB = 0.0f, smoothing = 0.0f;
 	float chokeGain = 1.0f, chokeFall = 1.0f;
 	bool choking = false;
+	// Samples left where blend and drive follow their settings at once instead of gliding: from a hit on silence,
+	// until its first sound comes out of the drive. A silent voice does not run, so its glides stand still, and the
+	// hit would play them: the first hit of every channel faded over from engine a to b, 17 dB down in its first
+	// millisecond on Clash. More than one sample, so an accent that comes a sample or two late (drive) counts as on time.
+	int startLeft = 0;
 
 	/// After a.init() and b.init(). Sets the engines' rate too, so it is also the call for a new sample rate.
 	void setSampleRate(float rate) {
@@ -1005,6 +1078,7 @@ struct BlendVoice {
 			chokeGain = 1.0f;
 		}
 		choking = false;
+		if (!sounding()) startLeft = Drive::LATENCY;
 		if (targetA > SILENT_GAIN) a.hit(velocity);
 		if (targetB > SILENT_GAIN) b.hit(velocity);
 	}
@@ -1018,8 +1092,16 @@ struct BlendVoice {
 	bool sounding() const { return a.sounding || b.sounding || limiter.busy > 0; }
 
 	inline float process() {
-		gainA = targetA + (gainA - targetA) * smoothing;
-		gainB = targetB + (gainB - targetB) * smoothing;
+		if (startLeft > 0) {
+			startLeft--;
+			gainA = targetA;
+			gainB = targetB;
+			drive.snap();
+		}
+		else {
+			gainA = targetA + (gainA - targetA) * smoothing;
+			gainB = targetB + (gainB - targetB) * smoothing;
+		}
 		float out = 0.0f;
 		if (gainA > SILENT_GAIN) { if (a.sounding) out += gainA * a.process(); }
 		else if (a.sounding) a.clear();
@@ -1050,13 +1132,10 @@ struct BlendVoice {
 static constexpr float RIDE_PLAIN_VELOCITY = 0.55f;
 
 // The output gains make both engines of a drum equally loud, so the blend knob does not change the level. A plain
-// hit (velocity 1; Cruise RIDE_PLAIN_VELOCITY) with DRIVE at 0 is 0.58 V RMS over its first 200 ms for the crash,
-// 0.53 V for the ride, and 0.50 V over 60 ms for the rim (modal: the mean of 20 hits). Its peaks then stay at about
-// 4 V, the limiter's knee (see SoftLimiter): of 360 such hits (40 seeds, blends 0, 0.5 and 1) it acted on 4, taking
-// off 0.07 dB at most. The highest peaks: crash 4.18 V, ride 4.46 V, rim 4.00 V. (Measured with the crash's first,
-// resonator design; Clash's network is measured where it is set, at CRASH_NETWORK_GAIN.) (Before the squares used MinBlep it
-// was none of 360: a minimum-phase step puts all its ringing after the edge, so the same spectrum peaks a little
-// higher.) The rim is set by the machine rim's peak: gated, it is so short that matching the others' RMS would have
+// hit (velocity 1; Cruise RIDE_PLAIN_VELOCITY) with DRIVE at 0 is 0.53 V RMS over its first 200 ms for the ride, and
+// 0.50 V over 60 ms for the rim (modal: the mean of 20 hits). Its peaks then stay at about 4 V, the limiter's knee
+// (see SoftLimiter): the highest are ride 4.46 V, rim 4.00 V. The crash is louder, into the limiter: see
+// CRASH_NETWORK_GAIN. The rim is set by the machine rim's peak: gated, it is so short that matching the others' RMS would have
 // peaked at 5.7 V. Accents and DRIVE go above this, into the limiter.
 
 // The machine metal: the classic set of six inharmonic oscillator frequencies.
@@ -1064,7 +1143,7 @@ inline const MachineSpec& machineCrashSpec() {
 	static const MachineSpec s = {
 		{205.3f, 304.4f, 369.6f, 522.7f, 540.0f, 800.0f},
 		{{3440.0f, 1.4f, 2.6f, 0.9f}, {7100.0f, 1.4f, 1.9f, 0.8f}, {11000.0f, 0.9f, 1.3f, 0.5f}},
-		11.10f};
+		22.20f};   // +6 dB with the acoustic side: 1.04 V RMS over the first 200 ms, 1.4 dB under it, the limiter at 0.7 dB
 	return s;
 }
 // The ride defaults: WASH +12 dB, PING -12 dB, DECAY 0.6x. Built in, so the
@@ -1124,10 +1203,15 @@ inline const ModalTable& modalRimTable() { static const ModalTable t(modalRimSpe
 // semitones, did not (shortening the lines to tune up thins the resonances: at +10, 1413 against 1866). Then a strike
 // that is loud at once: the first hit sounded right, hits after it vary, as each strike is new noise (kept so: a real
 // cymbal never sounds the same twice; over 8 hits 1 dB in level, up to 7 dB in single third-octave bands).
+// Then, against a reference crash: 5 dB louder, the hit 6 dB louder still, and the ringing, which was missing
+// completely. A separate layer from 350 Hz up for the hit was tried and did not sound like a cymbal at all. Ringing
+// chosen by ear from -4 to +2 dB re the wash: the lightest, and then with even tones (see MetalNetwork).
 static constexpr float CRASH_BAND_UP = 1.7817974f;   // +10 semitones
-// Measured at gain 1 (velocity 1, drive 0, 10 hits), RMS over the first 200 ms: 0.0829 V at 44.1 kHz, 0.0839 at 48,
-// 0.0760 at 96, 0.0757 at 192 kHz. This makes 0.569 V at 48 kHz, the machine crash's level, so BLEND keeps the level.
-static constexpr float CRASH_NETWORK_GAIN = 6.78f;
+// The level: as loud as the +-5 V allow, for the hit has to stand up to the other drums. A plain hit at drive 0 (12
+// hits) is 1.23 V RMS over its first 200 ms at 44.1 and 48 kHz, 1.18 at 96, 1.13 at 192 kHz; the limiter takes off
+// 1.0 dB on average there, 3.3 dB at most (48 kHz). It was 0.57 V, and measured as the ear hears it (A-weighted, first
+// 30 ms) 12 dB under Cruise and under the reference crash.
+static constexpr float CRASH_NETWORK_GAIN = 12.48f;
 
 inline const NetworkSpec& networkCrashSpec() {
 	// Lengths: primes, about 8700 samples in all, from 5.6 to 60 ms
@@ -1137,7 +1221,13 @@ inline const NetworkSpec& networkCrashSpec() {
 		3500.0f * CRASH_BAND_UP, 9500.0f * CRASH_BAND_UP,
 		1.0f, 0.06f,                                   // strike: level, T60
 		0.04f, 0.002f, 2.5f,                           // bloom: level, rise, T60
-		0.3f,                                          // direct: the wash
+		0.3f,                                          // direct
+		0.9952623f, 0.25f,                             // hit: +6 dB, T60
+		{{3490.0f, 150.0f, 0.91527f}, {4050.0f, 130.0f, 2.68634f}, {5090.0f, 150.0f, 1.42801f}, {5460.0f, 110.0f, 1.28759f},
+		 {5810.0f, 130.0f, 1.71308f}, {6390.0f, 110.0f, 2.15035f}, {6930.0f, 120.0f, 1.90848f}, {7800.0f, 150.0f, 0.99985f},
+		 {9400.0f, 190.0f, 1.45525f}, {11350.0f, 150.0f, 0.83885f}},
+		{1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f},
+		0.398f,                                        // the ringing 4 dB under the wash
 		CRASH_NETWORK_GAIN};
 	return s;
 }
@@ -1151,7 +1241,7 @@ struct CrashAcoustic {
 	void setSampleRate(float rate) { network.setSampleRate(rate); }
 	void setTuneDecay(float t, float d) { network.setTuneDecay(t, d); }
 	void setTone(float t) { network.setTone(t); }
-	/// BLOOM feeds the network after the hit; WASH is the noise heard directly; the crash has no pings.
+	/// BLOOM feeds the network after the hit; WASH is its wash against its ringing; the crash has no pings.
 	void setAmounts(float bloom, float wash, float ping) { network.setAmounts(bloom, wash); }
 	void hit(float velocity) { network.hit(velocity); sounding = true; }
 	void raiseVelocity(float velocity) { network.raiseVelocity(velocity); }
