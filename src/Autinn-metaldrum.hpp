@@ -6,21 +6,21 @@
 
 /*
 
-    Autinn VCV Rack Plugin
-    Copyright (C) 2026  Nikolai V. Chr.
+	Autinn VCV Rack Plugin
+	Copyright (C) 2026  Nikolai V. Chr.
 
-    This program is free software: you can redistribute it and/or modify
-    it under the terms of the GNU General Public License as published by
-    the Free Software Foundation, either version 3 of the License, or
-    (at your option) any later version.
+	This program is free software: you can redistribute it and/or modify
+	it under the terms of the GNU General Public License as published by
+	the Free Software Foundation, either version 3 of the License, or
+	(at your option) any later version.
 
-    This program is distributed in the hope that it will be useful,
-    but WITHOUT ANY WARRANTY; without even the implied warranty of
-    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    GNU General Public License for more details.
+	This program is distributed in the hope that it will be useful,
+	but WITHOUT ANY WARRANTY; without even the implied warranty of
+	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+	GNU General Public License for more details.
 
-    You should have received a copy of the GNU General Public License
-    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+	You should have received a copy of the GNU General Public License
+	along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 **/
 
@@ -102,7 +102,6 @@ struct MetalDrum : Module {
 	static constexpr float DECAY_MAX = 2.0f;       // to 4x
 	static constexpr float TONE_MAX = 1.0f;        // -1 to 1
 	static constexpr float DRIVE_MAX = 5.0f;       // gain 1 to 6, as Stomp and Punch
-	static constexpr float DRIVE_DEFAULT = 1.0f;
 	static constexpr float BLEND_DEFAULT = 1.0f;   // the modal engine
 	static constexpr float AMOUNT_DEFAULT = 0.5f;  // as designed
 	static constexpr float LIGHT_TIME = 0.2f;      // s, as Stomp
@@ -123,7 +122,7 @@ struct MetalDrum : Module {
 
 	// The knobs, read every CV_DIVIDER samples
 	float tuneKnob = 0.0f, decayKnob = 0.0f, toneKnob = 0.0f, blendKnob = BLEND_DEFAULT;
-	float characterKnob = AMOUNT_DEFAULT, washKnob = AMOUNT_DEFAULT, driveKnob = DRIVE_DEFAULT;
+	float characterKnob = AMOUNT_DEFAULT, washKnob = AMOUNT_DEFAULT, driveKnob = Traits::DRIVE_DEFAULT;
 
 	MetalDrum() {
 		config(NUM_PARAMS, NUM_INPUTS, NUM_OUTPUTS, NUM_LIGHTS);
@@ -133,7 +132,7 @@ struct MetalDrum : Module {
 		configParam(BLEND_PARAM, 0.0f, 1.0f, BLEND_DEFAULT, "Blend", "% acoustic", 0.0f, 100.0f)
 			->description = "0 % = drum machine. 100 % = acoustic.";
 		configParam<AmountQuantity>(CHARACTER_PARAM, 0.0f, 1.0f, AMOUNT_DEFAULT, Traits::characterName(), " dB");
-		configParam<Param3Digits>(DRIVE_PARAM, 0.0f, DRIVE_MAX, DRIVE_DEFAULT, "Drive", "");
+		configParam<Param3Digits>(DRIVE_PARAM, 0.0f, DRIVE_MAX, Traits::DRIVE_DEFAULT, "Drive", "");
 		configParam<AmountQuantity>(WASH_PARAM, 0.0f, 1.0f, AMOUNT_DEFAULT, Traits::washName(), " dB");
 
 		configInput(TRIG_INPUT, "Trigger");

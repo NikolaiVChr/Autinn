@@ -1,26 +1,28 @@
 #pragma once
 #include "Autinn-dsp.hpp"
 #include "Autinn-resampler.hpp"
+#include <vector>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 
 /*
 
-    Autinn VCV Rack Plugin
-    Copyright (C) 2026  Nikolai V. Chr.
+	Autinn VCV Rack Plugin
+	Copyright (C) 2026  Nikolai V. Chr.
 
-    This program is free software: you can redistribute it and/or modify
-    it under the terms of the GNU General Public License as published by
-    the Free Software Foundation, either version 3 of the License, or
-    (at your option) any later version.
+	This program is free software: you can redistribute it and/or modify
+	it under the terms of the GNU General Public License as published by
+	the Free Software Foundation, either version 3 of the License, or
+	(at your option) any later version.
 
-    This program is distributed in the hope that it will be useful,
-    but WITHOUT ANY WARRANTY; without even the implied warranty of
-    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    GNU General Public License for more details.
+	This program is distributed in the hope that it will be useful,
+	but WITHOUT ANY WARRANTY; without even the implied warranty of
+	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+	GNU General Public License for more details.
 
-    You should have received a copy of the GNU General Public License
-    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+	You should have received a copy of the GNU General Public License
+	along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 **/
 
@@ -33,6 +35,8 @@
  *    by a short noise burst (or a pulse, on the rims). Plus a "bloom" (noise fed to the upper resonators after the
  *    strike, as the energy of a real cymbal spreads upwards), a filtered noise layer for density, and a stick tick.
  *    Soft hits are darker.
+ *  - MetalNetwork: a feedback delay network, for the dense metal of a crash. It is Clash's acoustic side
+ *    (CrashAcoustic).
  *
  * After the blend, per voice: CHOKE (a fast fade, as a hand on the cymbal), DRIVE (an anti-aliased tanh) and a soft
  * limiter that keeps the output within +-5 V. BlendVoice holds them, and is what a module plays: CymbalVoice
@@ -344,7 +348,7 @@ struct ModalVoice {
 	/**
 	 * Tune (a frequency ratio) and decay (a time ratio). They act at once, also on a ringing voice, as the knobs of
 	 * Stomp and Punch do: a resonator keeps its state and only turns at another speed, so it bends without a click.
-	 * Worked out again only when they change: a trig and an exp per resonator, measured 0.9 us for the crash's 96 on
+	 * Worked out again only when they change: a trig and an exp per resonator, measured 0.9 us for 96 (the first crash) on
 	 * desktop. With a CV that moves all the time, read every 33 samples, that is 28 ns per sample per voice at 48 kHz.
 	 */
 	void setTuneDecay(float t, float d) {
@@ -386,8 +390,9 @@ struct ModalVoice {
 
 	/**
 	 * The character knobs, as gains: 0 to MAX_AMOUNT, 1 = as the spec. Bloom and wash act at once, ping at the next
-	 * hit. They need the range: measured at 48 kHz, what each one adds is well under the whole sound, so 0 to 2 was
-	 * barely heard (re the whole, in the first 200 ms, 60 ms for the rim, and 0.5 to 1 s later):
+	 * hit. They need the range: measured at 48 kHz (the crash as it was then, resonators), what each one adds is well
+	 * under the whole sound, so 0 to 2 was barely heard (re the whole, in the first 200 ms, 60 ms for the rim, and
+	 * 0.5 to 1 s later):
 	 *   crash bloom -12 / -1 dB, crash wash -12 / -19, ride bloom -22 / -12, ride wash -23 / below -70,
 	 *   ride ping -7 / -8, rim wires (wash) -4, rim body (ping) -3.
 	 */
@@ -542,6 +547,195 @@ struct ModalVoice {
 
 		if (--silentAfter <= 0) clear();
 		return out * spec->outputGain;
+	}
+};
+
+// ---------------------------------------------------------------------------------------------------- network
+
+/// The delay network's design: see MetalNetwork.
+struct NetworkSpec {
+	float lengths[8];        // the delay lines, in samples at NETWORK_RATE and at Tune 0
+	float t60;               // s: how long the network rings (DECAY scales it)
+	float lowHz, highHz;     // the band it is fed with and heard in (TONE moves it, an octave each way)
+	float strikeLevel;       // the noise at a hit, into the network: loud at once, as a real crash is from its first
+	float strikeT60;         // millisecond; s: it fades out over this. (A 2 ms burst stood out as a click and hit the
+	                         // limiter; a separate stick sound, of noise, a pulse, wood or a tink, did not sound right.)
+	float bloomLevel;        // noise fed after the hit (BLOOM scales it)
+	float bloomRiseSec, bloomT60;
+	float direct;            // the excitation heard directly, besides the network: the wash (WASH scales it)
+	float outputGain;
+};
+
+static constexpr float NETWORK_RATE = 48000.0f;   // the lengths are in samples at this rate
+static constexpr float NETWORK_RANGE = 2.0f;      // Tune moves the network an octave each way; past it the lines stay
+static constexpr int NETWORK_LINES = 8;
+
+/**
+ * A crash's metal: eight delay lines that feed each other (a feedback delay network, mixed by an 8 x 8 Hadamard,
+ * which keeps the energy). Together they ring as about 0.17 resonances per Hz: some 2000 sharp lines between 2 and
+ * 16 kHz, each ringing as long as the whole. That is what a real crash has and a resonator bank cannot afford:
+ * measured on a reference crash, 2555 lines standing 12 dB or more above the noise around them, all fading at
+ * 12 to 14 dB a second; today's 96 resonators gave 748, mostly low, which is what made it a bell.
+ * A noise burst strikes it and a bloom of noise keeps feeding it, band-passed; the band is also what is heard.
+ * Tune changes the lengths: fractional, through a first-order allpass in each line (Thiran), so a line keeps its
+ * level whatever the fraction (linear interpolation would have damped the highs on every pass, so the ring time
+ * would have changed with the tune). Every line's loss is set from its length so all ring with the same T60.
+ */
+struct MetalNetwork {
+	const NetworkSpec* spec = nullptr;
+	float sampleRate = 48000.0f;
+	float tune = 1.0f, decay = 1.0f, tone = 0.0f, bloomAmount = 1.0f, washAmount = 1.0f;
+	std::vector<float> line[NETWORK_LINES];
+	int pos[NETWORK_LINES] = {};
+	int whole[NETWORK_LINES] = {};                  // the integer part of each delay
+	float eta[NETWORK_LINES] = {};                  // its allpass coefficient: the fraction
+	float apIn[NETWORK_LINES] = {}, apOut[NETWORK_LINES] = {};
+	float loss[NETWORK_LINES] = {};
+	rack::dsp::BiquadFilter inLow1, inLow2, inHigh, outLow, outHigh;
+	WhiteNoise noise;
+	float noiseScale = 1.0f;                        // noise power per Hz the same at every rate
+	float strikeEnvelope = 0.0f, strikeFall = 0.0f, hitVelocity = 0.0f;
+	float bloomCharge = 0.0f, bloomLevel = 0.0f, bloomRise = 0.0f, bloomFall = 0.0f;
+	long silentAfter = 0;
+	bool sounding = false;
+
+	void init(const NetworkSpec* s, float rate, uint32_t seed) {
+		spec = s;
+		noise.seed(seed);
+		setSampleRate(rate);
+	}
+
+	/// Sizes the lines for this rate and the whole tune range: allocates, so not for every sample.
+	void setSampleRate(float rate) {
+		sampleRate = rate;
+		for (int i = 0; i < NETWORK_LINES; i++) {
+			line[i].assign(size_t(spec->lengths[i] * (rate / NETWORK_RATE) * NETWORK_RANGE) + 4, 0.0f);
+			pos[i] = 0;
+			apIn[i] = apOut[i] = 0.0f;
+		}
+		noiseScale = std::sqrt(rate / NETWORK_RATE);
+		bloomRise = std::exp(-1.0f / (spec->bloomRiseSec * rate));
+		strikeFall = t60ToMultiplier(spec->strikeT60, rate);
+		applyTuneDecay(tune, decay);
+		applyTone(tone);
+		sounding = false;
+	}
+
+	void setTuneDecay(float t, float d) {
+		if (t != tune || d != decay) applyTuneDecay(t, d);
+	}
+
+	void applyTuneDecay(float t, float d) {
+		tune = t;
+		decay = d;
+		const float ratio = std::max(1.0f / NETWORK_RANGE, std::min(NETWORK_RANGE, t));
+		for (int i = 0; i < NETWORK_LINES; i++) {
+			const float length = spec->lengths[i] * (sampleRate / NETWORK_RATE) / ratio;
+			// Thiran: the allpass is best with its fraction between 0.5 and 1.5
+			whole[i] = std::max(1, int(length - 0.5f));
+			const float fraction = length - float(whole[i]);
+			eta[i] = (1.0f - fraction) / (1.0f + fraction);
+			loss[i] = std::pow(10.0f, -3.0f * length / (spec->t60 * d * sampleRate));
+		}
+		bloomFall = t60ToMultiplier(spec->bloomT60 * d, sampleRate);
+		applyTone(tone);
+	}
+
+	void setTone(float t) {
+		if (t != tone) applyTone(t);
+	}
+
+	void applyTone(float t) {
+		tone = t;
+		const float shift = std::max(1.0f / NETWORK_RANGE, std::min(NETWORK_RANGE, tune)) * std::pow(2.0f, t);
+		const float top = NYQUIST_FADE_END * sampleRate;
+		const float low = std::min(spec->lowHz * shift, top), high = std::min(spec->highHz * shift, top);
+		inLow1.setParameters(rack::dsp::BiquadFilter::HIGHPASS, low / sampleRate, 0.707f, 1.0f);
+		inLow2.setParameters(rack::dsp::BiquadFilter::HIGHPASS, low / sampleRate, 0.707f, 1.0f);
+		inHigh.setParameters(rack::dsp::BiquadFilter::LOWPASS, high / sampleRate, 0.707f, 1.0f);
+		outLow.setParameters(rack::dsp::BiquadFilter::HIGHPASS, std::min(0.8f * low, top) / sampleRate, 0.707f, 1.0f);
+		outHigh.setParameters(rack::dsp::BiquadFilter::LOWPASS, std::min(1.2f * high, top) / sampleRate, 0.707f, 1.0f);
+	}
+
+	/// BLOOM and WASH, as gains (1 = as designed)
+	void setAmounts(float bloom, float wash) {
+		bloomAmount = bloom;
+		washAmount = wash;
+	}
+
+	void hit(float velocity) {
+		hitVelocity = velocity;
+		strikeEnvelope = std::max(strikeEnvelope, velocity);
+		bloomCharge = std::min(bloomCharge + velocity, BLOOM_MAX_CHARGE);
+		silentAfter = long((spec->t60 + spec->bloomT60) * decay * 1.5f * sampleRate);
+		sounding = true;
+	}
+
+	void raiseVelocity(float velocity) {
+		if (!sounding || velocity <= hitVelocity + RAISE_STEP) return;
+		strikeEnvelope *= velocity / hitVelocity;
+		bloomCharge = std::min(bloomCharge + (velocity - hitVelocity), BLOOM_MAX_CHARGE);
+		hitVelocity = velocity;
+	}
+
+	/// A hit during a choke: everything ringing turned down by g
+	void scale(float g) {
+		for (int i = 0; i < NETWORK_LINES; i++) {
+			for (float& v : line[i]) v *= g;
+			apIn[i] *= g;
+			apOut[i] *= g;
+		}
+		bloomCharge *= g;
+		bloomLevel *= g;
+		strikeEnvelope *= g;
+	}
+
+	void clear() {
+		for (int i = 0; i < NETWORK_LINES; i++) {
+			std::fill(line[i].begin(), line[i].end(), 0.0f);
+			apIn[i] = apOut[i] = 0.0f;
+		}
+		inLow1.reset(); inLow2.reset(); inHigh.reset(); outLow.reset(); outHigh.reset();
+		bloomCharge = bloomLevel = strikeEnvelope = 0.0f;
+		sounding = false;
+	}
+
+	inline float process() {
+		float x = spec->strikeLevel * strikeEnvelope * noise.next();
+		strikeEnvelope *= strikeFall;
+		bloomLevel = bloomLevel * bloomRise + bloomCharge * (1.0f - bloomRise);
+		bloomCharge *= bloomFall;
+		x += spec->bloomLevel * bloomAmount * bloomLevel * noise.next();
+		x = inHigh.process(inLow2.process(inLow1.process(x * noiseScale)));
+
+		float a[NETWORK_LINES];
+		float heard = 0.0f;
+		for (int i = 0; i < NETWORK_LINES; i++) {
+			const int size = int(line[i].size());
+			int r = pos[i] - whole[i];
+			if (r < 0) r += size;
+			const float in = line[i][r];
+			const float out = eta[i] * in + apIn[i] - eta[i] * apOut[i];   // the fraction
+			apIn[i] = in;
+			apOut[i] = out;
+			a[i] = out;
+			heard += (i & 1) ? -out : out;
+		}
+		// Hadamard 8, then 1 / sqrt(8): lossless mixing
+		for (int h = 1; h < NETWORK_LINES; h *= 2)
+			for (int i = 0; i < NETWORK_LINES; i += 2 * h)
+				for (int j = i; j < i + h; j++) {
+					const float u = a[j], v = a[j + h];
+					a[j] = u + v;
+					a[j + h] = u - v;
+				}
+		for (int i = 0; i < NETWORK_LINES; i++) {
+			line[i][pos[i]] = loss[i] * a[i] * 0.35355339f + x;
+			if (++pos[i] == int(line[i].size())) pos[i] = 0;
+		}
+		const float y = outHigh.process(outLow.process(heard * 0.25f + spec->direct * washAmount * x)) * spec->outputGain;
+		if (--silentAfter <= 0) clear();
+		return y;
 	}
 };
 
@@ -859,7 +1053,8 @@ static constexpr float RIDE_PLAIN_VELOCITY = 0.55f;
 // hit (velocity 1; Cruise RIDE_PLAIN_VELOCITY) with DRIVE at 0 is 0.58 V RMS over its first 200 ms for the crash,
 // 0.53 V for the ride, and 0.50 V over 60 ms for the rim (modal: the mean of 20 hits). Its peaks then stay at about
 // 4 V, the limiter's knee (see SoftLimiter): of 360 such hits (40 seeds, blends 0, 0.5 and 1) it acted on 4, taking
-// off 0.07 dB at most. The highest peaks: crash 4.18 V, ride 4.46 V, rim 4.00 V. (Before the squares used MinBlep it
+// off 0.07 dB at most. The highest peaks: crash 4.18 V, ride 4.46 V, rim 4.00 V. (Measured with the crash's first,
+// resonator design; Clash's network is measured where it is set, at CRASH_NETWORK_GAIN.) (Before the squares used MinBlep it
 // was none of 360: a minimum-phase step puts all its ringing after the edge, so the same spectrum peaks a little
 // higher.) The rim is set by the machine rim's peak: gated, it is so short that matching the others' RMS would have
 // peaked at 5.7 V. Accents and DRIVE go above this, into the limiter.
@@ -888,12 +1083,6 @@ inline const MachineSpec& machineRideSpec() {
 	return s;
 }
 
-inline const ModalSpec& modalCrashSpec() {
-	static const ModalSpec s = {96, 420.0f, 18000.0f, 4500.0f, 1.4f, 0.06f, 3.0f, 0.42f, 0.0022f, false,
-		1.2f, 0.08f, 2.2f, 7500.0f, 0.9f, 1.6f, 1.6f, 2000.0f, 14000.0f, 0.0f, 0.01f, 3000.0f, 9000.0f,
-		{}, 0, 0.0f, 0.0f, 0.646f, 0x5eed1234u, 0.0f, 0.0f};
-	return s;
-}
 inline const ModalSpec& modalRideSpec() {
 	static const ModalSpec s = {80, 350.0f, 14000.0f, 4800.0f, 1.0f, 0.15f, 5.5f * RIDE_DECAY, 0.45f, 0.0012f, false,
 		0.25f, 0.05f, 2.5f * RIDE_DECAY, 7500.0f, 0.9f, 0.8f * RIDE_WASH, 0.5f, 3500.0f, 12000.0f, 2.0f, 0.004f, 3000.0f, 9000.0f,
@@ -926,19 +1115,64 @@ inline const ModalSpec& modalRimSpec() {
 	return s;
 }
 
-inline const ModalTable& modalCrashTable() { static const ModalTable t(modalCrashSpec()); return t; }
 inline const ModalTable& modalRideTable() { static const ModalTable t(modalRideSpec()); return t; }
 inline const ModalTable& machineRimTable() { static const ModalTable t(machineRimSpec()); return t; }
 inline const ModalTable& modalRimTable() { static const ModalTable t(modalRimSpec()); return t; }
 
+// Clash's acoustic side: the delay network alone, chosen by ear in steps. A resonator bank under it, at 15 % of the
+// power, brought the bell back; the network alone, with its lines as long as at Tune 0 and only its band moved up 10
+// semitones, did not (shortening the lines to tune up thins the resonances: at +10, 1413 against 1866). Then a strike
+// that is loud at once: the first hit sounded right, hits after it vary, as each strike is new noise (kept so: a real
+// cymbal never sounds the same twice; over 8 hits 1 dB in level, up to 7 dB in single third-octave bands).
+static constexpr float CRASH_BAND_UP = 1.7817974f;   // +10 semitones
+// Measured at gain 1 (velocity 1, drive 0, 10 hits), RMS over the first 200 ms: 0.0829 V at 44.1 kHz, 0.0839 at 48,
+// 0.0760 at 96, 0.0757 at 192 kHz. This makes 0.569 V at 48 kHz, the machine crash's level, so BLEND keeps the level.
+static constexpr float CRASH_NETWORK_GAIN = 6.78f;
+
+inline const NetworkSpec& networkCrashSpec() {
+	// Lengths: primes, about 8700 samples in all, from 5.6 to 60 ms
+	static const NetworkSpec s = {
+		{167.0f * 1.6f, 293.0f * 1.6f, 461.0f * 1.6f, 659.0f * 1.6f, 887.0f * 1.6f, 1151.0f * 1.6f, 1451.0f * 1.6f, 1787.0f * 1.6f},
+		3.3f,                                          // T60
+		3500.0f * CRASH_BAND_UP, 9500.0f * CRASH_BAND_UP,
+		1.0f, 0.06f,                                   // strike: level, T60
+		0.04f, 0.002f, 2.5f,                           // bloom: level, rise, T60
+		0.3f,                                          // direct: the wash
+		CRASH_NETWORK_GAIN};
+	return s;
+}
+
+/// Clash's acoustic side, as an engine of BlendVoice: the delay network.
+struct CrashAcoustic {
+	MetalNetwork network;
+	bool sounding = false;
+
+	void init(float rate, uint32_t seed) { network.init(&networkCrashSpec(), rate, seed); }
+	void setSampleRate(float rate) { network.setSampleRate(rate); }
+	void setTuneDecay(float t, float d) { network.setTuneDecay(t, d); }
+	void setTone(float t) { network.setTone(t); }
+	/// BLOOM feeds the network after the hit; WASH is the noise heard directly; the crash has no pings.
+	void setAmounts(float bloom, float wash, float ping) { network.setAmounts(bloom, wash); }
+	void hit(float velocity) { network.hit(velocity); sounding = true; }
+	void raiseVelocity(float velocity) { network.raiseVelocity(velocity); }
+	void scale(float g) { network.scale(g); }
+	void clear() { network.clear(); sounding = false; }
+	inline float process() {
+		const float y = network.process();
+		sounding = network.sounding;
+		return y;
+	}
+};
+
 using CymbalVoice = BlendVoice<MachineVoice, ModalVoice>;
 using RimVoice = BlendVoice<ModalVoice, ModalVoice>;
+using ClashVoice = BlendVoice<MachineVoice, CrashAcoustic>;
 
 // A voice of each drum, ready to play. Two seeds: the machine's oscillator phases (or the machine rim's noise) and
 // the modal engine's noise.
-inline void initClash(CymbalVoice& v, float rate, uint32_t seedA, uint32_t seedB) {
+inline void initClash(ClashVoice& v, float rate, uint32_t seedA, uint32_t seedB) {
 	v.a.init(&machineCrashSpec(), rate, seedA);
-	v.b.init(&modalCrashSpec(), &modalCrashTable(), rate, seedB);
+	v.b.init(rate, seedB);
 	v.setSampleRate(rate);
 }
 inline void initCruise(CymbalVoice& v, float rate, uint32_t seedA, uint32_t seedB) {

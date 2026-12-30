@@ -432,7 +432,7 @@ private:
 
     float antiderivative(const float x) const {
         const float absX = std::abs(x);
-        if (absX >= CLAMP) {
+        if (!(absX < CLAMP)) {   // also NaN: it must not reach the table index below
             return absX + t->clampOffset;
         }
         const float h = CLAMP / TABLE_SIZE;

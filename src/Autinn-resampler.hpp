@@ -2,6 +2,26 @@
 #include <rack.hpp>
 
 /*
+
+	Autinn VCV Rack Plugin
+	Copyright (C) 2026  Nikolai V. Chr.
+
+	This program is free software: you can redistribute it and/or modify
+	it under the terms of the GNU General Public License as published by
+	the Free Software Foundation, either version 3 of the License, or
+	(at your option) any later version.
+
+	This program is distributed in the hope that it will be useful,
+	but WITHOUT ANY WARRANTY; without even the implied warranty of
+	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+	GNU General Public License for more details.
+
+	You should have received a copy of the GNU General Public License
+	along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+**/
+
+/*
  * Drop-in replacements for Rack's dsp::Upsampler and dsp::Decimator (float), using the same kernel and giving the
  * same result. They are faster in exchange for using twice the memory for history, which matters when many
  * instances run per sample: measured 1.4x to 3.5x, more for longer kernels.
@@ -107,6 +127,8 @@ struct FastDecimator {
  * whole chain (upsampler, ADAA, this) delays by a whole number of samples: measured with an impulse, 15.000 with
  * this and 15.250 with FastDecimator<2, 16>, symmetric about 15 to 5e-8. A dry signal can then be delayed to line
  * up with the driven one exactly, at all frequencies; no plain delay can match 15.25.
+ * In 2x samples: upsampler 15.5, ADAA 0.5, this QUALITY - 1, and its newest input is half a sample after the
+ * voice's, which takes one off: (15.5 + 0.5 + 15 - 1) / 2 = 15.
  */
 template <int QUALITY>
 struct OddDecimator2 {
