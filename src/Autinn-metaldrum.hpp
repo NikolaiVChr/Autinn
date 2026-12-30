@@ -121,13 +121,13 @@ struct MetalDrum : Module {
 	float lightDecay = 0.0f;
 
 	// The knobs, read every CV_DIVIDER samples
-	float tuneKnob = 0.0f, decayKnob = 0.0f, toneKnob = 0.0f, blendKnob = BLEND_DEFAULT;
+	float tuneKnob = 0.0f, decayKnob = Traits::DECAY_DEFAULT, toneKnob = 0.0f, blendKnob = BLEND_DEFAULT;
 	float characterKnob = AMOUNT_DEFAULT, washKnob = AMOUNT_DEFAULT, driveKnob = Traits::DRIVE_DEFAULT;
 
 	MetalDrum() {
 		config(NUM_PARAMS, NUM_INPUTS, NUM_OUTPUTS, NUM_LIGHTS);
 		configParam(TUNE_PARAM, -TUNE_RANGE, TUNE_RANGE, 0.0f, "Tune", " semitones");
-		configParam(DECAY_PARAM, DECAY_MIN, DECAY_MAX, 0.0f, "Decay", "x", 2.0f);
+		configParam(DECAY_PARAM, DECAY_MIN, DECAY_MAX, Traits::DECAY_DEFAULT, "Decay", "x", 2.0f);
 		configParam(TONE_PARAM, -TONE_MAX, TONE_MAX, 0.0f, "Tone", "%", 0.0f, 100.0f);
 		configParam(BLEND_PARAM, 0.0f, 1.0f, BLEND_DEFAULT, "Blend", "% acoustic", 0.0f, 100.0f)
 			->description = "0 % = drum machine. 100 % = acoustic.";

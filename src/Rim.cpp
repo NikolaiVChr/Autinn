@@ -27,6 +27,7 @@
 struct EdgyTraits {
 	using Voice = metal::RimVoice;
 	static constexpr bool HAS_CHOKE = false;
+	static constexpr float DECAY_DEFAULT = 0.0f;   // the knob is in octaves: 1x
 	static constexpr float DRIVE_DEFAULT = 1.0f;
 	static constexpr bool ACCENT_AS_VELOCITY = false;
 	static float plainVelocity() { return 1.0f; }
