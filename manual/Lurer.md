@@ -7,8 +7,11 @@ Send a trigger into the trigger input. Polyphonic: each trigger channel plays it
 * Sweep and pitch decay: How far, and how fast, the pitch falls after the hit.
 * Snappy: Amount of snare rattle.
 * Drive: Saturation.
+* Blend: From the drum machine snare (0 %) to an acoustic one (100 %).
+
+Towards acoustic, Sweep and pitch decay only bend the head a little, and Snappy is the snare wires.
 
 CV inputs:
 
 * Accent: 0 to 10 V. Hits harder: more rattle and more drive. Set for each hit, so send it with the trigger.
-* Decay, Sweep, Snap, Pitch decay and Drive: Added to their knobs. 10 V turns a knob through its whole range.
+* Decay, Sweep, Snap, Pitch decay, Drive and Blend: Added to their knobs. 10 V turns a knob through its whole range.

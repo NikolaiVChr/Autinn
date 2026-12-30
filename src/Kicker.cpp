@@ -1,5 +1,6 @@
 #include "Autinn.hpp"
 #include "Autinn-dsp.hpp"
+#include "Autinn-drumhead.hpp"
 #include <cmath>
 #include <algorithm>
 
@@ -31,6 +32,7 @@ struct Kicker : Module {
         CLICK_PARAM, // Transient Level
         DRIVE_PARAM,
         PITCH_DECAY_PARAM,
+        BLEND_PARAM, // Machine to acoustic
         NUM_PARAMS
     };
     enum InputIds {
@@ -42,6 +44,7 @@ struct Kicker : Module {
         CLICK_CV_INPUT,
         PITCH_DECAY_CV_INPUT,
         DRIVE_CV_INPUT,
+        BLEND_CV_INPUT,
         NUM_INPUTS
     };
     enum OutputIds {
@@ -76,6 +79,7 @@ struct Kicker : Module {
     float clickCv[MAX_CHANNELS] = {};     // V
     float pitchDecayCv[MAX_CHANNELS] = {};// V
     float driveCv[MAX_CHANNELS] = {};     // V
+    float blendCv[MAX_CHANNELS] = {};     // V
 
     float vcaDecayCoeff[MAX_CHANNELS] = {};
     float envBlend[MAX_CHANNELS] = {};
@@ -83,6 +87,11 @@ struct Kicker : Module {
     float clickLevel[MAX_CHANNELS] = {};
     float pitchDecayCoeff[MAX_CHANNELS] = {};
     float drive[MAX_CHANNELS] = {};
+
+    // The acoustic side. It only runs with BLEND above 0; at 0 the sums are the same as before there was a BLEND.
+    drumhead::Morph morph[MAX_CHANNELS];
+    drumhead::KickHead head[MAX_CHANNELS];
+    float sweepAmount[MAX_CHANNELS] = {};   // SWEEP with its CV
 
     static constexpr float DECAY_MIN = 0.1f;
     static constexpr float DECAY_MAX = 0.8f;
@@ -101,6 +110,7 @@ struct Kicker : Module {
     float driveKnob = 0.0f;
     float decayKnob = 0.2f;
     float pitchDecayKnob = 0.035f;
+    float blendKnob = 0.0f;
     float sampleRate = 44100.0f;
     float clickAlpha = 0.0f;
 
@@ -113,6 +123,9 @@ struct Kicker : Module {
         configParam<Param3Digits>(DRIVE_PARAM, 0.0f, DRIVE_MAX, 1.0f, "Drive", ""); // 0 to 5x gain
         configParam<Param3Digits>(PITCH_DECAY_PARAM, PITCH_DECAY_MIN, PITCH_DECAY_MAX, 0.035f, "Pitch Decay", " ms",0,1000);
 
+        configParam(BLEND_PARAM, 0.0f, 1.0f, 0.0f, "Blend", "% acoustic", 0.0f, 100.0f)
+            ->description = "0 % = drum machine. 100 % = acoustic.";
+
         configInput(TRIG_INPUT, "Trigger");
         configInput(VOCT_INPUT, "V/Oct");
         configInput(ACCENT_INPUT, "Accent amount");
@@ -121,12 +134,16 @@ struct Kicker : Module {
         configInput(CLICK_CV_INPUT, "Click CV");
         configInput(PITCH_DECAY_CV_INPUT, "Pitch Decay CV");
         configInput(DRIVE_CV_INPUT, "Drive CV");
+        configInput(BLEND_CV_INPUT, "Blend CV");
         configOutput(AUDIO_OUTPUT, "Audio");
 
         for (int i = 0; i < 16; i++) {
             // A seed of its own for every channel and every module: with fixed seeds, two Stomp modules hit by the
             // same trigger made exactly the same noise, as the noise only runs while the drum sounds.
             noise[i].seed(random::u32());
+        }
+        for (int i = 0; i < MAX_CHANNELS; i++) {
+            head[i].noise.seed(random::u32());
         }
     }
 
@@ -144,6 +161,8 @@ struct Kicker : Module {
             clickCv[c] = 0.0f;
             pitchDecayCv[c] = 0.0f;
             driveCv[c] = 0.0f;
+            blendCv[c] = 0.0f;
+            head[c].clear();
             outputs[AUDIO_OUTPUT].setVoltage(0.0f, c);
         }
     }
@@ -174,6 +193,20 @@ struct Kicker : Module {
         pitchDecayCoeff[c] = std::exp(-1.0f / (decayValPitch * sampleRate));
     }
 
+    /// BLEND and what the acoustic side needs of the other knobs
+    void blendSettings(int c) {
+        morph[c].set(knobPlusCv(blendKnob, blendCv[c], 0.0f, 1.0f), drumhead::KickHead::BODY_LEVEL);
+        if (morph[c].amount > 0.0f) {
+            const float decay = knobPlusCv(decayKnob, decayCv[c], DECAY_MIN, DECAY_MAX);
+            sweepAmount[c] = knobPlusCv(sweepKnob, sweepCv[c], 0.0f, SWEEP_MAX);
+            head[c].setSampleRate(sampleRate);
+            // The machine's body falls with its vca envelope, or with that squared: twice as fast
+            head[c].setTimes(morph[c], decay, decay * (0.5f + 0.5f * envBlend[c]),
+                    knobPlusCv(pitchDecayKnob, pitchDecayCv[c], PITCH_DECAY_MIN, PITCH_DECAY_MAX));
+        }
+        else if (head[c].sounding()) head[c].clear();   // or its tail would come back when BLEND does
+    }
+
     /// Every CV of channel c, then voice
     void readCvs(int c) {
         decayCv[c] = finitePolyVoltage(DECAY_CV_INPUT, c);
@@ -181,11 +214,46 @@ struct Kicker : Module {
         clickCv[c] = finitePolyVoltage(CLICK_CV_INPUT, c);
         pitchDecayCv[c] = finitePolyVoltage(PITCH_DECAY_CV_INPUT, c);
         driveCv[c] = finitePolyVoltage(DRIVE_CV_INPUT, c);
+        blendCv[c] = finitePolyVoltage(BLEND_CV_INPUT, c);
         voiceSettings(c);
+        blendSettings(c);
     }
 
+    float blended(int c, float dt);
     void process(const ProcessArgs &args) override;
 };
+
+/// One sample of a voice with BLEND above 0. The first part is the machine as in process(), which is kept apart and
+/// as it was: with this in the middle of it, the compiler ordered its sums differently, and old patches came out
+/// different, 96 dB down. Now they are the same bit for bit with clang, and to the last bit (-154 dB) with gcc.
+float Kicker::blended(int c, float dt) {
+    ampEnv[c] *= vcaDecayCoeff[c];
+    pitchEnv[c] *= pitchDecayCoeff[c];
+
+    if (ampEnv[c] <= 0.001f && pitchEnv[c] <= 0.001f && !head[c].sounding()) {
+        ampEnv[c] = 0.0f;
+        pitchEnv[c] = 0.0f;
+        activeState[c] = false;
+        return 0.0f;
+    }
+
+    const float voct = inputs[VOCT_INPUT].getPolyVoltage(c);
+    const float sweepOctaves = head[c].pitch(morph[c], pitchEnv[c] * pitchEnv[c] * sweepDepthOct[c], sweepAmount[c]);
+    const float freq = baseFreq * std::exp2f(voct + sweepOctaves);
+    phase[c] += freq * dt;
+    if (phase[c] >= 1.0f) phase[c] -= 1.0f;
+    const float body = sin(phase[c] * 2.0f * M_PI);
+
+    const float white = noise[c].next() * noiseGain;
+    lastClickFilter[c] += clickAlpha * (white - lastClickFilter[c]);
+    const float pEnv2 = pitchEnv[c] * pitchEnv[c];
+    const float clickAmount = clickLevel[c] * (1.0f + 0.5f * accent[c]);
+    const float click = (white - lastClickFilter[c]) * pEnv2 * pEnv2 * clickAmount;
+
+    // From here the head: see Autinn-drumhead.hpp
+    const float mix = head[c].process(morph[c], body, freq, click, clickAmount);
+    return tanh_fast_low(mix * drive[c] * (1.0f + accent[c])) * 5.0f;
+}
 
 void Kicker::process(const ProcessArgs &args) {
     if (!outputs[AUDIO_OUTPUT].isConnected()) return;
@@ -207,6 +275,7 @@ void Kicker::process(const ProcessArgs &args) {
         driveKnob = params[DRIVE_PARAM].getValue();
         decayKnob = params[VOL_DECAY_PARAM].getValue();
         pitchDecayKnob = params[PITCH_DECAY_PARAM].getValue();
+        blendKnob = params[BLEND_PARAM].getValue();
         sampleRate = args.sampleRate;
 
         float clickCutoffFreq = 1750.0f;// 1000=wood/knock, 2500=synth click.
@@ -234,6 +303,10 @@ void Kicker::process(const ProcessArgs &args) {
             accent[c] = 0.0f;
             // The hit starts with the CVs as they are now
             readCvs(c);
+            if (morph[c].amount > 0.0f) {
+                phase[c] *= 1.0f - morph[c].amount;   // a head starts from rest, with the beater's slap for the punch
+                head[c].hit();
+            }
         }
         if (catchLeft[c] > 0.0f) {
             catchLeft[c] -= dt;
@@ -243,6 +316,10 @@ void Kicker::process(const ProcessArgs &args) {
 
         if (!activeState[c]) {
             outputs[AUDIO_OUTPUT].setVoltage(0.0f, c);
+            continue;
+        }
+        if (morph[c].amount > 0.0f) {
+            outputs[AUDIO_OUTPUT].setVoltage(blended(c, dt), c);
             continue;
         }
 
@@ -362,14 +439,20 @@ struct KickerWidget : ModuleWidget {
                 });
         addParam(driveKnob);
 
-        // Row 2: TRIG, ACCENT
+        // Row 2: TRIG, ACCENT, BLEND
         addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[0], ROW_Y[1]), module, Kicker::TRIG_INPUT));
         addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[1], ROW_Y[1]), module, Kicker::ACCENT_INPUT));
+        auto* blendKnob = createParamCentered<AutinnArcSmallKnob>(Vec(COLUMN_X[3], ROW_Y[1]), module, Kicker::BLEND_PARAM);
+        blendKnob->setModulation(Kicker::BLEND_CV_INPUT, [](float cv, float val, float att) {
+                    return knobPlusCv(val, cv, 0.0f, 1.0f);
+                });
+        addParam(blendKnob);
 
-        // Row 3: CVs for SWEEP, CLICK, P.DECAY, under their knobs
+        // Row 3: CVs for SWEEP, CLICK, P.DECAY and BLEND, under their knobs
         addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[0], ROW_Y[2]), module, Kicker::SWEEP_CV_INPUT));
         addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[1], ROW_Y[2]), module, Kicker::CLICK_CV_INPUT));
         addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[2], ROW_Y[2]), module, Kicker::PITCH_DECAY_CV_INPUT));
+        addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[3], ROW_Y[2]), module, Kicker::BLEND_CV_INPUT));
 
         // Row 4: V/OCT, DECAY CV, and DRIVE CV under its knob
         addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[0], ROW_Y[3]), module, Kicker::VOCT_INPUT));

@@ -1,5 +1,6 @@
 #include "Autinn.hpp"
 #include "Autinn-dsp.hpp"
+#include "Autinn-drumhead.hpp"
 #include <cmath>
 #include <algorithm>
 
@@ -31,6 +32,7 @@ struct Snare : Module {
         SNAP_PARAM,
         DRIVE_PARAM,
         PITCH_DECAY_PARAM,
+        BLEND_PARAM, // Machine to acoustic
         NUM_PARAMS
     };
     enum InputIds {
@@ -42,6 +44,7 @@ struct Snare : Module {
         SWEEP_CV_INPUT,
         PITCH_DECAY_CV_INPUT,
         DRIVE_CV_INPUT,
+        BLEND_CV_INPUT,
         NUM_INPUTS
     };
     enum OutputIds {
@@ -76,6 +79,7 @@ struct Snare : Module {
     float sweepKnob = 0.2f;
     float driveKnob = 1.0f;
     float pitchDecayKnob = 0.04f;
+    float blendKnob = 0.0f;
     float sampleTime = 1.0f / 44100.0f;
 
     // The accent CV of a hit. Each voice keeps reading it for CATCH_TIME after its trigger, then holds it for the rest
@@ -89,6 +93,7 @@ struct Snare : Module {
     float sweepCv[MAX_CHANNELS] = {};     // V
     float pitchDecayCv[MAX_CHANNELS] = {};// V
     float driveCv[MAX_CHANNELS] = {};     // V
+    float blendCv[MAX_CHANNELS] = {};     // V
 
     // What each voice plays with: the knobs plus its CVs, from voiceSettings().
     float bodyCoeff[MAX_CHANNELS] = {};
@@ -97,6 +102,10 @@ struct Snare : Module {
     float sweepDepth[MAX_CHANNELS] = {};      // Hz
     float pitchDecayCoeff[MAX_CHANNELS] = {};
     float drive[MAX_CHANNELS] = {};
+
+    // The acoustic side. It only runs with BLEND above 0; at 0 the sums are the same as before there was a BLEND.
+    drumhead::Morph morph[MAX_CHANNELS];
+    drumhead::SnareHead head[MAX_CHANNELS];
 
     static constexpr float DECAY_MIN = 0.05f;
     static constexpr float DECAY_MAX = 0.8f;
@@ -117,6 +126,9 @@ struct Snare : Module {
         configParam<Param3Digits>(DRIVE_PARAM, 0.0f, DRIVE_MAX, 1.0f, "Drive", "");
         configParam<Param3Digits>(PITCH_DECAY_PARAM, PITCH_DECAY_MIN, PITCH_DECAY_MAX, 0.040f, "Pitch Decay", " ms",0,1000);
 
+        configParam(BLEND_PARAM, 0.0f, 1.0f, 0.0f, "Blend", "% acoustic", 0.0f, 100.0f)
+            ->description = "0 % = drum machine. 100 % = acoustic.";
+
         configInput(TRIG_INPUT, "Trigger");
         configInput(VOCT_INPUT, "V/Oct");
         configInput(ACCENT_INPUT, "Accent amount");
@@ -125,12 +137,16 @@ struct Snare : Module {
         configInput(SWEEP_CV_INPUT, "Sweep CV");
         configInput(PITCH_DECAY_CV_INPUT, "Pitch Decay CV");
         configInput(DRIVE_CV_INPUT, "Drive CV");
+        configInput(BLEND_CV_INPUT, "Blend CV");
         configOutput(AUDIO_OUTPUT, "Audio");
 
         for (int i = 0; i < 16; i++) {
             // A seed of its own for every channel and every module: with fixed seeds, two Punch modules hit by the
             // same trigger made exactly the same noise, as the noise only runs while the drum sounds.
             noise[i].seed(random::u32());
+        }
+        for (int i = 0; i < MAX_CHANNELS; i++) {
+            head[i].noise.seed(random::u32());
         }
     }
 
@@ -148,6 +164,8 @@ struct Snare : Module {
             sweepCv[c] = 0.0f;
             pitchDecayCv[c] = 0.0f;
             driveCv[c] = 0.0f;
+            blendCv[c] = 0.0f;
+            head[c].clear();
             outputs[AUDIO_OUTPUT].setVoltage(0.0f, c);
             wireFilter[c].reset();
         }
@@ -171,11 +189,20 @@ struct Snare : Module {
         noiseCoeff[c] = clamp(noiseCoeff[c], 0.0f, 1.0f);
 
         snapLevel[c] = knobPlusCv(snapKnob, snapCv[c], 0.0f, SNAP_MAX);
-        sweepDepth[c] = knobPlusCv(sweepKnob, sweepCv[c], 0.0f, SWEEP_MAX) * SWEEP_HZ;
+        const float sweep = knobPlusCv(sweepKnob, sweepCv[c], 0.0f, SWEEP_MAX);
+        sweepDepth[c] = sweep * SWEEP_HZ;
         drive[c] = 1.0f + knobPlusCv(driveKnob, driveCv[c], 0.0f, DRIVE_MAX);
 
         const float pitchDecaySeconds = knobPlusCv(pitchDecayKnob, pitchDecayCv[c], PITCH_DECAY_MIN, PITCH_DECAY_MAX);// 5 ms to 100 ms (must not be lower than 1 ms)
         pitchDecayCoeff[c] = 1.0f - (1.0f/pitchDecaySeconds * sampleTime); // Very fast pitch drop
+
+        morph[c].set(knobPlusCv(blendKnob, blendCv[c], 0.0f, 1.0f), drumhead::SnareHead::BODY_LEVEL);
+        if (morph[c].amount > 0.0f) {
+            sweepDepth[c] = drumhead::SnareHead::sweepHz(morph[c], sweepDepth[c], sweep, SWEEP_HZ);
+            head[c].setSampleRate(1.0f / sampleTime);
+            head[c].setTimes(morph[c], decayParam, decayParam / 10.0f);   // the machine's body: see bodyCoeff
+        }
+        else if (head[c].sounding()) head[c].clear();   // or its tail would come back when BLEND does
     }
 
     /// Every CV of channel c, then voice
@@ -185,11 +212,44 @@ struct Snare : Module {
         sweepCv[c] = finitePolyVoltage(SWEEP_CV_INPUT, c);
         pitchDecayCv[c] = finitePolyVoltage(PITCH_DECAY_CV_INPUT, c);
         driveCv[c] = finitePolyVoltage(DRIVE_CV_INPUT, c);
+        blendCv[c] = finitePolyVoltage(BLEND_CV_INPUT, c);
         voiceSettings(c);
     }
 
+    float blended(int c, float dt);
     void process(const ProcessArgs &args) override;
 };
+
+/// One sample of a voice with BLEND above 0. The first part is the machine as in process(), which is kept apart and
+/// as it was, so old patches come out bit for bit the same.
+float Snare::blended(int c, float dt) {
+    ampEnv[c] *= bodyCoeff[c];
+    noiseEnv[c] *= noiseCoeff[c];
+    pitchEnv[c] *= pitchDecayCoeff[c];
+
+    if (ampEnv[c] <= 0.001f && pitchEnv[c] <= 0.001f && !head[c].sounding()) {
+        ampEnv[c] = 0.0f;
+        pitchEnv[c] = 0.0f;
+        noiseEnv[c] = 0.0f;
+        return 0.0f;
+    }
+
+    const float voct = inputs[VOCT_INPUT].getPolyVoltage(c);
+    phase[c] += (baseFreq * std::exp2f(voct) + sweepDepth[c] * pitchEnv[c]) * dt;
+    if (phase[c] >= 1.0f) phase[c] -= 1.0f;
+    const float body = sin(phase[c] * 2.0f * M_PI) + 0.2f * sin(phase[c] * 6.0f * M_PI);
+
+    float rattle = wireFilter[c].process(noise[c].next() * noiseGain + 1e-16f);
+    if (!std::isfinite(rattle)) {
+        rattle = 0.0f;
+        wireFilter[c].reset();
+    }
+    rattle *= noiseEnv[c] * snapLevel[c] * (1.0f + 0.5f * accent[c]);
+
+    // From here the head: see Autinn-drumhead.hpp
+    const float mix = head[c].process(morph[c], body, rattle, snapLevel[c], accent[c]);
+    return tanh_fast_low(mix * drive[c] * (1.0f + accent[c])) * 5.0f;
+}
 
 void Snare::process(const ProcessArgs &args) {
     if (!outputs[AUDIO_OUTPUT].isConnected()) return;
@@ -208,6 +268,7 @@ void Snare::process(const ProcessArgs &args) {
         driveKnob = params[DRIVE_PARAM].getValue();
         decayKnob = params[DECAY_PARAM].getValue();
         pitchDecayKnob = params[PITCH_DECAY_PARAM].getValue();
+        blendKnob = params[BLEND_PARAM].getValue();
         sampleTime = dt;
 
         // The knobs plus the CVs, per voice. Only the voices in use.
@@ -241,11 +302,17 @@ void Snare::process(const ProcessArgs &args) {
             accent[c] = 0.0f;
             // The hit starts with the CVs as they are now
             readCvs(c);
+            if (morph[c].amount > 0.0f) head[c].hit(baseFreq * std::exp2f(finitePolyVoltage(VOCT_INPUT, c)));
         }
         if (catchLeft[c] > 0.0f) {
             catchLeft[c] -= dt;
             // Accent: 0 V (or unplugged) a hit as always, 10 V full accent; the max seen in the catch time
             accent[c] = std::max(accent[c], clamp(finitePolyVoltage(ACCENT_INPUT, c) * 0.1f, 0.0f, 1.0f));
+        }
+
+        if (morph[c].amount > 0.0f) {
+            outputs[AUDIO_OUTPUT].setVoltage(blended(c, dt), c);
+            continue;
         }
 
         // Envelopes
@@ -349,14 +416,20 @@ struct SnareWidget : ModuleWidget {
                 });
         addParam(driveKnob);
 
-        // Row 2: TRIG, ACCENT
+        // Row 2: TRIG, ACCENT, BLEND
         addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[0], ROW_Y[1]), module, Snare::TRIG_INPUT));
         addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[1], ROW_Y[1]), module, Snare::ACCENT_INPUT));
+        auto* blendKnob = createParamCentered<AutinnArcSmallKnob>(Vec(COLUMN_X[3], ROW_Y[1]), module, Snare::BLEND_PARAM);
+        blendKnob->setModulation(Snare::BLEND_CV_INPUT, [](float cv, float val, float att) {
+                    return knobPlusCv(val, cv, 0.0f, 1.0f);
+                });
+        addParam(blendKnob);
 
-        // Row 3: CVs for SWEEP, SNAP, P.DECAY, under their knobs
+        // Row 3: CVs for SWEEP, SNAP, P.DECAY and BLEND, under their knobs
         addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[0], ROW_Y[2]), module, Snare::SWEEP_CV_INPUT));
         addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[1], ROW_Y[2]), module, Snare::SNAP_CV_INPUT));
         addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[2], ROW_Y[2]), module, Snare::PITCH_DECAY_CV_INPUT));
+        addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[3], ROW_Y[2]), module, Snare::BLEND_CV_INPUT));
 
         // Row 4: V/OCT, DECAY CV, and DRIVE CV under its knob
         addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[0], ROW_Y[3]), module, Snare::VOCT_INPUT));

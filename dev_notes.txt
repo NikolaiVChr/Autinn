@@ -28,8 +28,8 @@ Jette   No            Harmonic Limiting    Chebyshev recursion stops at Nyquist
 Sjip    No            Harmonic Limiting    Fades out harmonics near Nyquist
 Square  4x (Fixed)    Wavetable            Interpolated band-limited LUTs. Deprecated module.
 Saw     4x (Fixed)    Wavetable            Interpolated band-limited LUTs. Deprecated module.
-Punch   No            None
-Stomp   No            None
+Punch   No            None                 Acoustic side fades resonators near Nyquist.
+Stomp   No            None                 Acoustic side fades resonators near Nyquist.
 Rad     No            None
 Clash   2x (Fixed)    MinBLEP              Machine side. Acoustic side fades resonators near Nyquist. Drive: ADAA tanh at 2x.
 Cruise  2x (Fixed)    MinBLEP              As Clash.
