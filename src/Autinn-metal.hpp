@@ -1244,12 +1244,12 @@ inline const MachineSpec& machineCrashSpec() {
 }
 // The machine ride: a set of its own. With the crash's a semitone lower, multiplied the same way, the two sounded
 // alike. Chosen by ear beside the crash from four: the noisy one, along the lines of the acoustic side. Two bands,
-// without the crash's low one at 3.4 kHz and its high one at 11 (centre 7.3 against 9.1 kHz). The T60s are twice what
-// was desired, as DECAY defaults to 0.5x (see CruiseTraits). As loud as the acoustic side.
+// without the crash's low one at 3.4 kHz and its high one at 11 (centre 7.3 against 9.1 kHz). As loud as the
+// acoustic side.
 inline const MachineSpec& machineRideSpec() {
 	static const MachineSpec s = {
 		{221.3f, 317.9f, 433.1f, 568.7f, 709.3f, 941.9f},
-		{{4600.0f, 1.2f, 5.0f, 0.6f}, {7200.0f, 1.4f, 4.4f, 1.1f}, {12000.0f, 0.9f, 0.036f, 0.0f}},   // the last is silent
+		{{4600.0f, 1.2f, 2.5f, 0.6f}, {7200.0f, 1.4f, 2.2f, 1.1f}, {12000.0f, 0.9f, 0.018f, 0.0f}},   // the last is silent
 		2.264f / RIDE_PLAIN_VELOCITY, 0.35f, 0.7783f, 0.12f};   // hit +5 dB
 	return s;
 }
@@ -1322,16 +1322,15 @@ inline const NetworkSpec& networkCrashSpec() {
 // piece of metal, hit differently. Chosen by ear in steps, each time beside the crash: the noisy one that keeps
 // sizzling. The ringing is 9 dB under the wash and does not get louder at the hit; when it did, or with short tones
 // added, the ride had too much ping. A narrower, lower band than the crash's (centre 6.9 against 9.2 kHz).
-// The T60s are twice what was desired, as DECAY defaults to 0.5x (see CruiseTraits).
 // Softer than the crash, as a ride is: a plain hit is 0.46 V RMS over its first 200 ms at drive 0.
 inline const NetworkSpec& networkRideSpec() {
 	static const NetworkSpec s = {
 		// Lengths: primes again, none of them the crash's; about 11600 samples in all, from 7 to 61 ms
 		{211.0f * 1.6f, 337.0f * 1.6f, 503.0f * 1.6f, 709.0f * 1.6f, 941.0f * 1.6f, 1201.0f * 1.6f, 1511.0f * 1.6f, 1831.0f * 1.6f},
-		5.0f,                                          // T60
+		2.5f,                                          // T60
 		4200.0f, 8500.0f,
 		1.0f, 0.04f,                                   // strike: level, T60
-		0.11f, 0.002f, 5.2f,                           // bloom, the sizzle: level, rise, T60
+		0.11f, 0.002f, 2.6f,                           // bloom, the sizzle: level, rise, T60
 		0.35f,                                         // direct
 		1.2387f, 0.0f, 0.15f,                          // hit: wash +7 dB, T60
 		{{1850.0f, 110.0f, 0.3856f}, {2250.0f, 120.0f, 0.4801f}, {2750.0f, 120.0f, 0.5986f}, {3470.0f, 130.0f, 0.6298f},

@@ -61,6 +61,8 @@ struct AmountQuantity : ParamQuantity {
 
 template <typename Traits>
 struct MetalDrum : Module {
+	// MetaModule keeps a knob as its position
+	// between min and max, and 10 V of CV always spans the whole range.
 	enum ParamIds {
 		TUNE_PARAM,
 		DECAY_PARAM,
@@ -102,6 +104,7 @@ struct MetalDrum : Module {
 	static constexpr float DECAY_MAX = 2.0f;       // to 4x
 	static constexpr float TONE_MAX = 1.0f;        // -1 to 1
 	static constexpr float DRIVE_MAX = 5.0f;       // gain 1 to 6, as Stomp and Punch
+	static constexpr float DECAY_DEFAULT = 0.0f;   // 1x: as designed
 	static constexpr float BLEND_DEFAULT = 1.0f;   // the modal engine
 	static constexpr float AMOUNT_DEFAULT = 0.5f;  // as designed
 	static constexpr float LIGHT_TIME = 0.2f;      // s, as Stomp
@@ -121,13 +124,13 @@ struct MetalDrum : Module {
 	float lightDecay = 0.0f;
 
 	// The knobs, read every CV_DIVIDER samples
-	float tuneKnob = 0.0f, decayKnob = Traits::DECAY_DEFAULT, toneKnob = 0.0f, blendKnob = BLEND_DEFAULT;
+	float tuneKnob = 0.0f, decayKnob = DECAY_DEFAULT, toneKnob = 0.0f, blendKnob = BLEND_DEFAULT;
 	float characterKnob = AMOUNT_DEFAULT, washKnob = AMOUNT_DEFAULT, driveKnob = Traits::DRIVE_DEFAULT;
 
 	MetalDrum() {
 		config(NUM_PARAMS, NUM_INPUTS, NUM_OUTPUTS, NUM_LIGHTS);
 		configParam(TUNE_PARAM, -TUNE_RANGE, TUNE_RANGE, 0.0f, "Tune", " semitones");
-		configParam(DECAY_PARAM, DECAY_MIN, DECAY_MAX, Traits::DECAY_DEFAULT, "Decay", "x", 2.0f);
+		configParam(DECAY_PARAM, DECAY_MIN, DECAY_MAX, DECAY_DEFAULT, "Decay", "x", 2.0f);
 		configParam(TONE_PARAM, -TONE_MAX, TONE_MAX, 0.0f, "Tone", "%", 0.0f, 100.0f);
 		configParam(BLEND_PARAM, 0.0f, 1.0f, BLEND_DEFAULT, "Blend", "% acoustic", 0.0f, 100.0f)
 			->description = "0 % = drum machine. 100 % = acoustic.";
