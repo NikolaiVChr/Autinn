@@ -1242,15 +1242,15 @@ inline const MachineSpec& machineCrashSpec() {
 		9.55f, 0.2f, 0.585f, 0.25f};   // hit +4 dB
 	return s;
 }
-// The machine ride: the crash's set a semitone lower. A third above it, as it was, one tone still had 7 % of the sound;
-// here 4 % (11 % before the squares were multiplied). Chosen by ear from four steps away from the bell: the first, with
-// no noise and no harder hit. It rings 1.4 times longer than before, and is as loud as the acoustic side.
+// The machine ride: a set of its own. With the crash's a semitone lower, multiplied the same way, the two sounded
+// alike. Chosen by ear beside the crash from four: the noisy one, along the lines of the acoustic side. Two bands,
+// without the crash's low one at 3.4 kHz and its high one at 11 (centre 7.3 against 9.1 kHz). The T60s are twice what
+// was desired, as DECAY defaults to 0.5x (see CruiseTraits). As loud as the acoustic side.
 inline const MachineSpec& machineRideSpec() {
 	static const MachineSpec s = {
-		{194.025f, 287.625f, 349.275f, 493.95f, 510.3f, 756.0f},
-		{{4300.0f, 2.0f, 2.856f, 0.9f}, {8200.0f, 1.6f, 2.016f, 0.6f},
-		 {12000.0f, 0.9f, 0.036f, 1.2f}},   // last: the stick tick
-		4.735f / RIDE_PLAIN_VELOCITY, 0.0f, 0.0f, 0.0f};
+		{221.3f, 317.9f, 433.1f, 568.7f, 709.3f, 941.9f},
+		{{4600.0f, 1.2f, 5.0f, 0.6f}, {7200.0f, 1.4f, 4.4f, 1.1f}, {12000.0f, 0.9f, 0.036f, 0.0f}},   // the last is silent
+		2.264f / RIDE_PLAIN_VELOCITY, 0.35f, 0.7783f, 0.12f};   // hit +5 dB
 	return s;
 }
 
@@ -1318,29 +1318,30 @@ inline const NetworkSpec& networkCrashSpec() {
 	return s;
 }
 
-// Cruise's acoustic side: the same network, heard as a ride. It was 84 resonators, and a bell: one tone had 11 % of the
-// sound and the 14 strongest 70 %; now 3 % and 20 %. Chosen by ear from four balances of the stick's ping and the wash
-// under it: the washy one, with a soft stick. Darker than the crash, a shorter strike, less bloom, and the hit, wash
-// and ringing alike, 8 dB up. The windows were moved up to 140 Hz for even tones; tuned down the same pick-up will do.
-// Softer than the crash, as a ride is: a plain hit is 0.40 V RMS over its first 200 ms at drive 0, 6 dB under the old
-// ride as the ear hears it (A-weighted, first 30 ms).
+// Cruise's acoustic side: a network with delay lines of its own. With the crash's lines the two sounded like the same
+// piece of metal, hit differently. Chosen by ear in steps, each time beside the crash: the noisy one that keeps
+// sizzling. The ringing is 9 dB under the wash and does not get louder at the hit; when it did, or with short tones
+// added, the ride had too much ping. A narrower, lower band than the crash's (centre 6.9 against 9.2 kHz).
+// The T60s are twice what was desired, as DECAY defaults to 0.5x (see CruiseTraits).
+// Softer than the crash, as a ride is: a plain hit is 0.46 V RMS over its first 200 ms at drive 0.
 inline const NetworkSpec& networkRideSpec() {
 	static const NetworkSpec s = {
-		{167.0f * 1.6f, 293.0f * 1.6f, 461.0f * 1.6f, 659.0f * 1.6f, 887.0f * 1.6f, 1151.0f * 1.6f, 1451.0f * 1.6f, 1787.0f * 1.6f},
-		3.5f,                                          // T60
-		3500.0f, 9000.0f,
+		// Lengths: primes again, none of them the crash's; about 11600 samples in all, from 7 to 61 ms
+		{211.0f * 1.6f, 337.0f * 1.6f, 503.0f * 1.6f, 709.0f * 1.6f, 941.0f * 1.6f, 1201.0f * 1.6f, 1511.0f * 1.6f, 1831.0f * 1.6f},
+		5.0f,                                          // T60
+		4200.0f, 8500.0f,
 		1.0f, 0.04f,                                   // strike: level, T60
-		0.02f, 0.002f, 1.5f,                           // bloom: level, rise, T60
-		0.3f,                                          // direct
-		1.5119f, 1.5119f, 0.12f,                       // hit: wash and ringing +8 dB, T60
-		{{2410.0f, 130.0f, 1.4521f}, {2890.0f, 130.0f, 1.4572f}, {3320.0f, 130.0f, 1.9210f}, {3880.0f, 130.0f, 2.0838f},
-		 {4570.0f, 140.0f, 1.5359f}, {5450.0f, 140.0f, 1.3632f}, {6720.0f, 150.0f, 1.5822f}, {7850.0f, 170.0f, 1.5777f},
-		 {9190.0f, 190.0f, 1.2233f}, {10870.0f, 200.0f, 1.3750f}},
+		0.11f, 0.002f, 5.2f,                           // bloom, the sizzle: level, rise, T60
+		0.35f,                                         // direct
+		1.2387f, 0.0f, 0.15f,                          // hit: wash +7 dB, T60
+		{{1850.0f, 110.0f, 0.3856f}, {2250.0f, 120.0f, 0.4801f}, {2750.0f, 120.0f, 0.5986f}, {3470.0f, 130.0f, 0.6298f},
+		 {4070.0f, 130.0f, 0.5426f}, {4600.0f, 140.0f, 0.4469f}, {5680.0f, 150.0f, 0.3842f}, {6720.0f, 160.0f, 0.3364f},
+		 {7860.0f, 170.0f, 0.2954f}, {9640.0f, 190.0f, 0.2513f}},
 		{1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f},
 		{1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f},
-		1.0f,                                          // ringPower: the ringing as strong as the wash
+		0.126f,                                        // ringPower: the ringing 9 dB under the wash
 		RIDE_PLAIN_VELOCITY, 0.9f,                     // an accent's treble +5.6 dB, besides the +5.2 dB of its velocity
-		5.6017f / RIDE_PLAIN_VELOCITY};
+		9.575f / RIDE_PLAIN_VELOCITY};
 	return s;
 }
 /// The acoustic side of Clash and Cruise, as an engine of BlendVoice: the delay network.
