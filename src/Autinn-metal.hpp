@@ -29,18 +29,19 @@
 /*
  * Metal: the sound engines of the cymbal and rim drums. Two engines per drum, blended with an equal-power knob:
  *
- *  - MachineVoice: six square oscillators at a fixed inharmonic set of frequencies, summed, then three bands
+ *  - MachineVoice: six square oscillators at a fixed inharmonic set of frequencies, multiplied, then three bands
  *    (band-pass into high-pass), each with its own decay. The classic drum machine metal.
- *  - ModalVoice: a bank of up to MAX_MODES resonators at cymbal-like frequencies, each with its own decay, struck
- *    by a short noise burst (or a pulse, on the rims). Plus a "bloom" (noise fed to the upper resonators after the
- *    strike, as the energy of a real cymbal spreads upwards), a filtered noise layer for density, and a stick tick.
+ *  - ModalVoice: a bank of up to MAX_MODES resonators, each with its own decay, struck by a short noise burst (or a
+ *    pulse, on the rims). It was made for the cymbals too, but there it was a bell. Plus a "bloom" (noise fed to the
+ *    upper resonators after the strike, as the energy of a real cymbal spreads upwards), a filtered noise layer for
+ *    density, and a stick tick.
  *    Soft hits are darker.
- *  - MetalNetwork: a feedback delay network, for the dense metal of a crash. It is Clash's acoustic side
- *    (CrashAcoustic).
+ *  - MetalNetwork: a feedback delay network, for the dense metal of a cymbal. It is the acoustic side of
+ *    Clash and Cruise (NetworkEngine).
  *
  * After the blend, per voice: CHOKE (a fast fade, as a hand on the cymbal), DRIVE (an anti-aliased tanh) and a soft
  * limiter that keeps the output within +-5 V. BlendVoice holds them, and is what a module plays: CymbalVoice
- * (machine and modal cymbal) and RimVoice (machine and modal rim).
+ * (machine and network) and RimVoice (machine and modal rim).
  *
  * Everything is set in Hz and seconds, so it sounds the same at every sample rate. Noise has to be scaled two ways
  * for that: noise heard directly keeps its level per Hz (times sqrt(sr / 44.1 kHz), as in Stomp and Punch), while
@@ -86,18 +87,18 @@ struct MachineSpec {
 	float oscillatorHz[6];
 	struct Band { float hz, q, t60, level; } bands[3];
 	float outputGain;
-	bool multiplied;       // the squares multiplied three and three, for a denser metal, or just added
-	float noiseLevel;      // white noise added to them, ahead of the bands
+	float noiseLevel;      // white noise added to the oscillators, ahead of the bands
 	float hitGain, hitT60; // at the hit it is louder by this much of its own level; s: fading over this
 };
 
 /**
- * Six square oscillators through three bands, each with its own fall: the classic drum machine cymbal.
+ * Six square oscillators, multiplied, through three bands, each with its own fall: the classic drum machine cymbal,
+ * where they are only added.
  *
- * Added, the six give few tones, which suits a ride. On the crash it was a bell: one tone had 12 % of the sound and
- * the 14 strongest 66 %. Multiplied (the first, fourth and sixth with each other, the second, third and fifth, and
- * the two products added) every sum and difference of their harmonics is a tone too: 5 % and 31 %. With the brighter
- * bands and the noise chosen by ear for the crash, 2 % and 14 %, as its acoustic side (3 % and 13 %).
+ * Added, the six give few tones, and it was a bell: on the crash one tone had 12 % of the sound and the 14 strongest
+ * 66 %. Multiplied (the first, fourth and sixth with each other, the second, third and fifth, and the two products
+ * added) every sum and difference of their harmonics is a tone too: 5 % and 31 %. With the brighter bands and the
+ * noise chosen by ear for the crash, 2 % and 14 %, as its acoustic side (3 % and 13 %).
  *
  * The squares are band-limited with Rack's MinBlep, run at 2x and decimated. A naive square jumps between two
  * samples, and that jump has harmonics far above Nyquist, which fold back as aliasing. At each edge MinBlep adds
@@ -114,7 +115,7 @@ struct MachineSpec {
  *   (no correction at all: -30 dB at 48 kHz)
  * At 1x MetaModule's falls to -40 dB at 96 kHz, tune x4, and Rack's to -65, which is why it is 2x at every rate.
  * The windowed-sinc step table used before measured the same as Rack's within 1 dB at 2x; Rack's has no delay.
- * Multiplied, with Rack's: -71 to -76 dB at 44.1 to 96 kHz, tune x1 and x4; up to 16 kHz -85 dB or better.
+ * Multiplied, with Rack's: -67 to -76 dB at 44.1 to 96 kHz, tune x1 and x4; up to 16 kHz -72 dB or better.
  */
 struct MachineVoice {
 	static constexpr int DECIMATOR_QUALITY = 32;     // as Excavi: flat to 18 kHz, 4 samples of latency at 48 kHz
@@ -135,7 +136,7 @@ struct MachineVoice {
 	float envelope[3] = {};
 	float envelopeMultiplier[3] = {};
 	float hitEnvelope = 0.0f, hitFall = 0.0f;
-	float square[6] = {};       // each square now, +-1: only kept when they are multiplied
+	float square[6] = {};       // each square now, +-1
 	WhiteNoise noise;
 	float noiseScale = 1.0f;    // noise power per Hz the same at every rate
 	float tune = 1.0f, decay = 1.0f, tone = 0.0f;
@@ -221,25 +222,6 @@ struct MachineVoice {
 		sounding = false;
 	}
 
-	/// One sample of the six squares at the internal rate, band-limited.
-	inline float oscillators() {
-		float naive = 0.0f;
-		for (int i = 0; i < 6; i++) {
-			const float before = phase[i];
-			phase[i] += dt[i];
-			// MinBlep wants where the edge was as -1 < p <= 0: minus the samples since it, here phase past it / dt,
-			// and the size of the jump. As Fundamental's VCO, the naive square below is taken after the jump.
-			if (phase[i] >= 1.0f) {
-				phase[i] -= 1.0f;
-				blep.insertDiscontinuity(-phase[i] / dt[i], 2.0f);   // up at the wrap
-			} else if (before < 0.5f && phase[i] >= 0.5f) {
-				blep.insertDiscontinuity(-(phase[i] - 0.5f) / dt[i], -2.0f);   // down at half
-			}
-			naive += (phase[i] < 0.5f) ? 1.0f : -1.0f;
-		}
-		return (naive + blep.process()) * (1.0f / 6.0f);
-	}
-
 	/// The squares multiplied three and three. In each group the tunings lie apart, so no two are near in pitch.
 	inline float product() const {
 		return square[0] * square[3] * square[5] + square[1] * square[2] * square[4];
@@ -247,8 +229,10 @@ struct MachineVoice {
 
 	/// One sample of the products at the internal rate, band-limited. A product jumps where one of its squares does, by
 	/// as much as the others say at that moment, so edges in the same sample are taken in the order they came.
-	inline float multipliedOscillators() {
-		float at[6];      // when each edge was, as MinBlep wants it (see oscillators())
+	inline float oscillators() {
+		// When each edge was, as MinBlep wants it, -1 < p <= 0: minus the samples since it, here the phase past it / dt.
+		// As Fundamental's VCO, the naive value at the end is taken after the jumps.
+		float at[6];
 		int which[6];
 		int edges = 0;
 		for (int i = 0; i < 6; i++) {
@@ -281,7 +265,7 @@ struct MachineVoice {
 
 	inline float process() {
 		float in[OVERSAMPLE];
-		for (int k = 0; k < OVERSAMPLE; k++) in[k] = spec->multiplied ? multipliedOscillators() : oscillators();
+		for (int k = 0; k < OVERSAMPLE; k++) in[k] = oscillators();
 		float squares = decimator.process(in);
 		if (spec->noiseLevel > 0.0f) squares += spec->noiseLevel * noiseScale * noise.next();
 		float out = 0.0f;
@@ -323,7 +307,7 @@ struct ModalSpec {
 /// The modes of one drum, worked out once from its spec and shared by every voice.
 struct ModalTable {
 	int count = 0;
-	int firstPing = 0;   // modes from here on are the pings (on the ride: its ping; on the rim: the drum head)
+	int firstPing = 0;   // modes from here on are the pings (on the rim: the drum head)
 	float hz[MAX_MODES] = {}, t60[MAX_MODES] = {}, strike[MAX_MODES] = {}, bloom[MAX_MODES] = {};
 	float longestT60 = 0.0f;
 
@@ -368,7 +352,7 @@ struct ModalVoice {
 	float sampleRate = 48000.0f;
 	float tune = 1.0f, decay = 1.0f, tone = 0.0f;
 	// The character knobs, 1 = as the spec: bloom (the crash's build-up), wash (the noise layer: wash on the cymbals,
-	// the snare wires on the rim) and ping (the ping modes: the ride's ping, the rim's drum head).
+	// the snare wires on the rim) and ping (the ping modes: the rim's drum head).
 	float bloomAmount = 1.0f, washAmount = 1.0f, pingAmount = 1.0f;
 	WhiteNoise noise;
 	float driveScale = 1.0f, directScale = 1.0f;   // see the note at the top
@@ -460,8 +444,7 @@ struct ModalVoice {
 	 * hit. They need the range: measured at 48 kHz (the crash as it was then, resonators), what each one adds is well
 	 * under the whole sound, so 0 to 2 was barely heard (re the whole, in the first 200 ms, 60 ms for the rim, and
 	 * 0.5 to 1 s later):
-	 *   crash bloom -12 / -1 dB, crash wash -12 / -19, ride bloom -22 / -12, ride wash -23 / below -70,
-	 *   ride ping -7 / -8, rim wires (wash) -4, rim body (ping) -3.
+	 *   crash bloom -12 / -1 dB, crash wash -12 / -19, rim wires (wash) -4, rim body (ping) -3.
 	 */
 	void setAmounts(float bloom, float wash, float ping) {
 		bloomAmount = clampAmount(bloom);
@@ -639,11 +622,14 @@ struct NetworkSpec {
 	float bloomRiseSec, bloomT60;
 	float direct;            // the excitation heard directly, besides the network: it covers the first ms, before
 	                         // the shortest line has sounded
-	float hitGain, hitT60;   // s: the wash is this much louder at the hit, on top of its own level, fading over this
+	float hitWash, hitRing;  // at the hit the wash and the ringing are louder by this much of their own level (PING
+	float hitT60;            // scales it on Cruise); s: fading over this
 	Ring ring[NETWORK_RINGS];// the ringing: see MetalNetwork
 	float ringPickup[NETWORK_LINES];   // a gain per line: how the ringing hears the network, from Tune 0 and up
 	float ringPickupDown[NETWORK_LINES];   // and tuned down PICKUP_CHANGE or more
 	float ringPower;         // the ringing's power re the wash's, for WASH to keep the level with
+	float plainVelocity;     // a hit above this is an accent: at velocity 1 the strike's treble, from BRIGHT_HZ up, is
+	float accentBright;      // louder by this much of its own level, on top of the velocity
 	float outputGain;
 };
 
@@ -658,7 +644,7 @@ static constexpr float NETWORK_DOWN = 0.25f;      // the band would be past hear
  * A noise burst strikes it and a bloom of noise keeps feeding it.
  *
  * It is heard twice:
- *  - the wash: everything in one wide band, louder at the hit (hitGain). That is the hit and the tail;
+ *  - the wash: everything in one wide band, louder at the hit (hitWash). That is the hit and the tail;
  *  - the ringing: ten narrow windows (band-passes) on the same network. A real crash has stripes of tones that stand
  *    out and ring from the hit through the tail. Each holds many close tones that beat against each other,
  *    where a bell has one pure tone; a window on the network gives just that, and its tones fade with the tail.
@@ -675,12 +661,14 @@ static constexpr float NETWORK_DOWN = 0.25f;      // the band would be past hear
  */
 struct MetalNetwork {
 	static constexpr float PICKUP_CHANGE = 0.25f;    // octaves: over this the pick-up goes from the one to the other
+	static constexpr float BRIGHT_HZ = 6000.0f;
 	static constexpr float RING_TILT_HZ = 6000.0f;   // TONE turns the ringing up above this and down below it
 	const NetworkSpec* spec = nullptr;
 	float sampleRate = 48000.0f;
-	float tune = 1.0f, decay = 1.0f, tone = 0.0f, bloomAmount = 1.0f, washAmount = -1.0f;   // -1: not set yet
+	float tune = 1.0f, decay = 1.0f, tone = 0.0f, bloomAmount = 1.0f, pingAmount = 1.0f, washAmount = -1.0f;   // -1: not set yet
 	float washGain = 1.0f, ringGain = 1.0f, washTarget = 1.0f, ringTarget = 1.0f, smoothing = 0.0f;
 	float hitEnvelope = 0.0f, hitFall = 0.0f;
+	float bright = 0.0f, strikeLow = 0.0f, strikeLowCoefficient = 0.0f;
 	rack::dsp::BiquadFilter ringWindow[NETWORK_RINGS];
 	float ringLevel[NETWORK_RINGS] = {};
 	float pickup[NETWORK_LINES] = {};
@@ -717,7 +705,8 @@ struct MetalNetwork {
 		strikeFall = t60ToMultiplier(spec->strikeT60, rate);
 		hitFall = t60ToMultiplier(spec->hitT60, rate);
 		smoothing = std::exp(-1.0f / (BLEND_SMOOTHING_SEC * rate));
-		setAmounts(bloomAmount, washAmount < 0.0f ? 1.0f : washAmount);
+		strikeLowCoefficient = 1.0f - std::exp(-2.0f * PI_F * BRIGHT_HZ / rate);
+		setAmounts(bloomAmount, washAmount < 0.0f ? 1.0f : washAmount, pingAmount);
 		applyTuneDecay(tune, decay);
 		applyTone(tone);
 		sounding = false;
@@ -791,14 +780,21 @@ struct MetalNetwork {
 	/**
 	 * BLOOM and WASH, as gains (1 = as designed). WASH is the balance between the wash and the ringing: at 0 only the
 	 * hit and the ringing are left, at full the wash covers the ringing. The level is held (equal power, ringPower),
-	 * or +18 dB of wash would only have pushed the limiter.
+	 * or +18 dB of wash would only have pushed the limiter. PING is how much louder the hit is than what rings on.
 	 */
-	void setAmounts(float bloom, float wash) {
+	void setAmounts(float bloom, float wash, float ping) {
 		bloomAmount = bloom;
+		pingAmount = ping;
 		if (wash == washAmount) return;
 		washAmount = wash;
 		ringTarget = std::sqrt((1.0f + spec->ringPower) / (wash * wash + spec->ringPower));
 		washTarget = wash * ringTarget;
+	}
+
+	/// The accent's extra treble, for the strike of this hit
+	void setBright() {
+		const float accent = (hitVelocity - spec->plainVelocity) / std::max(0.01f, 1.0f - spec->plainVelocity);
+		bright = spec->accentBright * std::max(0.0f, std::min(1.0f, accent));
 	}
 
 	void hit(float velocity) {
@@ -808,6 +804,7 @@ struct MetalNetwork {
 		}
 		hitVelocity = velocity;
 		hitEnvelope = 1.0f;
+		setBright();
 		strikeEnvelope = std::max(strikeEnvelope, velocity);
 		bloomCharge = std::min(bloomCharge + velocity, BLOOM_MAX_CHARGE);
 		silentAfter = long((spec->t60 + spec->bloomT60) * decay * 1.5f * sampleRate);
@@ -819,6 +816,7 @@ struct MetalNetwork {
 		strikeEnvelope *= velocity / hitVelocity;
 		bloomCharge = std::min(bloomCharge + (velocity - hitVelocity), BLOOM_MAX_CHARGE);
 		hitVelocity = velocity;
+		setBright();
 	}
 
 	/// A hit during a choke: everything ringing turned down by g
@@ -845,7 +843,9 @@ struct MetalNetwork {
 	}
 
 	inline float process() {
-		float x = spec->strikeLevel * strikeEnvelope * noise.next();
+		float x = noise.next();
+		strikeLow += strikeLowCoefficient * (x - strikeLow);
+		x = spec->strikeLevel * strikeEnvelope * (x + bright * (x - strikeLow));
 		strikeEnvelope *= strikeFall;
 		bloomLevel = bloomLevel * bloomRise + bloomCharge * (1.0f - bloomRise);
 		bloomCharge *= bloomFall;
@@ -886,7 +886,8 @@ struct MetalNetwork {
 
 		washGain = washTarget + (washGain - washTarget) * smoothing;
 		ringGain = ringTarget + (ringGain - ringTarget) * smoothing;
-		const float y = (wash * (washGain + spec->hitGain * hitEnvelope) + ringing * ringGain) * spec->outputGain;
+		const float extra = pingAmount * hitEnvelope;
+		const float y = (wash * (washGain + spec->hitWash * extra) + ringing * (ringGain + spec->hitRing * extra)) * spec->outputGain;
 		hitEnvelope *= hitFall;
 		if (--silentAfter <= 0) clear();
 		return y;
@@ -1219,14 +1220,14 @@ struct BlendVoice {
 
 // ---------------------------------------------------------------------------------------------------- the drums
 // Cruise takes its accent as velocity (chosen by ear): a plain hit is struck at this velocity, darker, and a full
-// accent at 1, the ride as first designed. Its output gains are raised by as much, so a plain hit is at the level
-// below, and an accented one 5.2 dB louder before DRIVE (+2.7 dB after DRIVE 1, measured).
+// accent at 1. Its output gains are raised by as much, so a plain hit is at the level below. An accented one is 5.2 dB
+// louder on the machine side, and 7.1 dB on the acoustic, where it is brighter too (accentBright).
 static constexpr float RIDE_PLAIN_VELOCITY = 0.55f;
 
 // The output gains make both engines of a drum equally loud, so the blend knob does not change the level. A plain
-// hit (velocity 1; Cruise RIDE_PLAIN_VELOCITY) with DRIVE at 0 is 0.53 V RMS over its first 200 ms for the ride, and
+// hit (velocity 1; Cruise RIDE_PLAIN_VELOCITY) with DRIVE at 0 is 0.4 V RMS over its first 200 ms for the ride, and
 // 0.50 V over 60 ms for the rim (modal: the mean of 20 hits). Its peaks then stay at about 4 V, the limiter's knee
-// (see SoftLimiter): the highest are ride 4.46 V, rim 4.00 V. The crash is louder, into the limiter: see
+// (see SoftLimiter): the highest are ride 2.6 V, rim 4.00 V. The crash is louder, into the limiter: see
 // CRASH_NETWORK_GAIN. The rim is set by the machine rim's peak: gated, it is so short that matching the others' RMS would have
 // peaked at 5.7 V. Accents and DRIVE go above this, into the limiter.
 
@@ -1238,33 +1239,21 @@ inline const MachineSpec& machineCrashSpec() {
 	static const MachineSpec s = {
 		{205.3f, 304.4f, 369.6f, 522.7f, 540.0f, 800.0f},
 		{{3440.0f, 1.4f, 2.6f, 0.451f}, {7100.0f, 1.4f, 1.9f, 0.8f}, {11000.0f, 0.9f, 1.3f, 0.998f}},
-		9.55f, true, 0.2f, 0.585f, 0.25f};   // hit +4 dB
+		9.55f, 0.2f, 0.585f, 0.25f};   // hit +4 dB
 	return s;
 }
-// The ride defaults: WASH +12 dB, PING -12 dB, DECAY 0.6x. Built in, so the
-// knobs at noon give it: the noise layer x RIDE_WASH, the pings' levels x RIDE_PING, every decay (resonators, pings,
-// bloom, and the machine ride's bands) x RIDE_DECAY.
-static constexpr float RIDE_WASH = 3.981072f;    // +12 dB
-static constexpr float RIDE_PING = 0.2511886f;   // -12 dB
-static constexpr float RIDE_DECAY = 0.6f;
-
+// The machine ride: the crash's set a semitone lower. A third above it, as it was, one tone still had 7 % of the sound;
+// here 4 % (11 % before the squares were multiplied). Chosen by ear from four steps away from the bell: the first, with
+// no noise and no harder hit. It rings 1.4 times longer than before, and is as loud as the acoustic side.
 inline const MachineSpec& machineRideSpec() {
 	static const MachineSpec s = {
-		{258.7f, 383.5f, 465.7f, 658.6f, 680.4f, 1008.0f},   // the same set, a third up
-		{{4300.0f, 2.0f, 3.4f * RIDE_DECAY, 0.9f}, {8200.0f, 1.6f, 2.4f * RIDE_DECAY, 0.6f},
-		 {12000.0f, 0.9f, 0.06f * RIDE_DECAY, 1.2f}},   // last: the stick tick
-		11.71f / RIDE_PLAIN_VELOCITY, false, 0.0f, 0.0f, 0.0f};
+		{194.025f, 287.625f, 349.275f, 493.95f, 510.3f, 756.0f},
+		{{4300.0f, 2.0f, 2.856f, 0.9f}, {8200.0f, 1.6f, 2.016f, 0.6f},
+		 {12000.0f, 0.9f, 0.036f, 1.2f}},   // last: the stick tick
+		4.735f / RIDE_PLAIN_VELOCITY, 0.0f, 0.0f, 0.0f};
 	return s;
 }
 
-inline const ModalSpec& modalRideSpec() {
-	static const ModalSpec s = {80, 350.0f, 14000.0f, 4800.0f, 1.0f, 0.15f, 5.5f * RIDE_DECAY, 0.45f, 0.0012f, false,
-		0.25f, 0.05f, 2.5f * RIDE_DECAY, 7500.0f, 0.9f, 0.8f * RIDE_WASH, 0.5f, 3500.0f, 12000.0f, 2.0f, 0.004f, 3000.0f, 9000.0f,
-		{{2380.0f, 2.2f * RIDE_PING, 2.6f * RIDE_DECAY}, {3310.0f, 1.6f * RIDE_PING, 2.2f * RIDE_DECAY},
-		 {5070.0f, 1.1f * RIDE_PING, 1.7f * RIDE_DECAY}, {1210.0f, 0.7f * RIDE_PING, 3.0f * RIDE_DECAY}}, 4,
-		0.0f, 0.0f, 0.610f / RIDE_PLAIN_VELOCITY, 0x5eed5678u, 0.0f, 0.0f};
-	return s;
-}
 // The machine rim, as the classic analog circuit: two resonators (bridged-T networks) at 455 and 1667 Hz struck by
 // the trigger pulse, then a one-transistor VCA with a short envelope that chops them after a few cycles (the gate),
 // clipping one half-wave harder than the other (the asymmetry), then a high-pass. The gate's 25 ms was chosen by
@@ -1289,7 +1278,6 @@ inline const ModalSpec& modalRimSpec() {
 	return s;
 }
 
-inline const ModalTable& modalRideTable() { static const ModalTable t(modalRideSpec()); return t; }
 inline const ModalTable& machineRimTable() { static const ModalTable t(machineRimSpec()); return t; }
 inline const ModalTable& modalRimTable() { static const ModalTable t(modalRimSpec()); return t; }
 
@@ -1318,28 +1306,53 @@ inline const NetworkSpec& networkCrashSpec() {
 		1.0f, 0.06f,                                   // strike: level, T60
 		0.04f, 0.002f, 2.5f,                           // bloom: level, rise, T60
 		0.3f,                                          // direct
-		1.3532f, 0.25f,                                // hit: +7.4 dB, T60
+		1.3532f, 0.0f, 0.25f,                          // hit: wash +7.4 dB, T60
 		{{3490.0f, 150.0f, 1.8262f}, {4050.0f, 130.0f, 5.3600f}, {5090.0f, 150.0f, 2.8493f}, {5460.0f, 110.0f, 2.5691f},
 		 {5810.0f, 130.0f, 3.4180f}, {6390.0f, 110.0f, 4.2905f}, {6930.0f, 120.0f, 3.8079f}, {7800.0f, 150.0f, 1.9950f},
 		 {9400.0f, 190.0f, 2.9036f}, {11350.0f, 150.0f, 1.6737f}},
 		{1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f},
 		{0.97f, 0.74f, -1.24f, 0.74f, -0.76f, -1.28f, 0.74f, -1.29f},   // found by search, over -24 to -3 semitones
 		1.584f,                                        // ringPower: the ringing 2 dB over the wash
+		1.0f, 0.0f,                                    // no accent by velocity
 		CRASH_NETWORK_GAIN};
 	return s;
 }
 
-/// Clash's acoustic side, as an engine of BlendVoice: the delay network.
-struct CrashAcoustic {
+// Cruise's acoustic side: the same network, heard as a ride. It was 84 resonators, and a bell: one tone had 11 % of the
+// sound and the 14 strongest 70 %; now 3 % and 20 %. Chosen by ear from four balances of the stick's ping and the wash
+// under it: the washy one, with a soft stick. Darker than the crash, a shorter strike, less bloom, and the hit, wash
+// and ringing alike, 8 dB up. The windows were moved up to 140 Hz for even tones; tuned down the same pick-up will do.
+// Softer than the crash, as a ride is: a plain hit is 0.40 V RMS over its first 200 ms at drive 0, 6 dB under the old
+// ride as the ear hears it (A-weighted, first 30 ms).
+inline const NetworkSpec& networkRideSpec() {
+	static const NetworkSpec s = {
+		{167.0f * 1.6f, 293.0f * 1.6f, 461.0f * 1.6f, 659.0f * 1.6f, 887.0f * 1.6f, 1151.0f * 1.6f, 1451.0f * 1.6f, 1787.0f * 1.6f},
+		3.5f,                                          // T60
+		3500.0f, 9000.0f,
+		1.0f, 0.04f,                                   // strike: level, T60
+		0.02f, 0.002f, 1.5f,                           // bloom: level, rise, T60
+		0.3f,                                          // direct
+		1.5119f, 1.5119f, 0.12f,                       // hit: wash and ringing +8 dB, T60
+		{{2410.0f, 130.0f, 1.4521f}, {2890.0f, 130.0f, 1.4572f}, {3320.0f, 130.0f, 1.9210f}, {3880.0f, 130.0f, 2.0838f},
+		 {4570.0f, 140.0f, 1.5359f}, {5450.0f, 140.0f, 1.3632f}, {6720.0f, 150.0f, 1.5822f}, {7850.0f, 170.0f, 1.5777f},
+		 {9190.0f, 190.0f, 1.2233f}, {10870.0f, 200.0f, 1.3750f}},
+		{1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f},
+		{1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f},
+		1.0f,                                          // ringPower: the ringing as strong as the wash
+		RIDE_PLAIN_VELOCITY, 0.9f,                     // an accent's treble +5.6 dB, besides the +5.2 dB of its velocity
+		5.6017f / RIDE_PLAIN_VELOCITY};
+	return s;
+}
+/// The acoustic side of Clash and Cruise, as an engine of BlendVoice: the delay network.
+struct NetworkEngine {
 	MetalNetwork network;
 	bool sounding = false;
 
-	void init(float rate, uint32_t seed) { network.init(&networkCrashSpec(), rate, seed); }
+	void init(const NetworkSpec* s, float rate, uint32_t seed) { network.init(s, rate, seed); }
 	void setSampleRate(float rate) { network.setSampleRate(rate); }
 	void setTuneDecay(float t, float d) { network.setTuneDecay(t, d); }
 	void setTone(float t) { network.setTone(t); }
-	/// BLOOM feeds the network after the hit; WASH is its wash against its ringing; the crash has no pings.
-	void setAmounts(float bloom, float wash, float ping) { network.setAmounts(bloom, wash); }
+	void setAmounts(float bloom, float wash, float ping) { network.setAmounts(bloom, wash, ping); }
 	void hit(float velocity) { network.hit(velocity); sounding = true; }
 	void raiseVelocity(float velocity) { network.raiseVelocity(velocity); }
 	void scale(float g) { network.scale(g); }
@@ -1351,20 +1364,20 @@ struct CrashAcoustic {
 	}
 };
 
-using CymbalVoice = BlendVoice<MachineVoice, ModalVoice>;
+using CymbalVoice = BlendVoice<MachineVoice, NetworkEngine>;   // Cruise
+using ClashVoice = CymbalVoice;
 using RimVoice = BlendVoice<ModalVoice, ModalVoice>;
-using ClashVoice = BlendVoice<MachineVoice, CrashAcoustic>;
 
 // A voice of each drum, ready to play. Two seeds: the machine's oscillator phases (or the machine rim's noise) and
 // the modal engine's noise.
 inline void initClash(ClashVoice& v, float rate, uint32_t seedA, uint32_t seedB) {
 	v.a.init(&machineCrashSpec(), rate, seedA);
-	v.b.init(rate, seedB);
+	v.b.init(&networkCrashSpec(), rate, seedB);
 	v.setSampleRate(rate);
 }
 inline void initCruise(CymbalVoice& v, float rate, uint32_t seedA, uint32_t seedB) {
 	v.a.init(&machineRideSpec(), rate, seedA);
-	v.b.init(&modalRideSpec(), &modalRideTable(), rate, seedB);
+	v.b.init(&networkRideSpec(), rate, seedB);
 	v.setSampleRate(rate);
 }
 inline void initEdgy(RimVoice& v, float rate, uint32_t seedA, uint32_t seedB) {

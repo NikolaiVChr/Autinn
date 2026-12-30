@@ -27,7 +27,7 @@
 struct CruiseTraits {
 	using Voice = metal::CymbalVoice;
 	static constexpr bool HAS_CHOKE = true;
-	static constexpr float DRIVE_DEFAULT = 1.0f;
+	static constexpr float DRIVE_DEFAULT = 0.0f;
 	static constexpr bool ACCENT_AS_VELOCITY = true;
 	static float plainVelocity() { return metal::RIDE_PLAIN_VELOCITY; }
 	static const char* characterName() { return "Ping"; }

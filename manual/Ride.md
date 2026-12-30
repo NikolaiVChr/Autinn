@@ -6,11 +6,11 @@ Send a trigger into the trigger input. Polyphonic: each trigger channel plays it
 * Decay: How long it rings, 1/8x to 4x.
 * Tone: Darker or brighter.
 * Blend: From the drum machine cymbal (0 %) to the acoustic one (100 %), which rings like a struck sheet of metal.
-* Ping: The bell-like ring.
-* Wash: The noisy shimmer.
+* Ping: How clearly each stroke stands out from the wash.
+* Wash: The noisy shimmer against the ringing. The volume stays about the same.
 * Drive: Saturation.
 
-Ping and Wash are silent fully anti-clockwise.
+Ping fully anti-clockwise gives soft strokes that melt into the wash. Wash fully anti-clockwise leaves the strokes and the ringing.
 
 CV inputs:
 
