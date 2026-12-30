@@ -32,9 +32,9 @@
  * At BLEND 0 none of this runs, and the modules sound as before they had the knob.
  *
  *  - KickHead: the overtones of a struck head (Bessel modes, not harmonics), a second head behind the air in the
- *    drum, and the slap of the beater. Chosen by ear from three kicks: the open, long one.
+ *    drum, and the beater's slap and snap.
  *  - SnareHead: a dense, short crack (the head's many high modes), the stick, and wires that fall fast first and then
- *    slowly. Chosen by ear from eight snares. Not used: wires that buzz in step with the head, as real ones do. It
+ *    slowly. Not used: wires that buzz in step with the head, as real ones do. It
  *    sounded artificial.
  *
  * Levels are at the input of the modules' saturation, where the machine's body is 1.
@@ -144,47 +144,52 @@ struct Morph {
 struct KickHead {
 	static constexpr int MODES = 24;
 	static constexpr int UPDATE_EVERY = 16;          // samples: how often the overtones follow the pitch
-	static constexpr float BODY_LEVEL = 0.26f;
-	static constexpr float BODY_T60 = 1.3f;          // s, at Stomp's default DECAY
-	static constexpr float DEFAULT_DECAY = 0.2f, DECAY_POWER = 0.7f;   // DECAY 0.1 to 0.8 gives 0.8 to 3.4 s
-	static constexpr float BEND_OCTAVES = 0.111f;    // the pitch fall at Stomp's default SWEEP: 1.3 semitones
+	static constexpr float BODY_LEVEL = 0.5f;
+	static constexpr float BODY_T60 = 0.75f;         // s, at Stomp's default DECAY
+	static constexpr float DEFAULT_DECAY = 0.2f, DECAY_POWER = 0.7f;   // DECAY 0.1 to 0.8 gives 0.5 to 2 s
+	static constexpr float BEND_OCTAVES = 0.18f;     // the pitch fall at Stomp's default SWEEP: 2.2 semitones
 	static constexpr float DEFAULT_SWEEP = 0.35f;
-	static constexpr float BEND_SEC = 0.05f, DEFAULT_PITCH_DECAY = 0.035f;
-	static constexpr float SLAP_LEVEL = 0.2832f;     // 0.012 RMS over the first 30 ms, at Stomp's default CLICK
-	static constexpr float SLAP_T60 = 0.03f, SLAP_RISE = 0.0004f, DEFAULT_CLICK = 0.5f;
+	static constexpr float BEND_SEC = 0.03f, DEFAULT_PITCH_DECAY = 0.035f;
+	// The beater, at Stomp's default CLICK: a slap at 0.7 to 3 kHz, 0.073 RMS over its first 30 ms, and a shorter snap
+	// at 2.5 to 6.5 kHz, 0.106 over its first 12 ms
+	static constexpr float DEFAULT_CLICK = 0.5f;
+	static constexpr float SLAP_LEVEL = 1.6133f, SLAP_T60 = 0.03f, SLAP_RISE = 0.0003f;
+	static constexpr float SNAP_LEVEL = 1.7709f, SNAP_T60 = 0.012f, SNAP_RISE = 0.0001f;
 	static constexpr float DECLICK_SEC = 0.003f;
 	// Where the beater lands, from the centre (0) to the edge (1): a little different every hit
 	static constexpr float STRIKE_MIDDLE = 0.12f, STRIKE_SPREAD = 0.04f;
 
 	/// Frequency and level re the lowest mode, the level struck at 0.08, 0.12 and 0.16 of the radius; T60 in s.
-	/// The 22 of the first 60 that are heard (the others together are 39 dB under them, A-weighted): the zeros of the
-	/// Bessel functions, struck by a 5 ms push, with a small head's weak radiation of the modes that slosh from side to
-	/// side. Then the front head: a mode at 1.58 that rises in 4 ms, made of two that start equal and opposite.
+	/// The first two are the front head: a mode at 1.58 that rises in 4 ms, made of two that start equal and opposite.
+	/// Then the 22 of the first 60 that are heard (the others together are 42 dB under them, A-weighted): the zeros of
+	/// the Bessel functions, struck by a 5 ms push, with a small head's weak radiation of the modes that slosh from
+	/// side to side, and 3 dB less around 280 Hz, where a kick is boxy.
 	struct Mode { float ratio, level[3], t60; };
 	static const Mode* modes() {
 		static const Mode table[MODES] = {
-			{1.5800f, {0.3000f, 0.3000f, 0.3000f}, 0.7800f}, {1.5800f, {-0.3000f, -0.3000f, -0.3000f}, 0.0267f},
-			{1.5934f, {0.1280f, 0.1915f, 0.2542f}, 0.7894f}, {2.1356f, {0.0137f, 0.0307f, 0.0541f}, 0.5809f},
-			{2.2954f, {1.2718f, 1.2075f, 1.1190f}, 0.5390f}, {2.9173f, {0.3273f, 0.4724f, 0.5959f}, 0.4207f},
-			{3.5002f, {0.0463f, 0.1005f, 0.1697f}, 0.3490f}, {3.5985f, {0.8756f, 0.7499f, 0.5861f}, 0.3392f},
-			{4.0590f, {0.0056f, 0.0183f, 0.0412f}, 0.2999f}, {4.2305f, {0.3022f, 0.4114f, 0.4755f}, 0.2875f},
-			{4.8319f, {0.0440f, 0.0912f, 0.1442f}, 0.2511f}, {4.9033f, {0.3140f, 0.2248f, 0.1185f}, 0.2474f},
-			{5.4122f, {0.0042f, 0.0130f, 0.0277f}, 0.2238f}, {5.5405f, {0.0883f, 0.1105f, 0.1114f}, 0.2185f},
-			{6.2088f, {0.0126f, 0.0065f, 0.0002f}, 0.1947f}, {6.7463f, {0.0041f, 0.0123f, 0.0244f}, 0.1790f},
-			{6.8491f, {0.0686f, 0.0763f, 0.0618f}, 0.1763f}, {7.3253f, {0.0011f, 0.0051f, 0.0137f}, 0.1647f},
-			{7.4683f, {0.0302f, 0.0545f, 0.0692f}, 0.1615f}, {7.5146f, {0.0618f, 0.0148f, -0.0259f}, 0.1605f},
-			{8.0711f, {0.0067f, 0.0188f, 0.0338f}, 0.1493f}, {8.1570f, {0.0597f, 0.0565f, 0.0310f}, 0.1477f},
-			{8.7812f, {0.0105f, 0.0172f, 0.0183f}, 0.1371f}, {9.4644f, {0.0144f, 0.0108f, 0.0020f}, 0.1271f}
+			{1.5800f, {0.1500f, 0.1500f, 0.1500f}, 0.3000f}, {1.5800f, {-0.1500f, -0.1500f, -0.1500f}, 0.0253f},
+			{1.5934f, {0.1232f, 0.1842f, 0.2446f}, 0.3036f}, {2.1356f, {0.0123f, 0.0274f, 0.0483f}, 0.2234f},
+			{2.2954f, {1.1046f, 1.0488f, 0.9719f}, 0.2073f}, {2.9173f, {0.2555f, 0.3687f, 0.4651f}, 0.1618f},
+			{3.5002f, {0.0336f, 0.0729f, 0.1230f}, 0.1342f}, {3.5985f, {0.6292f, 0.5389f, 0.4212f}, 0.1305f},
+			{4.0590f, {0.0039f, 0.0128f, 0.0289f}, 0.1154f}, {4.2305f, {0.2115f, 0.2880f, 0.3329f}, 0.1106f},
+			{4.8319f, {0.0312f, 0.0647f, 0.1023f}, 0.0966f}, {4.9033f, {0.2234f, 0.1600f, 0.0843f}, 0.0952f},
+			{5.4122f, {0.0031f, 0.0096f, 0.0203f}, 0.0861f}, {5.5405f, {0.0653f, 0.0817f, 0.0823f}, 0.0840f},
+			{6.2088f, {0.0098f, 0.0051f, 0.0001f}, 0.0749f}, {6.7463f, {0.0033f, 0.0099f, 0.0196f}, 0.0688f},
+			{6.8491f, {0.0557f, 0.0620f, 0.0502f}, 0.0678f}, {7.4683f, {0.0255f, 0.0460f, 0.0584f}, 0.0621f},
+			{7.5146f, {0.0524f, 0.0125f, -0.0220f}, 0.0617f}, {8.0711f, {0.0059f, 0.0164f, 0.0294f}, 0.0574f},
+			{8.1570f, {0.0523f, 0.0495f, 0.0271f}, 0.0568f}, {8.7812f, {0.0095f, 0.0155f, 0.0165f}, 0.0527f},
+			{9.3907f, {0.0016f, 0.0041f, 0.0065f}, 0.0493f}, {9.4644f, {0.0133f, 0.0100f, 0.0018f}, 0.0489f}
 		};
 		return table;
 	}
 
 	ModeBank<MODES> bank;
 	WhiteNoise noise;
-	rack::dsp::BiquadFilter slapLow, slapHigh;
+	rack::dsp::BiquadFilter slapLow, slapHigh, snapLow, snapHigh;
 	float sampleRate = 0.0f, noiseScale = 1.0f;
 	float bodyEnvelope = 0.0f, bodyFall = 0.0f, bend = 0.0f, bendFall = 0.0f;
 	float slap = 0.0f, slapFall = 0.0f, slapStart = 0.0f, slapStartFall = 0.0f;
+	float snap = 0.0f, snapFall = 0.0f, snapStart = 0.0f, snapStartFall = 0.0f;
 	float lastBody = 0.0f, jump = 0.0f, jumpFall = 0.0f;
 	float decayScale = 0.0f;
 	int untilUpdate = 0;
@@ -200,8 +205,12 @@ struct KickHead {
 		decayScale = 0.0f;
 		slapLow.setParameters(rack::dsp::BiquadFilter::HIGHPASS, 700.0f / rate, 0.707f, 1.0f);
 		slapHigh.setParameters(rack::dsp::BiquadFilter::LOWPASS, 3000.0f / rate, 0.707f, 1.0f);
+		snapLow.setParameters(rack::dsp::BiquadFilter::HIGHPASS, 2500.0f / rate, 0.707f, 1.0f);
+		snapHigh.setParameters(rack::dsp::BiquadFilter::LOWPASS, 6500.0f / rate, 0.707f, 1.0f);
 		slapFall = std::exp(-T60_FALL / (SLAP_T60 * rate));
 		slapStartFall = std::exp(-1.0f / (SLAP_RISE * rate));
+		snapFall = std::exp(-T60_FALL / (SNAP_T60 * rate));
+		snapStartFall = std::exp(-1.0f / (SNAP_RISE * rate));
 		jumpFall = std::exp(-1.0f / (DECLICK_SEC * rate));
 		clear();
 	}
@@ -210,7 +219,9 @@ struct KickHead {
 		bank.clear();
 		slapLow.reset();
 		slapHigh.reset();
-		bodyEnvelope = bend = slap = slapStart = lastBody = jump = 0.0f;
+		snapLow.reset();
+		snapHigh.reset();
+		bodyEnvelope = bend = slap = slapStart = snap = snapStart = lastBody = jump = 0.0f;
 	}
 
 	/// DECAY in s as on the knob, the machine body's own time constant, and P.DECAY in s
@@ -234,7 +245,7 @@ struct KickHead {
 		}
 		bank.started();
 		jump = lastBody;   // the body starts again from 0: what it was fades out instead of stopping
-		bodyEnvelope = bend = slap = slapStart = 1.0f;
+		bodyEnvelope = bend = slap = slapStart = snap = snapStart = 1.0f;
 		untilUpdate = 0;
 	}
 
@@ -249,14 +260,17 @@ struct KickHead {
 			untilUpdate = UPDATE_EVERY;
 			bank.setFrequency(hz);
 		}
-		const float x = slapHigh.process(slapLow.process(noise.next() * noiseScale));
-		const float beater = SLAP_LEVEL * clickKnob / DEFAULT_CLICK * x * slap * (1.0f - slapStart);
+		const float x = noise.next() * noiseScale;
+		const float beater = (SLAP_LEVEL * slapHigh.process(slapLow.process(x)) * slap * (1.0f - slapStart)
+				+ SNAP_LEVEL * snapHigh.process(snapLow.process(x)) * snap * (1.0f - snapStart)) * clickKnob / DEFAULT_CLICK;
 		lastBody = body * bodyEnvelope * morph.bodyLevel + jump * morph.amount;
 		const float out = lastBody + morph.machine * machineClick + morph.acoustic * (BODY_LEVEL * bank.process() + beater);
 		bodyEnvelope *= bodyFall;
 		bend *= bendFall;
 		slap *= slapFall;
 		slapStart *= slapStartFall;
+		snap *= snapFall;
+		snapStart *= snapStartFall;
 		jump *= jumpFall;
 		return out;
 	}
