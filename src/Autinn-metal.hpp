@@ -86,9 +86,19 @@ struct MachineSpec {
 	float oscillatorHz[6];
 	struct Band { float hz, q, t60, level; } bands[3];
 	float outputGain;
+	bool multiplied;       // the squares multiplied three and three, for a denser metal, or just added
+	float noiseLevel;      // white noise added to them, ahead of the bands
+	float hitGain, hitT60; // at the hit it is louder by this much of its own level; s: fading over this
 };
 
 /**
+ * Six square oscillators through three bands, each with its own fall: the classic drum machine cymbal.
+ *
+ * Added, the six give few tones, which suits a ride. On the crash it was a bell: one tone had 12 % of the sound and
+ * the 14 strongest 66 %. Multiplied (the first, fourth and sixth with each other, the second, third and fifth, and
+ * the two products added) every sum and difference of their harmonics is a tone too: 5 % and 31 %. With the brighter
+ * bands and the noise chosen by ear for the crash, 2 % and 14 %, as its acoustic side (3 % and 13 %).
+ *
  * The squares are band-limited with Rack's MinBlep, run at 2x and decimated. A naive square jumps between two
  * samples, and that jump has harmonics far above Nyquist, which fold back as aliasing. At each edge MinBlep adds
  * the difference between a smooth step and the jump, placed at the edge's exact position between samples.
@@ -104,6 +114,7 @@ struct MachineSpec {
  *   (no correction at all: -30 dB at 48 kHz)
  * At 1x MetaModule's falls to -40 dB at 96 kHz, tune x4, and Rack's to -65, which is why it is 2x at every rate.
  * The windowed-sinc step table used before measured the same as Rack's within 1 dB at 2x; Rack's has no delay.
+ * Multiplied, with Rack's: -71 to -76 dB at 44.1 to 96 kHz, tune x1 and x4; up to 16 kHz -85 dB or better.
  */
 struct MachineVoice {
 	static constexpr int DECIMATOR_QUALITY = 32;     // as Excavi: flat to 18 kHz, 4 samples of latency at 48 kHz
@@ -111,6 +122,8 @@ struct MachineVoice {
 	static constexpr int OVERSAMPLE = 2;
 	static constexpr int BLEP_ZERO_CROSSINGS = 16;  // see above: no other size builds for MetaModule
 	static constexpr int BLEP_OVERSAMPLE = 32;
+	static constexpr float PRODUCT_LEVEL = 0.4f;    // about the power of the six added, over six
+	static constexpr float REFERENCE_NOISE_RATE = 48000.0f;   // noiseLevel is set at this rate
 
 	const MachineSpec* spec = nullptr;
 	float sampleRate = 48000.0f;
@@ -121,20 +134,28 @@ struct MachineVoice {
 	rack::dsp::BiquadFilter bandPass[3], highPass[3];
 	float envelope[3] = {};
 	float envelopeMultiplier[3] = {};
+	float hitEnvelope = 0.0f, hitFall = 0.0f;
+	float square[6] = {};       // each square now, +-1: only kept when they are multiplied
+	WhiteNoise noise;
+	float noiseScale = 1.0f;    // noise power per Hz the same at every rate
 	float tune = 1.0f, decay = 1.0f, tone = 0.0f;
 	bool sounding = false;
 
 	void init(const MachineSpec* s, float rate, uint32_t seed) {
 		spec = s;
-		WhiteNoise n;
-		n.seed(seed);
-		for (int i = 0; i < 6; i++) phase[i] = 0.5f * (n.next() + 1.0f);   // free-running oscillators: any start
+		noise.seed(seed);
+		for (int i = 0; i < 6; i++) {
+			phase[i] = 0.5f * (noise.next() + 1.0f);   // free-running oscillators: any start
+			square[i] = (phase[i] < 0.5f) ? 1.0f : -1.0f;
+		}
 		setSampleRate(rate);
 	}
 
 	void setSampleRate(float rate) {
 		sampleRate = rate;
 		decimator.reset();
+		noiseScale = std::sqrt(rate / REFERENCE_NOISE_RATE);
+		hitFall = (spec->hitGain > 0.0f) ? t60ToMultiplier(spec->hitT60, rate) : 0.0f;
 		setTune(tune);
 		setDecay(decay);
 		applyTone(tone);
@@ -177,6 +198,7 @@ struct MachineVoice {
 		// Like the capacitor of an analog envelope: a hit charges it up to the new level, never down, so a soft hit
 		// in a loud tail does not cut it off.
 		for (int b = 0; b < 3; b++) envelope[b] = std::max(envelope[b], velocity);
+		hitEnvelope = 1.0f;
 		sounding = true;
 	}
 
@@ -193,6 +215,7 @@ struct MachineVoice {
 
 	void clear() {
 		for (int b = 0; b < 3; b++) { envelope[b] = 0.0f; bandPass[b].reset(); highPass[b].reset(); }
+		hitEnvelope = 0.0f;
 		for (float& c : blep.buf) c = 0.0f;   // MinBlepGenerator has no reset()
 		decimator.reset();
 		sounding = false;
@@ -217,16 +240,60 @@ struct MachineVoice {
 		return (naive + blep.process()) * (1.0f / 6.0f);
 	}
 
+	/// The squares multiplied three and three. In each group the tunings lie apart, so no two are near in pitch.
+	inline float product() const {
+		return square[0] * square[3] * square[5] + square[1] * square[2] * square[4];
+	}
+
+	/// One sample of the products at the internal rate, band-limited. A product jumps where one of its squares does, by
+	/// as much as the others say at that moment, so edges in the same sample are taken in the order they came.
+	inline float multipliedOscillators() {
+		float at[6];      // when each edge was, as MinBlep wants it (see oscillators())
+		int which[6];
+		int edges = 0;
+		for (int i = 0; i < 6; i++) {
+			const float before = phase[i];
+			phase[i] += dt[i];
+			float p;
+			if (phase[i] >= 1.0f) {
+				phase[i] -= 1.0f;
+				p = -phase[i] / dt[i];
+			}
+			else if (before < 0.5f && phase[i] >= 0.5f) p = -(phase[i] - 0.5f) / dt[i];
+			else continue;
+			int k = edges++;
+			for (; k > 0 && at[k - 1] > p; k--) {
+				at[k] = at[k - 1];
+				which[k] = which[k - 1];
+			}
+			at[k] = p;
+			which[k] = i;
+		}
+		for (int k = 0; k < edges; k++) {
+			const int i = which[k];
+			const float before = product();
+			square[i] = (phase[i] < 0.5f) ? 1.0f : -1.0f;
+			const float jump = product() - before;
+			blep.insertDiscontinuity(at[k], jump);
+		}
+		return (product() + blep.process()) * PRODUCT_LEVEL;
+	}
+
 	inline float process() {
 		float in[OVERSAMPLE];
-		for (int k = 0; k < OVERSAMPLE; k++) in[k] = oscillators();
-		const float squares = decimator.process(in);
+		for (int k = 0; k < OVERSAMPLE; k++) in[k] = spec->multiplied ? multipliedOscillators() : oscillators();
+		float squares = decimator.process(in);
+		if (spec->noiseLevel > 0.0f) squares += spec->noiseLevel * noiseScale * noise.next();
 		float out = 0.0f;
 		for (int b = 0; b < 3; b++) {
 			out += spec->bands[b].level * envelope[b] * highPass[b].process(bandPass[b].process(squares));
 			envelope[b] *= envelopeMultiplier[b];
 		}
 		if (envelope[0] < 1e-5f && envelope[1] < 1e-5f && envelope[2] < 1e-5f) clear();
+		if (spec->hitGain > 0.0f) {
+			out *= 1.0f + spec->hitGain * hitEnvelope;
+			hitEnvelope *= hitFall;
+		}
 		return out * spec->outputGain;
 	}
 };
@@ -1163,12 +1230,15 @@ static constexpr float RIDE_PLAIN_VELOCITY = 0.55f;
 // CRASH_NETWORK_GAIN. The rim is set by the machine rim's peak: gated, it is so short that matching the others' RMS would have
 // peaked at 5.7 V. Accents and DRIVE go above this, into the limiter.
 
-// The machine metal: the classic set of six inharmonic oscillator frequencies.
+// The machine metal: the classic set of six inharmonic oscillator frequencies, multiplied (see MachineVoice).
+// Chosen by ear from five steps away from the bell: the low band 6 dB down and the high one 6 dB up, a little noise,
+// the hit 4 dB up. The level is a compromise: 1.15 V RMS over the first 200 ms at drive 0.5, against 1.4 V for the
+// acoustic side. Louder, the limiter takes the hit away (1.1 dB on average there; at 1.4 V 3.8 dB).
 inline const MachineSpec& machineCrashSpec() {
 	static const MachineSpec s = {
 		{205.3f, 304.4f, 369.6f, 522.7f, 540.0f, 800.0f},
-		{{3440.0f, 1.4f, 2.6f, 0.9f}, {7100.0f, 1.4f, 1.9f, 0.8f}, {11000.0f, 0.9f, 1.3f, 0.5f}},
-		22.20f};   // +6 dB with the acoustic side: 1.04 V RMS over the first 200 ms, 1.5 dB under it, the limiter at 0.7 dB
+		{{3440.0f, 1.4f, 2.6f, 0.451f}, {7100.0f, 1.4f, 1.9f, 0.8f}, {11000.0f, 0.9f, 1.3f, 0.998f}},
+		9.55f, true, 0.2f, 0.585f, 0.25f};   // hit +4 dB
 	return s;
 }
 // The ride defaults: WASH +12 dB, PING -12 dB, DECAY 0.6x. Built in, so the
@@ -1183,7 +1253,7 @@ inline const MachineSpec& machineRideSpec() {
 		{258.7f, 383.5f, 465.7f, 658.6f, 680.4f, 1008.0f},   // the same set, a third up
 		{{4300.0f, 2.0f, 3.4f * RIDE_DECAY, 0.9f}, {8200.0f, 1.6f, 2.4f * RIDE_DECAY, 0.6f},
 		 {12000.0f, 0.9f, 0.06f * RIDE_DECAY, 1.2f}},   // last: the stick tick
-		11.71f / RIDE_PLAIN_VELOCITY};
+		11.71f / RIDE_PLAIN_VELOCITY, false, 0.0f, 0.0f, 0.0f};
 	return s;
 }
 
