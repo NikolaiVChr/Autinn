@@ -131,7 +131,7 @@ struct MetalDrum : Module {
 		configParam(DECAY_PARAM, DECAY_MIN, DECAY_MAX, 0.0f, "Decay", "x", 2.0f);
 		configParam(TONE_PARAM, -TONE_MAX, TONE_MAX, 0.0f, "Tone", "%", 0.0f, 100.0f);
 		configParam(BLEND_PARAM, 0.0f, 1.0f, BLEND_DEFAULT, "Blend", "% acoustic", 0.0f, 100.0f)
-			->description = "0 %: the drum machine. 100 %: acoustic, as a struck piece of metal.";
+			->description = "0 % = drum machine. 100 % = acoustic.";
 		configParam<AmountQuantity>(CHARACTER_PARAM, 0.0f, 1.0f, AMOUNT_DEFAULT, Traits::characterName(), " dB");
 		configParam<Param3Digits>(DRIVE_PARAM, 0.0f, DRIVE_MAX, DRIVE_DEFAULT, "Drive", "");
 		configParam<AmountQuantity>(WASH_PARAM, 0.0f, 1.0f, AMOUNT_DEFAULT, Traits::washName(), " dB");

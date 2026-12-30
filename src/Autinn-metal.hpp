@@ -447,7 +447,12 @@ struct ModalVoice {
 		residualEnvelope = std::max(residualEnvelope, velocity);
 		tickEnvelope = velocity;
 		gate = 1.0f;
-		silentAfter = long(table->longestT60 * decay * 1.5f * sampleRate) + burstLength;
+		// Silent once the longest part has died: the longest resonator, the bloom feeding the resonators (its own decay,
+		// then their ring), or the noise layer. With the resonators alone, a crash with short resonators and a long
+		// bloom was cut while the bloom still sounded.
+		const float bloomLasts = (spec->bloomLevel > 0.0f) ? spec->bloomT60 * decay + table->longestT60 * decay : 0.0f;
+		const float lasts = std::max(std::max(table->longestT60 * decay, bloomLasts), spec->residualT60);
+		silentAfter = long(lasts * 1.5f * sampleRate) + burstLength;
 		sounding = true;
 	}
 
@@ -867,10 +872,18 @@ inline const MachineSpec& machineCrashSpec() {
 		11.10f};
 	return s;
 }
+// The ride defaults: WASH +12 dB, PING -12 dB, DECAY 0.6x. Built in, so the
+// knobs at noon give it: the noise layer x RIDE_WASH, the pings' levels x RIDE_PING, every decay (resonators, pings,
+// bloom, and the machine ride's bands) x RIDE_DECAY.
+static constexpr float RIDE_WASH = 3.981072f;    // +12 dB
+static constexpr float RIDE_PING = 0.2511886f;   // -12 dB
+static constexpr float RIDE_DECAY = 0.6f;
+
 inline const MachineSpec& machineRideSpec() {
 	static const MachineSpec s = {
 		{258.7f, 383.5f, 465.7f, 658.6f, 680.4f, 1008.0f},   // the same set, a third up
-		{{4300.0f, 2.0f, 3.4f, 0.9f}, {8200.0f, 1.6f, 2.4f, 0.6f}, {12000.0f, 0.9f, 0.06f, 1.2f}},   // last: the stick tick
+		{{4300.0f, 2.0f, 3.4f * RIDE_DECAY, 0.9f}, {8200.0f, 1.6f, 2.4f * RIDE_DECAY, 0.6f},
+		 {12000.0f, 0.9f, 0.06f * RIDE_DECAY, 1.2f}},   // last: the stick tick
 		11.71f / RIDE_PLAIN_VELOCITY};
 	return s;
 }
@@ -882,9 +895,10 @@ inline const ModalSpec& modalCrashSpec() {
 	return s;
 }
 inline const ModalSpec& modalRideSpec() {
-	static const ModalSpec s = {80, 350.0f, 14000.0f, 4800.0f, 1.0f, 0.15f, 5.5f, 0.45f, 0.0012f, false,
-		0.25f, 0.05f, 2.5f, 7500.0f, 0.9f, 0.8f, 0.5f, 3500.0f, 12000.0f, 2.0f, 0.004f, 3000.0f, 9000.0f,
-		{{2380.0f, 2.2f, 2.6f}, {3310.0f, 1.6f, 2.2f}, {5070.0f, 1.1f, 1.7f}, {1210.0f, 0.7f, 3.0f}}, 4,
+	static const ModalSpec s = {80, 350.0f, 14000.0f, 4800.0f, 1.0f, 0.15f, 5.5f * RIDE_DECAY, 0.45f, 0.0012f, false,
+		0.25f, 0.05f, 2.5f * RIDE_DECAY, 7500.0f, 0.9f, 0.8f * RIDE_WASH, 0.5f, 3500.0f, 12000.0f, 2.0f, 0.004f, 3000.0f, 9000.0f,
+		{{2380.0f, 2.2f * RIDE_PING, 2.6f * RIDE_DECAY}, {3310.0f, 1.6f * RIDE_PING, 2.2f * RIDE_DECAY},
+		 {5070.0f, 1.1f * RIDE_PING, 1.7f * RIDE_DECAY}, {1210.0f, 0.7f * RIDE_PING, 3.0f * RIDE_DECAY}}, 4,
 		0.0f, 0.0f, 0.610f / RIDE_PLAIN_VELOCITY, 0x5eed5678u, 0.0f, 0.0f};
 	return s;
 }
