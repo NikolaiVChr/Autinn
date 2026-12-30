@@ -574,13 +574,15 @@ struct NetworkSpec {
 	                         // the shortest line has sounded
 	float hitGain, hitT60;   // s: the wash is this much louder at the hit, on top of its own level, fading over this
 	Ring ring[NETWORK_RINGS];// the ringing: see MetalNetwork
-	float ringPickup[NETWORK_LINES];   // +1 or -1 per line: how the ringing hears the network
+	float ringPickup[NETWORK_LINES];   // a gain per line: how the ringing hears the network, from Tune 0 and up
+	float ringPickupDown[NETWORK_LINES];   // and tuned down PICKUP_CHANGE or more
 	float ringPower;         // the ringing's power re the wash's, for WASH to keep the level with
 	float outputGain;
 };
 
 static constexpr float NETWORK_RATE = 48000.0f;   // the lengths are in samples at this rate
-static constexpr float NETWORK_RANGE = 2.0f;      // Tune moves the network an octave each way; past it the lines stay
+static constexpr float NETWORK_UP = 2.0f;         // Tune moves the network this far up (an octave: above it most of
+static constexpr float NETWORK_DOWN = 0.25f;      // the band would be past hearing), and this far down (two octaves)
 
 /**
  * A crash's metal: eight delay lines that feed each other (a feedback delay network, mixed by an 8 x 8 Hadamard,
@@ -596,11 +598,16 @@ static constexpr float NETWORK_RANGE = 2.0f;      // Tune moves the network an o
  *    The ringing hears the lines with signs of its own (ringPickup), found by trying all 128 with each window moved
  *    up to 100 Hz: the strongest tone of a stripe then holds 5 to 8 % of it. With the wash's signs it was 11 to 27 %,
  *    and one tone at 4163 Hz stood out as a bell. In the whole sound the strongest tone has 1.4 % of the power.
- * Tune changes the lengths: fractional, through a first-order allpass in each line (Thiran), so a line keeps its
- * level whatever the fraction (linear interpolation would have damped the highs on every pass, so the ring time
+ * Tune moves the bands and the windows. Tuned up it also shortens the lines, by the same ratio. Tuned down they keep
+ * their length: longer, the strike came back out of the longest line as an echo of its own (at -12 semitones after
+ * 119 ms, at -9 after 100 ms: 3 dB up from the sound just before it, the mean of 40 hits). At Tune 0 that is 60 ms,
+ * still a part of the hit.
+ * The lengths are fractional, through a first-order allpass in each line (Thiran), so a line keeps its level
+ * whatever the fraction (linear interpolation would have damped the highs on every pass, so the ring time
  * would have changed with the tune). Every line's loss is set from its length so all ring with the same T60.
  */
 struct MetalNetwork {
+	static constexpr float PICKUP_CHANGE = 0.25f;    // octaves: over this the pick-up goes from the one to the other
 	static constexpr float RING_TILT_HZ = 6000.0f;   // TONE turns the ringing up above this and down below it
 	const NetworkSpec* spec = nullptr;
 	float sampleRate = 48000.0f;
@@ -609,6 +616,7 @@ struct MetalNetwork {
 	float hitEnvelope = 0.0f, hitFall = 0.0f;
 	rack::dsp::BiquadFilter ringWindow[NETWORK_RINGS];
 	float ringLevel[NETWORK_RINGS] = {};
+	float pickup[NETWORK_LINES] = {};
 	std::vector<float> line[NETWORK_LINES];
 	int pos[NETWORK_LINES] = {};
 	int whole[NETWORK_LINES] = {};                  // the integer part of each delay
@@ -629,11 +637,11 @@ struct MetalNetwork {
 		setSampleRate(rate);
 	}
 
-	/// Sizes the lines for this rate and the whole tune range: allocates, so not for every sample.
+	/// Sizes the lines for this rate (they are longest at Tune 0): allocates, so not for every sample.
 	void setSampleRate(float rate) {
 		sampleRate = rate;
 		for (int i = 0; i < NETWORK_LINES; i++) {
-			line[i].assign(size_t(spec->lengths[i] * (rate / NETWORK_RATE) * NETWORK_RANGE) + 4, 0.0f);
+			line[i].assign(size_t(spec->lengths[i] * (rate / NETWORK_RATE)) + 4, 0.0f);
 			pos[i] = 0;
 			apIn[i] = apOut[i] = 0.0f;
 		}
@@ -655,7 +663,8 @@ struct MetalNetwork {
 	void applyTuneDecay(float t, float d) {
 		tune = t;
 		decay = d;
-		const float ratio = std::max(1.0f / NETWORK_RANGE, std::min(NETWORK_RANGE, t));
+		// Tuned down the lines keep their length: see MetalNetwork
+		const float ratio = std::max(1.0f, std::min(NETWORK_UP, t));
 		for (int i = 0; i < NETWORK_LINES; i++) {
 			const float length = spec->lengths[i] * (sampleRate / NETWORK_RATE) / ratio;
 			// Thiran: the allpass is best with its fraction between 0.5 and 1.5
@@ -674,7 +683,7 @@ struct MetalNetwork {
 
 	void applyTone(float t) {
 		tone = t;
-		const float ratio = std::max(1.0f / NETWORK_RANGE, std::min(NETWORK_RANGE, tune));
+		const float ratio = std::max(NETWORK_DOWN, std::min(NETWORK_UP, tune));
 		const float shift = ratio * std::pow(2.0f, t);
 		const float top = NYQUIST_FADE_END * sampleRate;
 		const float low = std::min(spec->lowHz * shift, top), high = std::min(spec->highHz * shift, top);
@@ -685,14 +694,30 @@ struct MetalNetwork {
 		washLow2.setParameters(rack::dsp::BiquadFilter::HIGHPASS, low / sampleRate, 0.707f, 1.0f);
 		washLow3.setParameters(rack::dsp::BiquadFilter::HIGHPASS, std::min(0.8f * low, top) / sampleRate, 0.707f, 1.0f);
 		washHigh.setParameters(rack::dsp::BiquadFilter::LOWPASS, std::min(1.2f * high, top) / sampleRate, 0.707f, 1.0f);
-		// The ringing follows Tune, as the network does. TONE tilts it, 6 dB per octave at full: the metal keeps its
-		// pitch. A window tuned up towards Nyquist fades out.
+		// The ringing follows Tune. TONE tilts it, 6 dB per octave at full: the metal keeps its pitch. A window tuned up
+		// towards Nyquist fades out. Tuned down on lines of the same length the windows get wider, by the square root of
+		// the ratio: as narrow as their pitch they would hold a few tones only, and one of them would stand out as a
+		// bell. The level takes that back, and keeps the ringing as strong re the wash, whose band gets narrower.
+		const float widen = (ratio < 1.0f) ? 1.0f / std::sqrt(ratio) : ratio;
+		const float downLevel = (ratio < 1.0f) ? std::pow(ratio, 0.75f) : 1.0f;
+		// Tuned down the windows move over other tones, which another pick-up hears more evenly: over -24 to 0
+		// semitones the strongest tone has 4.8 % of the sound at most, with one pick-up for all it was 6.2 %. Every line
+		// is kept strong in it: with the short ones turned down, which sound first, the hit was weak for 30 ms.
+		const float change = std::max(0.0f, std::min(1.0f, -std::log2(ratio) / PICKUP_CHANGE));
+		const float up = std::cos(0.5f * PI_F * change), away = std::sin(0.5f * PI_F * change);
+		float power = 0.0f;
+		for (int i = 0; i < NETWORK_LINES; i++) {
+			pickup[i] = up * spec->ringPickup[i] + away * spec->ringPickupDown[i];
+			power += pickup[i] * pickup[i];
+		}
+		const float even = std::sqrt(float(NETWORK_LINES) / power);
+		for (float& g : pickup) g *= even;
 		for (int k = 0; k < NETWORK_RINGS; k++) {
 			const Ring& r = spec->ring[k];
 			const float hz = r.hz * ratio;
 			const float fade = (NYQUIST_FADE_END - hz / sampleRate) / (NYQUIST_FADE_END - NYQUIST_FADE_START);
-			ringLevel[k] = r.gain * std::pow(r.hz / RING_TILT_HZ, t) * std::max(0.0f, std::min(1.0f, fade));
-			ringWindow[k].setParameters(rack::dsp::BiquadFilter::BANDPASS, std::min(hz, top) / sampleRate, r.hz / r.widthHz, 1.0f);
+			ringLevel[k] = r.gain * downLevel * std::pow(r.hz / RING_TILT_HZ, t) * std::max(0.0f, std::min(1.0f, fade));
+			ringWindow[k].setParameters(rack::dsp::BiquadFilter::BANDPASS, std::min(hz, top) / sampleRate, hz / (r.widthHz * widen), 1.0f);
 		}
 	}
 
@@ -772,7 +797,7 @@ struct MetalNetwork {
 			apOut[i] = out;
 			a[i] = out;
 			heard += (i & 1) ? -out : out;
-			ringHeard += spec->ringPickup[i] * out;
+			ringHeard += pickup[i] * out;
 		}
 		// Hadamard 8, then 1 / sqrt(8): lossless mixing
 		for (int h = 1; h < NETWORK_LINES; h *= 2)
@@ -1143,7 +1168,7 @@ inline const MachineSpec& machineCrashSpec() {
 	static const MachineSpec s = {
 		{205.3f, 304.4f, 369.6f, 522.7f, 540.0f, 800.0f},
 		{{3440.0f, 1.4f, 2.6f, 0.9f}, {7100.0f, 1.4f, 1.9f, 0.8f}, {11000.0f, 0.9f, 1.3f, 0.5f}},
-		22.20f};   // +6 dB with the acoustic side: 1.04 V RMS over the first 200 ms, 1.4 dB under it, the limiter at 0.7 dB
+		22.20f};   // +6 dB with the acoustic side: 1.04 V RMS over the first 200 ms, 1.5 dB under it, the limiter at 0.7 dB
 	return s;
 }
 // The ride defaults: WASH +12 dB, PING -12 dB, DECAY 0.6x. Built in, so the
@@ -1205,13 +1230,14 @@ inline const ModalTable& modalRimTable() { static const ModalTable t(modalRimSpe
 // cymbal never sounds the same twice; over 8 hits 1 dB in level, up to 7 dB in single third-octave bands).
 // Then, against a reference crash: 5 dB louder, the hit 6 dB louder still, and the ringing, which was missing
 // completely. A separate layer from 350 Hz up for the hit was tried and did not sound like a cymbal at all. Ringing
-// chosen by ear from -4 to +2 dB re the wash: the lightest, and then with even tones (see MetalNetwork).
+// chosen by ear from -4 to +2 dB re the wash: the lightest, and then with even tones (see MetalNetwork). Then, by ear
+// in Rack, WASH 6 dB down and DRIVE at 0.5: built in, so WASH at noon gives it.
 static constexpr float CRASH_BAND_UP = 1.7817974f;   // +10 semitones
 // The level: as loud as the +-5 V allow, for the hit has to stand up to the other drums. A plain hit at drive 0 (12
-// hits) is 1.23 V RMS over its first 200 ms at 44.1 and 48 kHz, 1.18 at 96, 1.13 at 192 kHz; the limiter takes off
-// 1.0 dB on average there, 3.3 dB at most (48 kHz). It was 0.57 V, and measured as the ear hears it (A-weighted, first
-// 30 ms) 12 dB under Cruise and under the reference crash.
-static constexpr float CRASH_NETWORK_GAIN = 12.48f;
+// hits) is 1.23 V RMS over its first 200 ms at 44.1 and 48 kHz, 1.21 at 96, 1.19 at 192 kHz; the limiter takes off
+// 0.8 dB on average there, 3.1 dB at most (48 kHz). At drive 0.5, the default, 1.43 V, 0.5 and 1.8 dB.
+// It was 0.57 V, and measured as the ear hears it (A-weighted, first 30 ms) 12 dB under Cruise and under the reference crash.
+static constexpr float CRASH_NETWORK_GAIN = 9.179f;
 
 inline const NetworkSpec& networkCrashSpec() {
 	// Lengths: primes, about 8700 samples in all, from 5.6 to 60 ms
@@ -1222,12 +1248,13 @@ inline const NetworkSpec& networkCrashSpec() {
 		1.0f, 0.06f,                                   // strike: level, T60
 		0.04f, 0.002f, 2.5f,                           // bloom: level, rise, T60
 		0.3f,                                          // direct
-		0.9952623f, 0.25f,                             // hit: +6 dB, T60
-		{{3490.0f, 150.0f, 0.91527f}, {4050.0f, 130.0f, 2.68634f}, {5090.0f, 150.0f, 1.42801f}, {5460.0f, 110.0f, 1.28759f},
-		 {5810.0f, 130.0f, 1.71308f}, {6390.0f, 110.0f, 2.15035f}, {6930.0f, 120.0f, 1.90848f}, {7800.0f, 150.0f, 0.99985f},
-		 {9400.0f, 190.0f, 1.45525f}, {11350.0f, 150.0f, 0.83885f}},
+		1.3532f, 0.25f,                                // hit: +7.4 dB, T60
+		{{3490.0f, 150.0f, 1.8262f}, {4050.0f, 130.0f, 5.3600f}, {5090.0f, 150.0f, 2.8493f}, {5460.0f, 110.0f, 2.5691f},
+		 {5810.0f, 130.0f, 3.4180f}, {6390.0f, 110.0f, 4.2905f}, {6930.0f, 120.0f, 3.8079f}, {7800.0f, 150.0f, 1.9950f},
+		 {9400.0f, 190.0f, 2.9036f}, {11350.0f, 150.0f, 1.6737f}},
 		{1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f},
-		0.398f,                                        // the ringing 4 dB under the wash
+		{0.97f, 0.74f, -1.24f, 0.74f, -0.76f, -1.28f, 0.74f, -1.29f},   // found by search, over -24 to -3 semitones
+		1.584f,                                        // ringPower: the ringing 2 dB over the wash
 		CRASH_NETWORK_GAIN};
 	return s;
 }

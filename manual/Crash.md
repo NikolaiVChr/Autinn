@@ -7,10 +7,10 @@ Send a trigger into the trigger input. Polyphonic: each trigger channel plays it
 * Tone: Darker or brighter.
 * Blend: From the drum machine cymbal (0 %) to the acoustic one (100 %), which rings like a struck sheet of metal.
 * Bloom: The swell just after the hit.
-* Wash: The noisy shimmer.
+* Wash: The noisy shimmer against the ringing. Fully anti-clockwise only the hit and the ringing are left. The volume stays about the same.
 * Drive: Saturation.
 
-Bloom and Wash are silent fully anti-clockwise.
+Bloom is silent fully anti-clockwise.
 
 CV inputs:
 
