@@ -12,6 +12,13 @@ The octave range it outputs cannot be changed, but if you need it higher or lowe
 
 The tooltips on the rest of knobs should be self-explanatory. (I hope)
 
+Trigger inputs:
+* Reset: A trigger here goes back to the first note of the phrase, played on the next clock.
+
+Trigger outputs:
+* Start: Sends a trigger each time a phrase starts, also when it repeats.
+* New: Sends a trigger only when a newly generated phrase starts, together with Start.
+
 Context menu options:
 * Glides keeps gate open: Keep gate open when following note is gliding.
 * Only 1-step before glides: Force all notes before a glide to have a duration of 1 clock cycle.

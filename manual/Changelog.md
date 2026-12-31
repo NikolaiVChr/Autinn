@@ -6,6 +6,7 @@
 * Clash: New 12 HP crash-cymbal module.
 * Edgy: New 12 HP rim-shot module.
 * Cruise: New 12 HP ride-cymbal module.
+* Fluencerator: Fixed that reset input was partly covering the logo and had no label.
 
 2.6.43
 * Hotfix for typos in manual markdown links. 

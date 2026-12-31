@@ -1242,17 +1242,23 @@ struct MelodyWidget : ModuleWidget {
 		addInput(createInput<InPortAutinn>(Vec(16 * RACK_GRID_WIDTH*0.85-HALF_PORT, 240-HALF_PORT), module, Melody::CV_REST_INPUT));
 		addInput(createInput<InPortAutinn>(Vec(16 * RACK_GRID_WIDTH*0.15-HALF_PORT, 240-HALF_PORT), module, Melody::GENERATE_INPUT));
 
+		// The two lower rows: four columns, evenly from the outer CV inputs on the left to those on the right
+		const float COLUMN_1 = 16 * RACK_GRID_WIDTH * 0.15f;
+		const float COLUMN_4 = 16 * RACK_GRID_WIDTH * 0.85f;
+		const float COLUMN_2 = COLUMN_1 + (COLUMN_4 - COLUMN_1) / 3.0f;
+		const float COLUMN_3 = COLUMN_4 - (COLUMN_4 - COLUMN_1) / 3.0f;
+
+		// Reset, over the clock. The logo is to the right of it.
+		addInput(createInput<InPortAutinn>(Vec(COLUMN_1-HALF_PORT, 270), module, Melody::RESET_INPUT));
 		// Ext. Clock
-		addInput(createInput<InPortAutinn>(Vec(16 * RACK_GRID_WIDTH*0.15-HALF_PORT, 320), module, Melody::CLOCK_INPUT));
-		// Reset, over the clock
-		addInput(createInput<InPortAutinn>(Vec(16 * RACK_GRID_WIDTH*0.15-HALF_PORT, 270), module, Melody::RESET_INPUT));
+		addInput(createInput<InPortAutinn>(Vec(COLUMN_1-HALF_PORT, 320), module, Melody::CLOCK_INPUT));
 
 		// Outputs
-		addOutput(createOutput<OutPortAutinn>(Vec(16 * RACK_GRID_WIDTH*0.55-HALF_PORT, 270), module, Melody::START_PHRASE_OUTPUT));
-		addOutput(createOutput<OutPortAutinn>(Vec(16 * RACK_GRID_WIDTH*0.75-HALF_PORT, 270), module, Melody::NEW_PHRASE_OUTPUT));
-		addOutput(createOutput<OutPortAutinn>(Vec(16 * RACK_GRID_WIDTH*0.35-HALF_PORT, 320), module, Melody::FREQ_OUTPUT));
-		addOutput(createOutput<OutPortAutinn>(Vec(16 * RACK_GRID_WIDTH*0.55-HALF_PORT, 320), module, Melody::ACCENT_OUTPUT));
-		addOutput(createOutput<OutPortAutinn>(Vec(16 * RACK_GRID_WIDTH*0.75-HALF_PORT, 320), module, Melody::GATE_OUTPUT));
+		addOutput(createOutput<OutPortAutinn>(Vec(COLUMN_3-HALF_PORT, 270), module, Melody::START_PHRASE_OUTPUT));
+		addOutput(createOutput<OutPortAutinn>(Vec(COLUMN_4-HALF_PORT, 270), module, Melody::NEW_PHRASE_OUTPUT));
+		addOutput(createOutput<OutPortAutinn>(Vec(COLUMN_2-HALF_PORT, 320), module, Melody::FREQ_OUTPUT));
+		addOutput(createOutput<OutPortAutinn>(Vec(COLUMN_3-HALF_PORT, 320), module, Melody::ACCENT_OUTPUT));
+		addOutput(createOutput<OutPortAutinn>(Vec(COLUMN_4-HALF_PORT, 320), module, Melody::GATE_OUTPUT));
 	}
 
 	void appendContextMenu(Menu* menu) override {
