@@ -36,6 +36,8 @@
     {"slug": "Crash", "name": "Clash"},
     {"slug": "Ride", "name": "Cruise"},
     {"slug": "Rim", "name": "Edgy"},
+    {"slug": "ClosedHat", "name": "Shut"},
+    {"slug": "OpenHat", "name": "Unshut"},
     {"slug": "Coil", "name": "Coil"},
     {"slug": "Geiger", "name": "Rad"},
     {"slug": "Scope40", "name": "Scope"},

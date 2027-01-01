@@ -1343,7 +1343,70 @@ inline const NetworkSpec& networkRideSpec() {
 		9.575f / RIDE_PLAIN_VELOCITY};
 	return s;
 }
-/// The acoustic side of Clash and Cruise, as an engine of BlendVoice: the delay network.
+// Unshut (open hi-hat) and Shut (closed): one piece of metal. They share the acoustic side's stripes of tones and the
+// machine side's oscillators; the closed one falls ten times as fast.
+// The accent is velocity, as on Cruise, with the same plain velocity. At drive 0.5 a plain hit is 0.39 V RMS over its
+// first 200 ms for Unshut, and 0.47 (acoustic) and 0.53 V (machine) over 50 ms for Shut. Shut's peaks set its level:
+// 2 dB louder they were in the limiter, and an accent was only 1.7 dB louder on the machine side.
+static constexpr float HAT_PLAIN_VELOCITY = 0.55f;
+
+inline const MachineSpec& machineUnshutSpec() {
+	static const MachineSpec s = {
+		{271.3f, 379.7f, 487.1f, 641.9f, 797.3f, 1103.9f},   // a set of its own, as Cruise's
+		{{7200.0f, 1.3f, 0.88f, 0.7f}, {10200.0f, 1.2f, 0.8f, 1.0f}, {12000.0f, 0.9f, 0.01f, 0.0f}},   // the last is silent
+		3.179f / HAT_PLAIN_VELOCITY, 0.15f, 0.4125f, 0.1f};   // hit +3 dB
+	return s;
+}
+inline const MachineSpec& machineShutSpec() {
+	static const MachineSpec s = {
+		{271.3f, 379.7f, 487.1f, 641.9f, 797.3f, 1103.9f},   // Unshut's
+		{{7200.0f, 1.3f, 0.099f, 0.7f}, {10200.0f, 1.2f, 0.09f, 1.0f}, {12000.0f, 0.9f, 0.01f, 0.0f}},
+		6.318f / HAT_PLAIN_VELOCITY, 0.15f, 0.4125f, 0.02f};
+	return s;
+}
+inline const NetworkSpec& networkUnshutSpec() {
+	static const NetworkSpec s = {
+		// Lengths: primes, none of them the crash's or the ride's; about 6300 samples in all, from 4 to 34 ms
+		{101.0f * 1.9f, 163.0f * 1.9f, 239.0f * 1.9f, 317.0f * 1.9f, 421.0f * 1.9f, 547.0f * 1.9f, 691.0f * 1.9f, 853.0f * 1.9f},
+		1.0f,                                          // T60
+		6500.0f, 14000.0f,
+		1.0f, 0.02f,                                   // strike: level, T60
+		0.06f, 0.002f, 0.9f,                           // bloom, the sizzle: level, rise, T60
+		0.35f,                                         // direct
+		1.0f, 0.0f, 0.1f,                              // hit: wash +6 dB, T60
+		{{4730.0f, 213.1f, 1.6695f}, {5390.0f, 227.5f, 1.7977f}, {6010.0f, 240.2f, 1.6472f}, {6870.0f, 256.8f, 1.4089f},
+		 {7480.0f, 268.0f, 1.4740f}, {8290.0f, 282.1f, 1.6457f}, {9170.0f, 296.7f, 1.8277f}, {10350.0f, 315.2f, 2.0670f},
+		 {11700.0f, 335.1f, 2.1805f}, {13100.0f, 354.6f, 1.8087f}},
+		{1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f},   // found by search: strongest tone 2.8 % of the sound
+		{1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f},
+		0.398f,                                        // ringPower: the ringing 4 dB under the wash
+		HAT_PLAIN_VELOCITY, 0.9f,                      // an accent's treble, besides its velocity: as the ride
+		4.977f / HAT_PLAIN_VELOCITY};
+	return s;
+}
+inline const NetworkSpec& networkShutSpec() {
+	static const NetworkSpec s = {
+		// Short lines, 1.4 to 12.5 ms. With Unshut's the sound stood still for 40 ms, until the longest had played, and
+		// then dropped. Primes from a search of 400 sets, for the one without a tone that stands out.
+		{67.0f, 83.0f, 137.0f, 167.0f, 227.0f, 359.0f, 463.0f, 601.0f},
+		0.075f,                                        // T60
+		6500.0f, 14000.0f,
+		1.0f, 0.008f,                                  // strike: level, T60
+		0.03f, 0.002f, 0.06f,                          // bloom: level, rise, T60
+		0.5f,                                          // direct
+		1.0f, 0.0f, 0.03f,                             // hit: wash +6 dB, T60
+		{{4730.0f, 213.1f, 3.0380f}, {5390.0f, 227.5f, 2.6880f}, {6010.0f, 240.2f, 2.8593f}, {6870.0f, 256.8f, 2.4077f},
+		 {7480.0f, 268.0f, 2.3829f}, {8290.0f, 282.1f, 1.8955f}, {9170.0f, 296.7f, 2.6852f}, {10350.0f, 315.2f, 3.0645f},
+		 {11700.0f, 335.1f, 3.5971f}, {13100.0f, 354.6f, 2.4288f}},   // Unshut's stripes
+		{1.0f, -1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f},
+		{1.0f, -1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f},
+		0.398f,                                        // ringPower: the ringing 4 dB under the wash
+		HAT_PLAIN_VELOCITY, 0.9f,
+		5.906f / HAT_PLAIN_VELOCITY};
+	return s;
+}
+
+/// The acoustic side of the cymbals and hi-hats, as an engine of BlendVoice: the delay network.
 struct NetworkEngine {
 	MetalNetwork network;
 	bool sounding = false;
@@ -1364,7 +1427,7 @@ struct NetworkEngine {
 	}
 };
 
-using CymbalVoice = BlendVoice<MachineVoice, NetworkEngine>;   // Cruise
+using CymbalVoice = BlendVoice<MachineVoice, NetworkEngine>;   // Cruise, Unshut, Shut
 using ClashVoice = CymbalVoice;
 using RimVoice = BlendVoice<ModalVoice, ModalVoice>;
 
@@ -1378,6 +1441,16 @@ inline void initClash(ClashVoice& v, float rate, uint32_t seedA, uint32_t seedB)
 inline void initCruise(CymbalVoice& v, float rate, uint32_t seedA, uint32_t seedB) {
 	v.a.init(&machineRideSpec(), rate, seedA);
 	v.b.init(&networkRideSpec(), rate, seedB);
+	v.setSampleRate(rate);
+}
+inline void initUnshut(CymbalVoice& v, float rate, uint32_t seedA, uint32_t seedB) {
+	v.a.init(&machineUnshutSpec(), rate, seedA);
+	v.b.init(&networkUnshutSpec(), rate, seedB);
+	v.setSampleRate(rate);
+}
+inline void initShut(CymbalVoice& v, float rate, uint32_t seedA, uint32_t seedB) {
+	v.a.init(&machineShutSpec(), rate, seedA);
+	v.b.init(&networkShutSpec(), rate, seedB);
 	v.setSampleRate(rate);
 }
 inline void initEdgy(RimVoice& v, float rate, uint32_t seedA, uint32_t seedB) {

@@ -467,6 +467,28 @@
         "Drum",
         "Polyphonic"
       ]
+    },
+    {
+      "slug": "ClosedHat",
+      "name": "Shut",
+      "description": "Closed hi-hat",
+      "manualUrl": "https://library.vcvrack.com/Autinn/ClosedHat#manual",
+      "keywords": "hihat hat cymbal metal",
+      "tags": [
+        "Drum",
+        "Polyphonic"
+      ]
+    },
+    {
+      "slug": "OpenHat",
+      "name": "Unshut",
+      "description": "Open hi-hat",
+      "manualUrl": "https://library.vcvrack.com/Autinn/OpenHat#manual",
+      "keywords": "hihat hat cymbal metal",
+      "tags": [
+        "Drum",
+        "Polyphonic"
+      ]
     }
   ]
 }

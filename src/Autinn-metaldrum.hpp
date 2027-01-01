@@ -25,7 +25,7 @@
 **/
 
 /*
- * Clash (crash), Cruise (ride) and Edgy (rim): one module and one panel layout, three drums. What differs is in a
+ * Clash (crash), Cruise (ride), Edgy (rim), Shut and Unshut (hi-hats): one module and one panel layout, five drums. What differs is in a
  * traits struct in each drum's .cpp: which voice and specs it plays, the names of its two character knobs, how it
  * takes ACCENT, and whether it has CHOKE. The sound itself is in Autinn-metal.hpp.
  *
@@ -34,7 +34,7 @@
  */
 
 /**
- * The character knobs (BLOOM, PING, WIRES, WASH, BODY): 0 to 1, noon = as designed. The gain is (2 x knob)^3, so the
+ * The character knobs (BLOOM, PING, SIZZLE, WIRES, WASH, BODY): 0 to 1, noon = as designed. The gain is (2 x knob)^3, so the
  * knob works as a mixer's fader: silent at 0, -18 dB at a quarter, as designed at noon, +10.6 dB at three quarters,
  * +18 dB (metal::MAX_AMOUNT) at full. Shown in dB.
  */
@@ -68,15 +68,15 @@ struct MetalDrum : Module {
 		DECAY_PARAM,
 		TONE_PARAM,
 		BLEND_PARAM,
-		CHARACTER_PARAM,   // Clash: BLOOM. Cruise: PING. Edgy: WIRES.
+		CHARACTER_PARAM,   // Clash: BLOOM. Cruise, Shut: PING. Edgy: WIRES. Unshut: SIZZLE.
 		DRIVE_PARAM,
-		WASH_PARAM,        // Clash and Cruise: WASH. Edgy: BODY.
+		WASH_PARAM,        // WASH. Edgy: BODY.
 		NUM_PARAMS
 	};
 	enum InputIds {
 		TRIG_INPUT,
 		ACCENT_INPUT,
-		CHOKE_INPUT,       // not on Edgy
+		CHOKE_INPUT,       // not on Edgy and Shut
 		VOCT_INPUT,
 		DECAY_CV_INPUT,
 		TONE_CV_INPUT,
@@ -181,7 +181,7 @@ struct MetalDrum : Module {
 		return clamp(volts * 0.1f, 0.0f, 1.0f);   // 0 V (or unplugged) a hit as always, 10 V full accent
 	}
 
-	/// The velocity a hit is struck at. Cruise takes its accent as velocity; Clash and Edgy as drive (driveFor).
+	/// The velocity a hit is struck at. Cruise and the hats take their accent as velocity; Clash and Edgy as drive (driveFor).
 	static float velocityFor(float accentAmount) {
 		if (!Traits::ACCENT_AS_VELOCITY) return 1.0f;
 		return Traits::plainVelocity() + (1.0f - Traits::plainVelocity()) * accentAmount;
