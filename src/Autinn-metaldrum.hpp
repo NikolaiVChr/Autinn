@@ -181,16 +181,17 @@ struct MetalDrum : Module {
 		return clamp(volts * 0.1f, 0.0f, 1.0f);   // 0 V (or unplugged) a hit as always, 10 V full accent
 	}
 
-	/// The velocity a hit is struck at. Cruise and the hats take their accent as velocity; Clash and Edgy as drive (driveFor).
+	/// The velocity a hit is struck at. Cruise and Unshut take their accent as velocity; Clash and Edgy
+	/// as drive (driveFor); Shut as both.
 	static float velocityFor(float accentAmount) {
 		if (!Traits::ACCENT_AS_VELOCITY) return 1.0f;
 		return Traits::plainVelocity() + (1.0f - Traits::plainVelocity()) * accentAmount;
 	}
 
-	/// The drive a voice plays with: the knob and its CV, and on Clash and Edgy the accent, as on Stomp and Punch:
+	/// The drive a voice plays with: the knob and its CV, and on Clash, Edgy and Shut the accent, as on Stomp and Punch:
 	/// a full accent doubles the gain into the saturation (DRIVE k plays as k + accent (1 + k)).
 	static float driveFor(float drive, float accentAmount) {
-		if (Traits::ACCENT_AS_VELOCITY) return drive;
+		if (!Traits::ACCENT_AS_DRIVE) return drive;
 		return drive + accentAmount * (1.0f + drive);
 	}
 
@@ -245,7 +246,7 @@ struct MetalDrum : Module {
 				if (a > accent[c]) {   // the accent came after its trigger
 					accent[c] = a;
 					if (Traits::ACCENT_AS_VELOCITY) voice[c].raiseVelocity(velocityFor(a));
-					else voiceSettings(c);   // drive
+					if (Traits::ACCENT_AS_DRIVE) voiceSettings(c);
 				}
 			}
 			// A choke cable with one channel chokes every voice (getPolyVoltage)

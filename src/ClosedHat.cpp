@@ -22,13 +22,14 @@
 **/
 
 // Shut: a closed hi-hat. The module is MetalDrum (Autinn-metaldrum.hpp), the sound Autinn-metal.hpp.
-// Accent as velocity, as on Cruise: louder and brighter. No choke: it is over in a moment.
+// Accent as velocity and drive: velocity alone was hardly heard. No choke: it is over in a moment.
 struct ShutTraits {
 	using Voice = metal::CymbalVoice;
 	static constexpr bool HAS_CHOKE = false;
 	static constexpr float DRIVE_DEFAULT = 0.5f;
 	static constexpr bool ACCENT_AS_VELOCITY = true;
-	static float plainVelocity() { return metal::HAT_PLAIN_VELOCITY; }
+	static constexpr bool ACCENT_AS_DRIVE = true;
+	static float plainVelocity() { return metal::SHUT_PLAIN_VELOCITY; }
 	static const char* characterName() { return "Ping"; }
 	static const char* washName() { return "Wash"; }
 	static const char* panel() { return "res/ClosedHatModule.svg"; }

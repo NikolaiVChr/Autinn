@@ -29,6 +29,7 @@ struct CruiseTraits {
 	static constexpr bool HAS_CHOKE = true;
 	static constexpr float DRIVE_DEFAULT = 0.0f;
 	static constexpr bool ACCENT_AS_VELOCITY = true;
+	static constexpr bool ACCENT_AS_DRIVE = false;
 	static float plainVelocity() { return metal::RIDE_PLAIN_VELOCITY; }
 	static const char* characterName() { return "Ping"; }
 	static const char* washName() { return "Wash"; }

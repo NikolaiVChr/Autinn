@@ -28,6 +28,7 @@ struct ClashTraits {
 	static constexpr bool HAS_CHOKE = true;
 	static constexpr float DRIVE_DEFAULT = 0.5f;   // by ear: 1 squeezes the attack flat
 	static constexpr bool ACCENT_AS_VELOCITY = false;
+	static constexpr bool ACCENT_AS_DRIVE = true;
 	static float plainVelocity() { return 1.0f; }
 	static const char* characterName() { return "Bloom"; }
 	static const char* washName() { return "Wash"; }

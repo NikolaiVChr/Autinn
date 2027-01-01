@@ -28,6 +28,7 @@ struct UnshutTraits {
 	static constexpr bool HAS_CHOKE = true;
 	static constexpr float DRIVE_DEFAULT = 0.5f;
 	static constexpr bool ACCENT_AS_VELOCITY = true;
+	static constexpr bool ACCENT_AS_DRIVE = false;
 	static float plainVelocity() { return metal::HAT_PLAIN_VELOCITY; }
 	static const char* characterName() { return "Sizzle"; }
 	static const char* washName() { return "Wash"; }

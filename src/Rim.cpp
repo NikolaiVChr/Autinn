@@ -29,6 +29,7 @@ struct EdgyTraits {
 	static constexpr bool HAS_CHOKE = false;
 	static constexpr float DRIVE_DEFAULT = 1.0f;
 	static constexpr bool ACCENT_AS_VELOCITY = false;
+	static constexpr bool ACCENT_AS_DRIVE = true;
 	static float plainVelocity() { return 1.0f; }
 	static const char* characterName() { return "Wires"; }
 	static const char* washName() { return "Body"; }
