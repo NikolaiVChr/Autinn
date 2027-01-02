@@ -1351,6 +1351,9 @@ struct BlendVoice {
 // accent at 1. Its output gains are raised by as much, so a plain hit is at the level below. An accented one is heard
 // 5 to 6 dB louder on both sides, and on the acoustic it is brighter too (accentBright).
 static constexpr float RIDE_PLAIN_VELOCITY = 0.55f;
+// TONE, with the level held as it is heard. An octave up was 7 dB quieter on the acoustic side and 10 on the machine.
+static constexpr ToneRange TONE_RIDE = {1.0f, 0.6f, 0.0f, 1.0f, 2.0f, 0.0f, 4.0f};
+static constexpr ToneRange TONE_RIDE_MACHINE = {1.0f, 0.6f, 0.0f, 1.0f, 1.0f, -4.5f, 6.0f};
 
 // The output gains make both engines of a drum equally loud, so the blend knob does not change the level. A plain
 // hit (velocity 1; Cruise RIDE_PLAIN_VELOCITY) with DRIVE at 0 is 0.3 V RMS over its first 200 ms for the ride, and
@@ -1378,7 +1381,7 @@ inline const MachineSpec& machineRideSpec() {
 	static const MachineSpec s = {
 		{221.3f, 317.9f, 433.1f, 568.7f, 709.3f, 941.9f},
 		{{4600.0f, 1.2f, 2.5f, 0.6f}, {7200.0f, 1.4f, 2.2f, 1.1f}, {12000.0f, 0.9f, 0.018f, 0.0f}},   // the last is silent
-		1.698f / RIDE_PLAIN_VELOCITY, 0.35f, 0.7783f, 0.12f, TONE_OCTAVE, TUNE_PLAIN};   // hit +5 dB
+		1.698f / RIDE_PLAIN_VELOCITY, 0.35f, 0.7783f, 0.12f, TONE_RIDE_MACHINE, TUNE_PLAIN};   // hit +5 dB
 	return s;
 }
 
@@ -1470,7 +1473,7 @@ inline const NetworkSpec& networkRideSpec() {
 		{1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f},
 		0.126f,                                        // ringPower: the ringing 9 dB under the wash
 		RIDE_PLAIN_VELOCITY, 0.9f,                     // an accent's treble +5.6 dB, besides the +5.2 dB of its velocity
-		5.370f / RIDE_PLAIN_VELOCITY, TONE_OCTAVE, TUNE_PLAIN, {0.0f, 0.0f, 0.0f, 0.0f}, 1.0f, 0.0f};
+		5.370f / RIDE_PLAIN_VELOCITY, TONE_RIDE, TUNE_PLAIN, {0.0f, 0.0f, 0.0f, 0.0f}, 1.0f, 0.0f};
 	return s;
 }
 // Unshut (open hi-hat) and Shut (closed): one piece of metal. They share the acoustic side's stripes of tones.
