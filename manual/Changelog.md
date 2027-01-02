@@ -1,12 +1,9 @@
 ## Changelog
 2.6.44
-* Stomp and Punch: Wider panels (12 HP) with more CV inputs.
-* Stomp and Punch: Two modules hit at the same time no longer make identical noise.
-* Stomp and Punch: Blend control for more acoustic sound.
-* Clash: New 12 HP crash-cymbal module.
-* Edgy: New 12 HP rim-shot module.
-* Cruise: New 12 HP ride-cymbal module.
-* Shut and Unshut: New 12 HP hi-hat modules, closed and open.
+* Stomp and Punch: Two modules triggered at the same time no longer make identical noise.
+* New drum modules.
+* All drum modules are now 12 HP wide to allow for more CV inputs.
+* Drum modules now all have knob and cv control of drum-machine vs. acoustic sound.
 * Fluencerator: Fixed that reset input was partly covering the logo and had no label.
 
 2.6.43
