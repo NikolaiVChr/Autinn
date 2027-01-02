@@ -1348,14 +1348,14 @@ struct BlendVoice {
 
 // ---------------------------------------------------------------------------------------------------- the drums
 // Cruise takes its accent as velocity (chosen by ear): a plain hit is struck at this velocity, darker, and a full
-// accent at 1. Its output gains are raised by as much, so a plain hit is at the level below. An accented one is 5.2 dB
-// louder on the machine side, and 7.1 dB on the acoustic, where it is brighter too (accentBright).
+// accent at 1. Its output gains are raised by as much, so a plain hit is at the level below. An accented one is heard
+// 5 to 6 dB louder on both sides, and on the acoustic it is brighter too (accentBright).
 static constexpr float RIDE_PLAIN_VELOCITY = 0.55f;
 
 // The output gains make both engines of a drum equally loud, so the blend knob does not change the level. A plain
-// hit (velocity 1; Cruise RIDE_PLAIN_VELOCITY) with DRIVE at 0 is 0.4 V RMS over its first 200 ms for the ride, and
+// hit (velocity 1; Cruise RIDE_PLAIN_VELOCITY) with DRIVE at 0 is 0.3 V RMS over its first 200 ms for the ride, and
 // 0.50 V over 60 ms for the rim (modal: the mean of 20 hits). Its peaks then stay at about 4 V, the limiter's knee
-// (see SoftLimiter): the highest are ride 2.6 V, rim 4.00 V. The crash is louder, into the limiter: see
+// (see SoftLimiter): the highest are ride 3.0 V, rim 4.00 V. The crash is louder, into the limiter: see
 // CRASH_NETWORK_GAIN. The rim is set by the machine rim's peak: gated, it is so short that matching the others' RMS would have
 // peaked at 5.7 V. Accents and DRIVE go above this, into the limiter.
 
@@ -1378,7 +1378,7 @@ inline const MachineSpec& machineRideSpec() {
 	static const MachineSpec s = {
 		{221.3f, 317.9f, 433.1f, 568.7f, 709.3f, 941.9f},
 		{{4600.0f, 1.2f, 2.5f, 0.6f}, {7200.0f, 1.4f, 2.2f, 1.1f}, {12000.0f, 0.9f, 0.018f, 0.0f}},   // the last is silent
-		2.264f / RIDE_PLAIN_VELOCITY, 0.35f, 0.7783f, 0.12f, TONE_OCTAVE, TUNE_PLAIN};   // hit +5 dB
+		1.698f / RIDE_PLAIN_VELOCITY, 0.35f, 0.7783f, 0.12f, TONE_OCTAVE, TUNE_PLAIN};   // hit +5 dB
 	return s;
 }
 
@@ -1453,22 +1453,24 @@ inline const NetworkSpec& networkCrashSpec() {
 // Softer than the crash, as a ride is: a plain hit is 0.46 V RMS over its first 200 ms at drive 0.
 inline const NetworkSpec& networkRideSpec() {
 	static const NetworkSpec s = {
-		// Lengths: primes again, none of them the crash's; about 11600 samples in all, from 7 to 61 ms
-		{211.0f * 1.6f, 337.0f * 1.6f, 503.0f * 1.6f, 709.0f * 1.6f, 941.0f * 1.6f, 1201.0f * 1.6f, 1511.0f * 1.6f, 1831.0f * 1.6f},
-		2.5f,                                          // T60
+		// Lines of 3.4 to 27 ms. With up to 61 ms, and one even slope after the hit, it sounded like a room. Now it falls in
+		// two stages: the metal, and a thin sizzle under it. Primes by search, for no tone that stands out: the strongest
+		// has 3.2 % of the sound.
+		{163.0f, 191.0f, 271.0f, 347.0f, 479.0f, 647.0f, 1087.0f, 1301.0f},
+		1.1f,                                          // T60 of the metal
 		4200.0f, 8500.0f,
-		1.0f, 0.04f,                                   // strike: level, T60
-		0.11f, 0.002f, 2.6f,                           // bloom, the sizzle: level, rise, T60
-		0.35f,                                         // direct
-		1.2387f, 0.0f, 0.15f,                          // hit: wash +7 dB, T60
-		{{1850.0f, 110.0f, 0.3856f}, {2250.0f, 120.0f, 0.4801f}, {2750.0f, 120.0f, 0.5986f}, {3470.0f, 130.0f, 0.6298f},
-		 {4070.0f, 130.0f, 0.5426f}, {4600.0f, 140.0f, 0.4469f}, {5680.0f, 150.0f, 0.3842f}, {6720.0f, 160.0f, 0.3364f},
-		 {7860.0f, 170.0f, 0.2954f}, {9640.0f, 190.0f, 0.2513f}},
-		{1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f},
-		{1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f},
+		1.0f, 0.02f,                                   // strike: level, T60
+		0.08f, 0.002f, 3.0f,                           // bloom, the sizzle: level, rise, T60
+		0.5f,                                          // direct
+		2.0f, 0.5f, 0.15f,                             // hit: wash +9.5 dB, ringing +3.5 dB, T60
+		{{1850.0f, 165.0f, 0.3856f}, {2250.0f, 180.0f, 0.4801f}, {2750.0f, 180.0f, 0.5986f}, {3470.0f, 195.0f, 0.6298f},
+		 {4070.0f, 195.0f, 0.5426f}, {4600.0f, 210.0f, 0.4469f}, {5680.0f, 225.0f, 0.3842f}, {6720.0f, 240.0f, 0.3364f},
+		 {7860.0f, 255.0f, 0.2954f}, {9640.0f, 285.0f, 0.2513f}},
+		{1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f},
+		{1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f},
 		0.126f,                                        // ringPower: the ringing 9 dB under the wash
 		RIDE_PLAIN_VELOCITY, 0.9f,                     // an accent's treble +5.6 dB, besides the +5.2 dB of its velocity
-		9.575f / RIDE_PLAIN_VELOCITY, TONE_OCTAVE, TUNE_PLAIN, {0.0f, 0.0f, 0.0f, 0.0f}, 1.0f, 0.0f};
+		5.370f / RIDE_PLAIN_VELOCITY, TONE_OCTAVE, TUNE_PLAIN, {0.0f, 0.0f, 0.0f, 0.0f}, 1.0f, 0.0f};
 	return s;
 }
 // Unshut (open hi-hat) and Shut (closed): one piece of metal. They share the acoustic side's stripes of tones.
