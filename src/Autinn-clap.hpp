@@ -99,7 +99,15 @@ struct Machine {
 	}
 
 	void setTuneDecay(float t, float d) {
-		if (d != decay) { decay = d; applyDecay(); }
+		if (d != decay) {
+			// The tail lasts as much longer, or shorter, as its decay. The bursts still to come keep their time.
+			if (sounding && decay > 0.0f) {
+				const long bursts = (burstsLeft > 0) ? nextBurst + long(burstsLeft - 1) * gap : 0;
+				if (silentAfter > bursts) silentAfter = bursts + long(double(silentAfter - bursts) * double(d) / double(decay));
+			}
+			decay = d;
+			applyDecay();
+		}
 		if (t != tune) { tune = t; applyFilters(); }
 	}
 
@@ -246,7 +254,16 @@ struct Hands {
 	}
 
 	void setTuneDecay(float t, float d) {
-		if (d != decay) { decay = d; applyDecay(); }
+		if (d != decay) {
+			// As Machine's: only the tail after the last pair follows the decay
+			if (sounding && decay > 0.0f) {
+				long pending = tailWait;
+				for (const Pair& p : pairs) pending = std::max(pending, p.wait);
+				if (silentAfter > pending) silentAfter = pending + long(double(silentAfter - pending) * double(d) / double(decay));
+			}
+			decay = d;
+			applyDecay();
+		}
 		if (t != tune) { tune = t; applyFilters(); }
 	}
 
@@ -367,9 +384,11 @@ struct Hands {
 
 	inline float process() {
 		float_4 sum(0.0f);
+		bool ringing = false;
 		for (Pair& p : pairs) {
 			if (p.wait >= 0 && p.wait-- == 0) clapNow(p);
 			if (p.ring <= 0) continue;
+			ringing = true;
 			float x = 0.0f;
 			if (p.pulse > 0) {
 				x = std::sin(PI_F * (float(p.pulseLength - p.pulse) + 0.5f) / float(p.pulseLength));
@@ -396,7 +415,8 @@ struct Hands {
 		body *= bodyFall;
 		tail *= tailFall;
 		out = lowCut.process(out);
-		if (--silentAfter <= 0) clear();
+		// Tuned far down the pairs can ring longer than the noise
+		if (--silentAfter <= 0 && !ringing) clear();
 		return out * level * GAIN;
 	}
 };
