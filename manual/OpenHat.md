@@ -7,7 +7,7 @@ Send a trigger into the trigger input. Polyphonic: each trigger channel plays it
 * Tone: Darker or brighter.
 * Blend: From the drum machine hi-hat (0 %) to the acoustic one (100 %).
 * Sizzle: The noise that keeps going after the hit.
-* Wash: The noisy shimmer against the ringing. The volume stays about the same.
+* Wash: From clean, ringing metal to a loose, noisy hi-hat.
 * Drive: Saturation.
 
 Sizzle and Wash only change the acoustic hi-hat.

@@ -83,14 +83,35 @@ inline float t60ToMultiplier(float t60, float sampleRate) {
 
 // ---------------------------------------------------------------------------------------------------- machine
 
-/// How far TONE reaches, in octaves, and what it does to the level.
+/// How far TONE and TUNE reach, and what they do to the level.
 struct ToneRange {
-	float down, up;     // fully anti-clockwise and fully clockwise
-	float stripes;      // how far the ringing goes along, of that: 0 stays and is only tilted (acoustic side)
+	float down, up;           // octaves, fully anti-clockwise and fully clockwise
+	float stripes;            // how far the ringing goes along, of that: 0 stays and is only tilted (acoustic side)
 	float tiltDown, tiltUp;   // how much the ringing is tilted at full, x 6 dB per octave
-	float hold;         // the level follows the bands by 6 dB x this per octave: 0 leaves it as it comes
+	float gainDown, gainUp;   // dB at full
 };
-static constexpr ToneRange TONE_OCTAVE = {1.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f};
+struct TuneRange {
+	float bands;              // octaves the bands move per octave (machine side; the acoustic's always follow)
+	float top;                // octaves up, at most, and ever slower towards it. 0: as far as it goes
+	float gainDown, gainUp;   // dB at two octaves down, and at the top
+};
+static constexpr ToneRange TONE_OCTAVE = {1.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f};
+static constexpr TuneRange TUNE_PLAIN = {0.0f, 0.0f, 0.0f, 0.0f};
+
+inline float dBToGain(float dB) {
+	return std::pow(10.0f, dB / 20.0f);
+}
+inline float toneGainFor(const ToneRange& r, float tone) {
+	return dBToGain(tone < 0.0f ? -tone * r.gainDown : tone * r.gainUp);
+}
+/// Octaves of Tune as the bands take them: up, they ease off towards the top.
+inline float tunedOctaves(const TuneRange& r, float octaves) {
+	return (octaves > 0.0f && r.top > 0.0f) ? r.top * (1.0f - std::exp(-octaves / r.top)) : octaves;
+}
+inline float tuneGainFor(const TuneRange& r, float octaves) {
+	if (octaves > 0.0f) return r.top > 0.0f ? dBToGain(r.gainUp * tunedOctaves(r, octaves) / r.top) : 1.0f;
+	return dBToGain(r.gainDown * std::min(1.0f, -0.5f * octaves));
+}
 
 struct MachineSpec {
 	float oscillatorHz[6];
@@ -99,6 +120,7 @@ struct MachineSpec {
 	float noiseLevel;      // white noise added to the oscillators, ahead of the bands
 	float hitGain, hitT60; // at the hit it is louder by this much of its own level; s: fading over this
 	ToneRange tone;
+	TuneRange tuning;
 };
 
 /**
@@ -176,6 +198,7 @@ struct MachineVoice {
 		tune = t;
 		const float internalRate = sampleRate * float(OVERSAMPLE);
 		for (int i = 0; i < 6; i++) dt[i] = spec->oscillatorHz[i] * tune / internalRate;
+		if (spec->tuning.bands > 0.0f) applyTone(tone);   // the bands go along
 	}
 
 	void setDecay(float d) {
@@ -192,8 +215,13 @@ struct MachineVoice {
 	void applyTone(float t) {
 		tone = t;
 		const float octaves = tone * (tone < 0.0f ? spec->tone.down : spec->tone.up);
-		const float shift = std::pow(2.0f, octaves);
-		toneGain = std::pow(2.0f, octaves * spec->tone.hold);
+		float shift = std::pow(2.0f, octaves);
+		toneGain = toneGainFor(spec->tone, tone);
+		if (spec->tuning.bands > 0.0f) {
+			const float tuned = std::log2(tune);
+			shift *= std::pow(2.0f, tunedOctaves(spec->tuning, tuned * spec->tuning.bands));
+			toneGain *= tuneGainFor(spec->tuning, tuned);
+		}
 		for (int b = 0; b < 3; b++) {
 			const float hz = std::min(spec->bands[b].hz * shift, NYQUIST_FADE_END * sampleRate);
 			bandPass[b].setParameters(rack::dsp::BiquadFilter::BANDPASS, hz / sampleRate, spec->bands[b].q, 1.0f);
@@ -644,6 +672,9 @@ struct NetworkSpec {
 	float accentBright;      // louder by this much of its own level, on top of the velocity
 	float outputGain;
 	ToneRange tone;
+	TuneRange tuning;
+	struct Loose { float lowHz, highHz, t60, level; } loose;   // the noise WASH adds from noon up, 0 level for none
+	float narrow;            // the stripes' width with WASH fully down, of the designed
 	float stroke;            // > 0: PING is the stroke (see setStroke), and this is its T60, s. 0: it scales hitWash and hitRing
 };
 
@@ -676,6 +707,7 @@ static constexpr float NETWORK_DOWN = 0.25f;      // the band would be past hear
 struct MetalNetwork {
 	static constexpr float PICKUP_CHANGE = 0.25f;    // octaves: over this the pick-up goes from the one to the other
 	static constexpr float BRIGHT_HZ = 6000.0f;
+	static constexpr float LOOSE_METAL = 0.85f;        // WASH fully up keeps a little metal, 13 dB down
 	static constexpr float STROKE_TICK = 6.0f;         // PING fully up: the tick is louder by this much of the body,
 	static constexpr float STROKE_BODY_UP = 0.35f;     // which gets this much softer
 	static constexpr float STROKE_SOFT = 0.97f;        // fully down: this much of the attack is taken away,
@@ -686,6 +718,8 @@ struct MetalNetwork {
 	float sampleRate = 48000.0f;
 	float tune = 1.0f, decay = 1.0f, tone = 0.0f, bloomAmount = 1.0f, pingAmount = 1.0f, washAmount = -1.0f;   // -1: not set yet
 	float toneGain = 1.0f;
+	float washKnob = 0.0f, hitWashGain = 1.0f, looseTarget = 0.0f, looseGain = 0.0f, looseEnvelope = 0.0f, looseFall = 0.0f;   // see setAmounts
+	rack::dsp::BiquadFilter looseLow, looseHigh;
 	float strokePing = 1.0f, strokeBody = 1.0f, strokeTick = 0.0f;   // see setStroke
 	float strokeEnvelope = 0.0f, strokeFade = 0.0f, strokeLevel = 0.0f, strokeGlide = 0.0f;
 	float washGain = 1.0f, ringGain = 1.0f, washTarget = 1.0f, ringTarget = 1.0f, smoothing = 0.0f;
@@ -754,6 +788,7 @@ struct MetalNetwork {
 			loss[i] = std::pow(10.0f, -3.0f * length / (spec->t60 * d * sampleRate));
 		}
 		bloomFall = t60ToMultiplier(spec->bloomT60 * d, sampleRate);
+		if (spec->loose.level > 0.0f) looseFall = t60ToMultiplier(spec->loose.t60 * d, sampleRate);
 		applyTone(tone);
 	}
 
@@ -763,11 +798,12 @@ struct MetalNetwork {
 
 	void applyTone(float t) {
 		tone = t;
-		const float ratio = std::max(NETWORK_DOWN, std::min(NETWORK_UP, tune));
+		float ratio = std::max(NETWORK_DOWN, std::min(NETWORK_UP, tune));
+		if (spec->tuning.top > 0.0f) ratio = std::max(NETWORK_DOWN, std::pow(2.0f, tunedOctaves(spec->tuning, std::log2(tune))));
 		const float octaves = t * (t < 0.0f ? spec->tone.down : spec->tone.up);
 		const float shift = ratio * std::pow(2.0f, octaves);
 		const float stripeShift = std::pow(2.0f, octaves * spec->tone.stripes);
-		toneGain = std::pow(2.0f, octaves * spec->tone.hold);
+		toneGain = toneGainFor(spec->tone, t) * (spec->tuning.top > 0.0f ? tuneGainFor(spec->tuning, std::log2(tune)) : 1.0f);
 		const float top = NYQUIST_FADE_END * sampleRate;
 		const float low = std::min(spec->lowHz * shift, top), high = std::min(spec->highHz * shift, top);
 		// The low cuts are on the wash alone, so the ringing can reach below its band. (They were in front of the
@@ -797,6 +833,13 @@ struct MetalNetwork {
 		for (float& g : pickup) g *= even;
 		// A steeper tilt keeps the ringing's power: at Tone 0 every window holds the same
 		const float steep = t * (t < 0.0f ? spec->tone.tiltDown : spec->tone.tiltUp);
+		// WASH down narrows the stripes, so they ring clearer (see setAmounts). Narrower lets less through: taken back.
+		const float narrowed = 1.0f - (1.0f - spec->narrow) * std::max(0.0f, -washKnob);
+		const float narrowLevel = (spec->narrow < 1.0f) ? 1.0f / std::sqrt(narrowed) : 1.0f;
+		if (spec->loose.level > 0.0f) {
+			looseLow.setParameters(rack::dsp::BiquadFilter::HIGHPASS, std::min(spec->loose.lowHz * shift, top) / sampleRate, 0.707f, 1.0f);
+			looseHigh.setParameters(rack::dsp::BiquadFilter::LOWPASS, std::min(spec->loose.highHz * shift, top) / sampleRate, 0.707f, 1.0f);
+		}
 		float tilt[NETWORK_RINGS], tiltPower = 0.0f;
 		for (int k = 0; k < NETWORK_RINGS; k++) {
 			tilt[k] = std::pow(spec->ring[k].hz / RING_TILT_HZ, steep);
@@ -807,8 +850,8 @@ struct MetalNetwork {
 			const Ring& r = spec->ring[k];
 			const float hz = r.hz * ratio * stripeShift;
 			const float fade = (NYQUIST_FADE_END - hz / sampleRate) / (NYQUIST_FADE_END - NYQUIST_FADE_START);
-			ringLevel[k] = r.gain * downLevel * tilt[k] * tiltLevel * std::max(0.0f, std::min(1.0f, fade));
-			ringWindow[k].setParameters(rack::dsp::BiquadFilter::BANDPASS, std::min(hz, top) / sampleRate, hz / (r.widthHz * widen), 1.0f);
+			ringLevel[k] = r.gain * downLevel * tilt[k] * tiltLevel * narrowLevel * std::max(0.0f, std::min(1.0f, fade));
+			ringWindow[k].setParameters(rack::dsp::BiquadFilter::BANDPASS, std::min(hz, top) / sampleRate, hz / (r.widthHz * widen * narrowed), 1.0f);
 		}
 	}
 
@@ -823,6 +866,20 @@ struct MetalNetwork {
 		else pingAmount = ping;
 		if (wash == washAmount) return;
 		washAmount = wash;
+		if (spec->loose.level > 0.0f) {
+			// The hats: three sounds, by equal power. Noon is as designed; down only the stripes are left, and they get
+			// narrower; up a noise of its own takes over from the metal: a loose hat, that goes on for longer.
+			washKnob = std::cbrt(std::max(0.0f, wash)) - 1.0f;   // from the gain back to the knob: -1 to 1, noon 0
+			const float turn = 0.5f * PI_F * std::fabs(washKnob);
+			const float metal = (washKnob > 0.0f) ? std::cos(LOOSE_METAL * turn) : 1.0f;
+			looseTarget = (washKnob > 0.0f) ? std::sin(turn) : 0.0f;
+			washTarget = (washKnob > 0.0f) ? metal : std::cos(turn);
+			ringTarget = metal * ((washKnob > 0.0f) ? 1.0f : std::sqrt(1.0f + std::sin(turn) * std::sin(turn) / spec->ringPower));
+			hitWashGain = washTarget;
+			if (sounding) silentAfter = std::max(silentAfter, tailSamples());   // turned up while it rings
+			if (sampleRate > 0.0f) applyTone(tone);
+			return;
+		}
 		ringTarget = std::sqrt((1.0f + spec->ringPower) / (wash * wash + spec->ringPower));
 		washTarget = wash * ringTarget;
 	}
@@ -846,18 +903,26 @@ struct MetalNetwork {
 		bright = spec->accentBright * std::max(0.0f, std::min(1.0f, accent));
 	}
 
+	/// How long a hit is run for. The loose noise counts only when WASH has it on: without it Shut took half the CPU.
+	long tailSamples() const {
+		const float loose = (looseTarget > SILENT_GAIN) ? spec->loose.t60 : 0.0f;
+		return long((spec->t60 + spec->bloomT60 + loose) * decay * 1.5f * sampleRate);
+	}
+
 	void hit(float velocity) {
 		if (!sounding) {   // from silence there is nothing to glide from
 			washGain = washTarget;
 			ringGain = ringTarget;
 			strokeLevel = 1.0f;
+			looseGain = looseTarget;
 		}
+		looseEnvelope = std::max(looseEnvelope, velocity);
 		hitVelocity = velocity;
 		hitEnvelope = strokeEnvelope = 1.0f;
 		setBright();
 		strikeEnvelope = std::max(strikeEnvelope, velocity);
 		bloomCharge = std::min(bloomCharge + velocity, BLOOM_MAX_CHARGE);
-		silentAfter = long((spec->t60 + spec->bloomT60) * decay * 1.5f * sampleRate);
+		silentAfter = tailSamples();
 		sounding = true;
 	}
 
@@ -866,6 +931,7 @@ struct MetalNetwork {
 		strikeEnvelope *= velocity / hitVelocity;
 		bloomCharge = std::min(bloomCharge + (velocity - hitVelocity), BLOOM_MAX_CHARGE);
 		hitVelocity = velocity;
+		looseEnvelope = std::max(looseEnvelope, velocity);
 		setBright();
 	}
 
@@ -879,6 +945,7 @@ struct MetalNetwork {
 		bloomCharge *= g;
 		bloomLevel *= g;
 		strikeEnvelope *= g;
+		looseEnvelope *= g;
 	}
 
 	void clear() {
@@ -888,7 +955,8 @@ struct MetalNetwork {
 		}
 		inHigh.reset(); washLow1.reset(); washLow2.reset(); washLow3.reset(); washHigh.reset();
 		for (auto& w : ringWindow) w.reset();
-		bloomCharge = bloomLevel = strikeEnvelope = hitEnvelope = 0.0f;
+		bloomCharge = bloomLevel = strikeEnvelope = hitEnvelope = looseEnvelope = 0.0f;
+		looseLow.reset(); looseHigh.reset();
 		sounding = false;
 	}
 
@@ -937,7 +1005,12 @@ struct MetalNetwork {
 		washGain = washTarget + (washGain - washTarget) * smoothing;
 		ringGain = ringTarget + (ringGain - ringTarget) * smoothing;
 		const float extra = pingAmount * hitEnvelope;
-		float y = (wash * (washGain + spec->hitWash * extra) + ringing * (ringGain + spec->hitRing * extra)) * spec->outputGain * toneGain;
+		float y = (wash * (washGain + spec->hitWash * hitWashGain * extra) + ringing * (ringGain + spec->hitRing * extra)) * spec->outputGain * toneGain;
+		if (spec->loose.level > 0.0f) {
+			looseGain = looseTarget + (looseGain - looseTarget) * smoothing;
+			if (looseGain > SILENT_GAIN) y += looseGain * spec->loose.level * looseEnvelope * toneGain * looseHigh.process(looseLow.process(noiseScale * noise.next()));
+			looseEnvelope *= looseFall;
+		}
 		if (spec->stroke > 0.0f) {
 			strokeLevel += (strokeEnvelope - strokeLevel) * strokeGlide;
 			y *= strokeBody * (1.0f + strokeTick * strokeLevel);
@@ -1294,7 +1367,7 @@ inline const MachineSpec& machineCrashSpec() {
 	static const MachineSpec s = {
 		{205.3f, 304.4f, 369.6f, 522.7f, 540.0f, 800.0f},
 		{{3440.0f, 1.4f, 2.6f, 0.451f}, {7100.0f, 1.4f, 1.9f, 0.8f}, {11000.0f, 0.9f, 1.3f, 0.998f}},
-		9.55f, 0.2f, 0.585f, 0.25f, TONE_OCTAVE};   // hit +4 dB
+		9.55f, 0.2f, 0.585f, 0.25f, TONE_OCTAVE, TUNE_PLAIN};   // hit +4 dB
 	return s;
 }
 // The machine ride: a set of its own. With the crash's a semitone lower, multiplied the same way, the two sounded
@@ -1305,7 +1378,7 @@ inline const MachineSpec& machineRideSpec() {
 	static const MachineSpec s = {
 		{221.3f, 317.9f, 433.1f, 568.7f, 709.3f, 941.9f},
 		{{4600.0f, 1.2f, 2.5f, 0.6f}, {7200.0f, 1.4f, 2.2f, 1.1f}, {12000.0f, 0.9f, 0.018f, 0.0f}},   // the last is silent
-		2.264f / RIDE_PLAIN_VELOCITY, 0.35f, 0.7783f, 0.12f, TONE_OCTAVE};   // hit +5 dB
+		2.264f / RIDE_PLAIN_VELOCITY, 0.35f, 0.7783f, 0.12f, TONE_OCTAVE, TUNE_PLAIN};   // hit +5 dB
 	return s;
 }
 
@@ -1369,7 +1442,7 @@ inline const NetworkSpec& networkCrashSpec() {
 		{0.97f, 0.74f, -1.24f, 0.74f, -0.76f, -1.28f, 0.74f, -1.29f},   // found by search, over -24 to -3 semitones
 		1.584f,                                        // ringPower: the ringing 2 dB over the wash
 		1.0f, 0.0f,                                    // no accent by velocity
-		CRASH_NETWORK_GAIN, TONE_OCTAVE, 0.0f};
+		CRASH_NETWORK_GAIN, TONE_OCTAVE, TUNE_PLAIN, {0.0f, 0.0f, 0.0f, 0.0f}, 1.0f, 0.0f};
 	return s;
 }
 
@@ -1395,35 +1468,40 @@ inline const NetworkSpec& networkRideSpec() {
 		{1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f},
 		0.126f,                                        // ringPower: the ringing 9 dB under the wash
 		RIDE_PLAIN_VELOCITY, 0.9f,                     // an accent's treble +5.6 dB, besides the +5.2 dB of its velocity
-		9.575f / RIDE_PLAIN_VELOCITY, TONE_OCTAVE, 0.0f};
+		9.575f / RIDE_PLAIN_VELOCITY, TONE_OCTAVE, TUNE_PLAIN, {0.0f, 0.0f, 0.0f, 0.0f}, 1.0f, 0.0f};
 	return s;
 }
-// Unshut (open hi-hat) and Shut (closed): one piece of metal. They share the acoustic side's stripes of tones and the
-// machine side's oscillators; the closed one falls ten times as fast.
+// Unshut (open hi-hat) and Shut (closed): one piece of metal. They share the acoustic side's stripes of
+// tones; the closed one falls ten times as fast.
 // Unshut's accent is velocity, as on Cruise, with the same plain velocity. At drive 0.5 a plain hit is 0.39 V RMS over
-// its first 200 ms for Unshut, and 0.43 (acoustic) and 0.49 V (machine) over 50 ms for Shut.
+// its first 200 ms for Unshut, and 0.43 (acoustic) and 0.33 V (machine) over 50 ms for Shut.
 static constexpr float HAT_PLAIN_VELOCITY = 0.55f;
 // Shut's accent is velocity and drive together. Its plain hits peak near the limiter, so velocity alone was hardly
 // heard: 5.4 dB on the acoustic side and 2.6 on the machine, now 11 and 8.5.
 static constexpr float SHUT_PLAIN_VELOCITY = 0.5f;
-// The hats sound so high that TONE an octave up did nothing to hear on the acoustic side: at noon half the sound is above
-// 10 kHz already. So it moves less up, and tilts the ringing harder instead: 4 to 8 kHz goes from 33 to 6 % of Shut.
-// Down it goes further, and the stripes go half the way along. The machine side was 13 dB quieter fully up; now 4.
-static constexpr ToneRange TONE_HAT = {1.5f, 0.35f, 0.5f, 0.2f, 2.0f, 0.0f};
-static constexpr ToneRange TONE_HAT_MACHINE = {1.2f, 0.6f, 0.0f, 1.0f, 1.0f, 0.8f};
+// The hats sound so high that an octave up with TONE or TUNE took them past what a grown-up ear hears: 7 dB quieter at
+// full, though as loud as before up to 20 kHz. So both move less up, and the gains hold the level as it is heard (A
+// weighted, and 12 dB down at 12.5 kHz): within 2 dB over every knob.
+static constexpr ToneRange TONE_HAT = {1.5f, 0.25f, 0.5f, 0.2f, 1.2f, -3.5f, 3.0f};
+static constexpr ToneRange TONE_HAT_MACHINE = {1.2f, 0.35f, 0.0f, 1.0f, 1.0f, -7.5f, 4.0f};
+static constexpr TuneRange TUNE_HAT = {1.0f, 0.4f, -4.5f, 0.0f};
+static constexpr TuneRange TUNE_HAT_MACHINE = {0.5f, 0.35f, -2.0f, 1.0f};
 
 inline const MachineSpec& machineUnshutSpec() {
 	static const MachineSpec s = {
 		{271.3f, 379.7f, 487.1f, 641.9f, 797.3f, 1103.9f},   // a set of its own, as Cruise's
 		{{7200.0f, 1.3f, 0.88f, 0.7f}, {10200.0f, 1.2f, 0.8f, 1.0f}, {12000.0f, 0.9f, 0.01f, 0.0f}},   // the last is silent
-		3.179f / HAT_PLAIN_VELOCITY, 0.15f, 0.4125f, 0.1f, TONE_HAT_MACHINE};   // hit +3 dB
+		3.179f / HAT_PLAIN_VELOCITY, 0.15f, 0.4125f, 0.1f, TONE_HAT_MACHINE, TUNE_HAT_MACHINE};   // hit +3 dB
 	return s;
 }
+// A machine of its own, not Unshut's: with that, the two sides of BLEND were the same kind of short burst. High
+// oscillators and no noise, so a few hard tones stand out: the strongest has 15 % of the sound, where Unshut's has 2.
 inline const MachineSpec& machineShutSpec() {
 	static const MachineSpec s = {
-		{271.3f, 379.7f, 487.1f, 641.9f, 797.3f, 1103.9f},   // Unshut's
-		{{7200.0f, 1.3f, 0.099f, 0.7f}, {10200.0f, 1.2f, 0.09f, 1.0f}, {12000.0f, 0.9f, 0.01f, 0.0f}},
-		5.744f / SHUT_PLAIN_VELOCITY, 0.15f, 0.4125f, 0.02f, TONE_HAT_MACHINE};
+		{732.5f, 1025.2f, 1315.2f, 1733.1f, 2152.7f, 2980.5f},
+		{{5600.0f, 1.3f, 0.10f, 0.8f}, {8400.0f, 1.3f, 0.09f, 1.0f}, {12000.0f, 0.9f, 0.01f, 0.0f}},   // the last is silent
+		2.163f / SHUT_PLAIN_VELOCITY, 0.0f, 0.4125f, 0.02f,   // hit +3 dB
+		{1.2f, 0.35f, 0.0f, 1.0f, 1.0f, -4.5f, 3.5f}, {0.5f, 0.35f, 0.0f, 4.0f}};   // TONE and TUNE, level as heard
 	return s;
 }
 inline const NetworkSpec& networkUnshutSpec() {
@@ -1441,10 +1519,9 @@ inline const NetworkSpec& networkUnshutSpec() {
 		 {11700.0f, 335.1f, 2.1805f}, {13100.0f, 354.6f, 1.8087f}},
 		{1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f},   // found by search: strongest tone 2.8 % of the sound
 		{1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f},
-		2.2f,                                          // ringPower: 4 dB under the wash, but lower in pitch, so the ear
-		                                               // hears it louder. With 0.398 WASH was 7 dB quieter fully up than down
+		2.2f,                                          // ringPower as the ear weighs it: WASH down turns the ringing up by it
 		HAT_PLAIN_VELOCITY, 0.9f,                      // an accent's treble, besides its velocity: as the ride
-		4.977f / HAT_PLAIN_VELOCITY, TONE_HAT, 0.0f};
+		4.977f / HAT_PLAIN_VELOCITY, TONE_HAT, TUNE_HAT, {3000.0f, 9000.0f, 1.4f, 1.9f}, 0.55f, 0.0f};
 	return s;
 }
 inline const NetworkSpec& networkShutSpec() {
@@ -1463,9 +1540,9 @@ inline const NetworkSpec& networkShutSpec() {
 		 {11700.0f, 335.1f, 3.5971f}, {13100.0f, 354.6f, 2.4288f}},   // Unshut's stripes
 		{1.0f, -1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f},
 		{1.0f, -1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f},
-		4.0f,                                          // ringPower, as Unshut: with 0.398 WASH was 10 dB quieter up
+		4.0f,                                          // ringPower, as Unshut
 		SHUT_PLAIN_VELOCITY, 0.9f,
-		5.369f / SHUT_PLAIN_VELOCITY, TONE_HAT, 0.015f};
+		5.369f / SHUT_PLAIN_VELOCITY, TONE_HAT, TUNE_HAT, {3000.0f, 9000.0f, 0.3f, 2.5f}, 0.6f, 0.015f};
 	return s;
 }
 
