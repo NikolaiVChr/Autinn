@@ -14,7 +14,7 @@ Sizzle and Wash only change the acoustic hi-hat.
 
 CV inputs:
 
-* Accent: 0 to 10 V. Hits harder: louder, and on the acoustic hi-hat also brighter. Set for each hit, so send it with the trigger.
+* Accent: 0 to 10 V. Hits harder: louder, more drive, and on the acoustic hi-hat also brighter. Set for each hit, so send it with the trigger.
 * Choke: A trigger here stops the hi-hat, as closing it.
 * Decay, Tone, Blend, Sizzle, Wash and Drive: Added to their knobs. 10 V turns a knob through its whole range.
 

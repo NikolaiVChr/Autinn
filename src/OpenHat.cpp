@@ -22,13 +22,13 @@
 **/
 
 // Unshut: an open hi-hat. The module is MetalDrum (Autinn-metaldrum.hpp), the sound Autinn-metal.hpp.
-// Accent as velocity, as on Cruise: louder and brighter. CHOKE is for Shut's trigger.
+// Accent as velocity and drive, as on Shut. CHOKE is for Shut's trigger.
 struct UnshutTraits {
 	using Voice = metal::CymbalVoice;
 	static constexpr bool HAS_CHOKE = true;
 	static constexpr float DRIVE_DEFAULT = 0.5f;
 	static constexpr bool ACCENT_AS_VELOCITY = true;
-	static constexpr bool ACCENT_AS_DRIVE = false;
+	static constexpr bool ACCENT_AS_DRIVE = true;
 	static float plainVelocity() { return metal::HAT_PLAIN_VELOCITY; }
 	static const char* characterName() { return "Sizzle"; }
 	static const char* washName() { return "Wash"; }

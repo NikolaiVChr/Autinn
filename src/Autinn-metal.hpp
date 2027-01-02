@@ -1471,13 +1471,9 @@ inline const NetworkSpec& networkRideSpec() {
 		9.575f / RIDE_PLAIN_VELOCITY, TONE_OCTAVE, TUNE_PLAIN, {0.0f, 0.0f, 0.0f, 0.0f}, 1.0f, 0.0f};
 	return s;
 }
-// Unshut (open hi-hat) and Shut (closed): one piece of metal. They share the acoustic side's stripes of
-// tones; the closed one falls nine times as fast.
-// Unshut's accent is velocity, as on Cruise, with the same plain velocity. At drive 0.5 a plain hit is 0.39 V RMS over
-// its first 200 ms for Unshut, and 0.46 (acoustic) and 0.40 V (machine) over 50 ms for Shut.
+// Unshut (open hi-hat) and Shut (closed): one piece of metal. They share the acoustic side's stripes of tones.
+// Their accent is velocity and drive together.
 static constexpr float HAT_PLAIN_VELOCITY = 0.55f;
-// Shut's accent is velocity and drive together. Its plain hits peak near the limiter, so velocity alone was hardly
-// heard: 5.4 dB on the acoustic side and 2.6 on the machine, now 11 and 8.5.
 static constexpr float SHUT_PLAIN_VELOCITY = 0.5f;
 // The hats sound so high that an octave up with TONE or TUNE took them past what a grown-up ear hears: 7 dB quieter at
 // full, though as loud as before up to 20 kHz. So both move less up, and the gains hold the level as it is heard (A
@@ -1491,7 +1487,7 @@ inline const MachineSpec& machineUnshutSpec() {
 	static const MachineSpec s = {
 		{271.3f, 379.7f, 487.1f, 641.9f, 797.3f, 1103.9f},   // a set of its own, as Cruise's
 		{{7200.0f, 1.3f, 0.88f, 0.7f}, {10200.0f, 1.2f, 0.8f, 1.0f}, {12000.0f, 0.9f, 0.01f, 0.0f}},   // the last is silent
-		3.179f / HAT_PLAIN_VELOCITY, 0.15f, 0.4125f, 0.1f, TONE_HAT_MACHINE, TUNE_HAT_MACHINE};   // hit +3 dB
+		2.670f / HAT_PLAIN_VELOCITY, 0.15f, 0.4125f, 0.1f, TONE_HAT_MACHINE, TUNE_HAT_MACHINE};   // hit +3 dB
 	return s;
 }
 // A machine of its own, not Unshut's: with that, the two sides of BLEND were the same kind of short burst. High
@@ -1506,28 +1502,30 @@ inline const MachineSpec& machineShutSpec() {
 }
 inline const NetworkSpec& networkUnshutSpec() {
 	static const NetworkSpec s = {
-		// Lengths: primes, none of them the crash's or the ride's; about 6300 samples in all, from 4 to 34 ms
-		{101.0f * 1.9f, 163.0f * 1.9f, 239.0f * 1.9f, 317.0f * 1.9f, 421.0f * 1.9f, 547.0f * 1.9f, 691.0f * 1.9f, 853.0f * 1.9f},
-		1.0f,                                          // T60
+		// Short lines, 1.4 to 14 ms. With up to 34 ms it sounded like a room: softer at the hit, loudest 20 ms later, and
+		// then one even slope. Now it is loudest at the hit, and falls in two stages: the metal, and a thin sizzle under it.
+		// Primes by search, for no tone that stands out: the strongest has 2.4 % of the sound.
+		{67.0f, 97.0f, 139.0f, 181.0f, 227.0f, 311.0f, 449.0f, 661.0f},
+		0.3f,                                          // T60 of the metal
 		6500.0f, 14000.0f,
-		1.0f, 0.02f,                                   // strike: level, T60
-		0.06f, 0.002f, 0.9f,                           // bloom, the sizzle: level, rise, T60
-		0.35f,                                         // direct
-		1.0f, 0.0f, 0.1f,                              // hit: wash +6 dB, T60
-		{{4730.0f, 213.1f, 1.6695f}, {5390.0f, 227.5f, 1.7977f}, {6010.0f, 240.2f, 1.6472f}, {6870.0f, 256.8f, 1.4089f},
-		 {7480.0f, 268.0f, 1.4740f}, {8290.0f, 282.1f, 1.6457f}, {9170.0f, 296.7f, 1.8277f}, {10350.0f, 315.2f, 2.0670f},
-		 {11700.0f, 335.1f, 2.1805f}, {13100.0f, 354.6f, 1.8087f}},
-		{1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f},   // found by search: strongest tone 2.8 % of the sound
+		1.0f, 0.01f,                                   // strike: level, T60
+		0.05f, 0.002f, 1.5f,                           // bloom, the sizzle: level, rise, T60
+		0.6f,                                          // direct
+		2.0f, 1.0f, 0.1f,                              // hit: wash +9.5 dB, ringing +6 dB, T60
+		{{4730.0f, 213.1f, 1.4238f}, {5390.0f, 227.5f, 1.3312f}, {6010.0f, 240.2f, 1.4060f}, {6870.0f, 256.8f, 1.6870f},
+		 {7480.0f, 268.0f, 1.4890f}, {8290.0f, 282.1f, 1.5420f}, {9170.0f, 296.7f, 1.4464f}, {10350.0f, 315.2f, 1.5760f},
+		 {11700.0f, 335.1f, 1.2159f}, {13100.0f, 354.6f, 1.2673f}},
+		{1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f},
 		{1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f},
 		2.2f,                                          // ringPower as the ear weighs it: WASH down turns the ringing up by it
 		HAT_PLAIN_VELOCITY, 0.9f,                      // an accent's treble, besides its velocity: as the ride
-		4.977f / HAT_PLAIN_VELOCITY, TONE_HAT, TUNE_HAT, {3000.0f, 9000.0f, 1.4f, 1.9f}, 0.55f, 0.0f};
+		5.524f / HAT_PLAIN_VELOCITY, TONE_HAT, TUNE_HAT, {3000.0f, 9000.0f, 1.4f, 1.9f}, 0.55f, 0.0f};
 	return s;
 }
 inline const NetworkSpec& networkShutSpec() {
 	static const NetworkSpec s = {
-		// Short lines, 1.4 to 12.5 ms. With Unshut's the sound stood still for 40 ms, until the longest had played, and
-		// then dropped. Primes from a search of 400 sets, for the one without a tone that stands out.
+		// Short lines, 1.4 to 12.5 ms. With up to 34 ms the sound stood still for 40 ms, until the longest had played,
+		// and then dropped. Primes from a search of 400 sets, for the one without a tone that stands out.
 		{67.0f, 83.0f, 137.0f, 167.0f, 227.0f, 359.0f, 463.0f, 601.0f},
 		0.1125f,                                       // T60
 		6500.0f, 14000.0f,
