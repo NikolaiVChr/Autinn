@@ -33,6 +33,8 @@ struct CruiseTraits {
 	static float plainVelocity() { return metal::RIDE_PLAIN_VELOCITY; }
 	static const char* characterName() { return "Ping"; }
 	static const char* washName() { return "Wash"; }
+	static constexpr bool CHARACTER_IN_DB = true;
+	static constexpr bool WASH_IN_DB = true;
 	static const char* panel() { return "res/RideModule.svg"; }
 	static void init(Voice& v, float rate, uint32_t seedA, uint32_t seedB) { metal::initCruise(v, rate, seedA, seedB); }
 	// bloom, wash, ping

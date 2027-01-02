@@ -34,7 +34,7 @@
  */
 
 /**
- * The character knobs (BLOOM, PING, SIZZLE, WIRES, WASH, BODY): 0 to 1, noon = as designed. The gain is (2 x knob)^3, so the
+ * The character knobs (BLOOM, PING, ATTACK, SIZZLE, WIRES, WASH, LOOSE, BODY): 0 to 1, noon = as designed. The gain is (2 x knob)^3, so the
  * knob works as a mixer's fader: silent at 0, -18 dB at a quarter, as designed at noon, +10.6 dB at three quarters,
  * +18 dB (metal::MAX_AMOUNT) at full. Shown in dB.
  */
@@ -68,9 +68,9 @@ struct MetalDrum : Module {
 		DECAY_PARAM,
 		TONE_PARAM,
 		BLEND_PARAM,
-		CHARACTER_PARAM,   // Clash: BLOOM. Cruise, Shut: PING. Edgy: WIRES. Unshut: SIZZLE.
+		CHARACTER_PARAM,   // Clash: BLOOM. Cruise: PING. Edgy: WIRES. Shut: ATTACK. Unshut: SIZZLE.
 		DRIVE_PARAM,
-		WASH_PARAM,        // WASH. Edgy: BODY.
+		WASH_PARAM,        // WASH. Edgy: BODY. Shut, Unshut: LOOSE.
 		NUM_PARAMS
 	};
 	enum InputIds {
@@ -134,9 +134,9 @@ struct MetalDrum : Module {
 		configParam(TONE_PARAM, -TONE_MAX, TONE_MAX, 0.0f, "Tone", "%", 0.0f, 100.0f);
 		configParam(BLEND_PARAM, 0.0f, 1.0f, BLEND_DEFAULT, "Blend", "% acoustic", 0.0f, 100.0f)
 			->description = "0 % = drum machine. 100 % = acoustic.";
-		configParam<AmountQuantity>(CHARACTER_PARAM, 0.0f, 1.0f, AMOUNT_DEFAULT, Traits::characterName(), " dB");
+		configAmount(CHARACTER_PARAM, Traits::characterName(), Traits::CHARACTER_IN_DB);
 		configParam<Param3Digits>(DRIVE_PARAM, 0.0f, DRIVE_MAX, Traits::DRIVE_DEFAULT, "Drive", "");
-		configParam<AmountQuantity>(WASH_PARAM, 0.0f, 1.0f, AMOUNT_DEFAULT, Traits::washName(), " dB");
+		configAmount(WASH_PARAM, Traits::washName(), Traits::WASH_IN_DB);
 
 		configInput(TRIG_INPUT, "Trigger");
 		configInput(ACCENT_INPUT, "Accent amount");
@@ -151,6 +151,12 @@ struct MetalDrum : Module {
 		configOutput(AUDIO_OUTPUT, "Audio");
 
 		setSampleRate(44100.0f);   // until process() knows the engine's rate
+	}
+
+	/// A character knob. In dB where it is the level of something, in % where it goes from one sound to another.
+	void configAmount(int param, const char* name, bool inDb) {
+		if (inDb) configParam<AmountQuantity>(param, 0.0f, 1.0f, AMOUNT_DEFAULT, name, " dB");
+		else configParam(param, 0.0f, 1.0f, AMOUNT_DEFAULT, name, "%", 0.0f, 100.0f);
 	}
 
 	/// Every voice from scratch at this rate. A seed of its own for every voice and every module: with fixed seeds,

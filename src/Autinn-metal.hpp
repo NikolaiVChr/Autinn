@@ -342,6 +342,7 @@ struct ModalSpec {
 	uint32_t seed;                      // the modes' spread: the same cymbal in every module
 	float gateT60;                      // a VCA after the resonators, falling with this T60 from each hit; 0 for none
 	float asymmetry;                    // the drive clips one half-wave harder than the other, as one transistor does
+	bool drumDecay;                     // DECAY is not the same for every part: see decayOf
 };
 
 /// The modes of one drum, worked out once from its spec and shared by every voice.
@@ -431,7 +432,6 @@ struct ModalVoice {
 		set(tickHigh, rack::dsp::BiquadFilter::LOWPASS, spec->tickHighHz);
 		set(outHighPass, rack::dsp::BiquadFilter::HIGHPASS, spec->highPassHz > 0.0f ? spec->highPassHz : 10.0f);
 		bloomRise = std::exp(-1.0f / (std::max(spec->bloomRiseSec, 1e-4f) * rate));
-		residualFall = t60ToMultiplier(spec->residualT60, rate);
 		tickFall = t60ToMultiplier(spec->tickT60, rate);
 		applyTuneDecay(tune, decay);
 	}
@@ -469,14 +469,30 @@ struct ModalVoice {
 				re[k] = im[k] = 0.0f;
 				continue;
 			}
-			const float r = t60ToMultiplier(table->t60[k] * decay, sampleRate);
+			const float r = t60ToMultiplier(table->t60[k] * decayOf(k), sampleRate);
 			const float w = 2.0f * PI_F * relative;
 			coefRe[k] = r * std::cos(w);
 			coefIm[k] = r * std::sin(w);
 		}
 		bloomFall = t60ToMultiplier(spec->bloomT60 * decay, sampleRate);
+		residualFall = t60ToMultiplier(spec->residualT60 * residualDecay(), sampleRate);
 		// The gate is how a gated sound ends, so it follows decay too (on the machine rim, decay is its gate length).
 		gateFall = (spec->gateT60 > 0.0f) ? t60ToMultiplier(spec->gateT60 * decay, sampleRate) : 1.0f;
+	}
+
+	/**
+	 * DECAY for resonator k. On Edgy's acoustic side it is not one thing. Up from 1x only the snare wires ring on: the
+	 * head stays as it is, as four steady tones that ring for long sound like a synth, and the hoop gets a little
+	 * shorter. Down, the head and the hoop get shorter and the wires stay.
+	 */
+	float decayOf(int k) const {
+		if (!spec->drumDecay || decay <= 1.0f) return decay;
+		return (k < table->firstPing) ? 1.0f / std::sqrt(decay) : 1.0f;
+	}
+
+	/// The same for the noise layer, the wires
+	float residualDecay() const {
+		return spec->drumDecay ? std::max(1.0f, decay) : 1.0f;
 	}
 
 	/**
@@ -546,7 +562,7 @@ struct ModalVoice {
 		// then their ring), or the noise layer. With the resonators alone, a crash with short resonators and a long
 		// bloom was cut while the bloom still sounded.
 		const float bloomLasts = (spec->bloomLevel > 0.0f) ? spec->bloomT60 * decay + table->longestT60 * decay : 0.0f;
-		const float lasts = std::max(std::max(table->longestT60 * decay, bloomLasts), spec->residualT60);
+		const float lasts = std::max(std::max(table->longestT60 * decay, bloomLasts), spec->residualT60 * residualDecay());
 		silentAfter = long(lasts * 1.5f * sampleRate) + burstLength;
 		sounding = true;
 	}
@@ -673,9 +689,9 @@ struct NetworkSpec {
 	float outputGain;
 	ToneRange tone;
 	TuneRange tuning;
-	struct Loose { float lowHz, highHz, t60, level; } loose;   // the noise WASH adds from noon up, 0 level for none
-	float narrow;            // the stripes' width with WASH fully down, of the designed
-	float stroke;            // > 0: PING is the stroke (see setStroke), and this is its T60, s. 0: it scales hitWash and hitRing
+	struct Loose { float lowHz, highHz, t60, level; } loose;   // the noise LOOSE adds from noon up, 0 level for none
+	float narrow;            // the stripes' width with LOOSE fully down, of the designed
+	float stroke;            // > 0: ping is the stroke, ATTACK on Shut (see setStroke), and this is its T60, s. 0: it scales hitWash and hitRing
 };
 
 static constexpr float NETWORK_RATE = 48000.0f;   // the lengths are in samples at this rate
@@ -707,8 +723,8 @@ static constexpr float NETWORK_DOWN = 0.25f;      // the band would be past hear
 struct MetalNetwork {
 	static constexpr float PICKUP_CHANGE = 0.25f;    // octaves: over this the pick-up goes from the one to the other
 	static constexpr float BRIGHT_HZ = 6000.0f;
-	static constexpr float LOOSE_METAL = 0.85f;        // WASH fully up keeps a little metal, 13 dB down
-	static constexpr float STROKE_TICK = 6.0f;         // PING fully up: the tick is louder by this much of the body,
+	static constexpr float LOOSE_METAL = 0.85f;        // LOOSE fully up keeps a little metal, 13 dB down
+	static constexpr float STROKE_TICK = 6.0f;         // ATTACK fully up: the tick is louder by this much of the body,
 	static constexpr float STROKE_BODY_UP = 0.35f;     // which gets this much softer
 	static constexpr float STROKE_SOFT = 0.97f;        // fully down: this much of the attack is taken away,
 	static constexpr float STROKE_BODY_DOWN = 1.35f;   // and the body gets louder
@@ -833,7 +849,7 @@ struct MetalNetwork {
 		for (float& g : pickup) g *= even;
 		// A steeper tilt keeps the ringing's power: at Tone 0 every window holds the same
 		const float steep = t * (t < 0.0f ? spec->tone.tiltDown : spec->tone.tiltUp);
-		// WASH down narrows the stripes, so they ring clearer (see setAmounts). Narrower lets less through: taken back.
+		// LOOSE down narrows the stripes, so they ring clearer (see setAmounts). Narrower lets less through: taken back.
 		const float narrowed = 1.0f - (1.0f - spec->narrow) * std::max(0.0f, -washKnob);
 		const float narrowLevel = (spec->narrow < 1.0f) ? 1.0f / std::sqrt(narrowed) : 1.0f;
 		if (spec->loose.level > 0.0f) {
@@ -885,7 +901,7 @@ struct MetalNetwork {
 	}
 
 	/**
-	 * PING on Shut. Up, a short tick stands out and the body steps back; down, the attack gets soft and the body fuller.
+	 * ATTACK on Shut. Up, a short tick stands out and the body steps back; down, the attack gets soft and the body fuller.
 	 * The first 5 ms are 9 to 29 dB over the sound at 20 to 50 ms, and the loudness stays within 2 dB.
 	 */
 	void setStroke(float ping) {
@@ -903,7 +919,7 @@ struct MetalNetwork {
 		bright = spec->accentBright * std::max(0.0f, std::min(1.0f, accent));
 	}
 
-	/// How long a hit is run for. The loose noise counts only when WASH has it on: without it Shut took half the CPU.
+	/// How long a hit is run for. The loose noise counts only when LOOSE has it on: without it Shut took half the CPU.
 	long tailSamples() const {
 		const float loose = (looseTarget > SILENT_GAIN) ? spec->loose.t60 : 0.0f;
 		return long((spec->t60 + spec->bloomT60 + loose) * decay * 1.5f * sampleRate);
@@ -1393,7 +1409,7 @@ inline const ModalSpec& machineRimSpec() {
 	static const ModalSpec s = {0, 0.0f, 0.0f, 1000.0f, 1.0f, 0.0f, 0.05f, 0.0f, 0.0003f, true,
 		0.0f, 0.01f, 0.01f, 1000.0f, 0.0f, 0.0f, 0.01f, 3000.0f, 12000.0f, 0.0f, 0.01f, 3000.0f, 9000.0f,
 		{{455.0f, 0.5f, 0.06f}, {1667.0f, 1.0f, 0.05f}, {}, {}}, 2,
-		3.0f, 400.0f, 9.340f, 0x5eed9abcu, 0.025f, 0.3f};
+		3.0f, 400.0f, 9.340f, 0x5eed9abcu, 0.025f, 0.3f, false};
 	return s;
 }
 inline const ModalSpec& modalRimSpec() {
@@ -1405,7 +1421,7 @@ inline const ModalSpec& modalRimSpec() {
 	static const ModalSpec s = {24, 900.0f, 7000.0f, 2500.0f, 1.0f, 0.2f, 0.09f, 0.5f, 0.00025f, true,
 		0.0f, 0.01f, 0.01f, 1000.0f, 0.0f, 5.0f, 0.22f, 2500.0f, 9000.0f, 2.5f, 0.003f, 1000.0f, 12000.0f,
 		{{185.0f, 1.3f, 0.16f}, {295.0f, 0.9f, 0.12f}, {396.0f, 0.7f, 0.09f}, {490.0f, 0.6f, 0.07f}}, 4,
-		1.5f, 60.0f, 1.407f, 0x5eeddef0u, 0.0f, 0.0f};
+		1.5f, 60.0f, 1.407f, 0x5eeddef0u, 0.0f, 0.0f, true};
 	return s;
 }
 
@@ -1522,7 +1538,7 @@ inline const NetworkSpec& networkUnshutSpec() {
 		 {11700.0f, 335.1f, 1.2159f}, {13100.0f, 354.6f, 1.2673f}},
 		{1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f},
 		{1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f},
-		2.2f,                                          // ringPower as the ear weighs it: WASH down turns the ringing up by it
+		2.2f,                                          // ringPower as the ear weighs it: LOOSE down turns the ringing up by it
 		HAT_PLAIN_VELOCITY, 0.9f,                      // an accent's treble, besides its velocity: as the ride
 		5.524f / HAT_PLAIN_VELOCITY, TONE_HAT, TUNE_HAT, {3000.0f, 9000.0f, 1.4f, 1.9f}, 0.55f, 0.0f};
 	return s;

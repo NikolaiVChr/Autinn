@@ -33,6 +33,8 @@ struct EdgyTraits {
 	static float plainVelocity() { return 1.0f; }
 	static const char* characterName() { return "Wires"; }
 	static const char* washName() { return "Body"; }
+	static constexpr bool CHARACTER_IN_DB = true;
+	static constexpr bool WASH_IN_DB = true;
 	static const char* panel() { return "res/RimModule.svg"; }
 	static void init(Voice& v, float rate, uint32_t seedA, uint32_t seedB) { metal::initEdgy(v, rate, seedA, seedB); }
 	// WIRES is the noise layer (wash), BODY the head (ping)

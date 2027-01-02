@@ -1,5 +1,4 @@
 #include "Autinn.hpp"
-#include "Autinn-metaldrum.hpp"
 #include "Autinn-clap.hpp"
 
 /*
@@ -24,7 +23,7 @@
 
 // Hands: hand claps. The sound is Autinn-clap.hpp. A module of its own, as it has a knob more than the metal drums
 // (MetalDrum), but it works as they do: 16 voices, one per trigger channel; the knobs and CVs are read every 33 samples
-// and at each hit. People, Spread and Tail are for the next hit, the others also change a sounding one.
+// and at each hit. People and Spread are for the next hit, the others also change a sounding one.
 struct Clap : Module {
 	// Patches save a knob by its place in this list, and a cable by its jack's, so new ones only go at the end.
 	// MetaModule keeps a knob as its position between min and max, and 10 V of CV always spans the whole range.
@@ -35,7 +34,6 @@ struct Clap : Module {
 		BLEND_PARAM,
 		SPREAD_PARAM,
 		DRIVE_PARAM,
-		TAIL_PARAM,
 		PEOPLE_PARAM,
 		NUM_PARAMS
 	};
@@ -48,7 +46,6 @@ struct Clap : Module {
 		BLEND_CV_INPUT,
 		SPREAD_CV_INPUT,
 		DRIVE_CV_INPUT,
-		TAIL_CV_INPUT,
 		PEOPLE_CV_INPUT,
 		NUM_INPUTS
 	};
@@ -72,7 +69,6 @@ struct Clap : Module {
 	static constexpr float SPREAD_DEFAULT = 11.0f;
 	static constexpr float DRIVE_MAX = 5.0f;       // gain 1 to 6, as the other drums
 	static constexpr float DRIVE_DEFAULT = 0.5f;
-	static constexpr float TAIL_DEFAULT = 0.5f;    // as designed
 	static constexpr float BLEND_DEFAULT = 1.0f;   // the hands
 	static constexpr float PEOPLE_MIN = 1.0f;
 	static constexpr float PEOPLE_MAX = float(clap::MAX_PEOPLE);
@@ -97,7 +93,6 @@ struct Clap : Module {
 			->description = "0 % = drum machine. 100 % = acoustic.";
 		configParam(SPREAD_PARAM, 0.0f, SPREAD_MAX, SPREAD_DEFAULT, "Spread", " ms");
 		configParam<Param3Digits>(DRIVE_PARAM, 0.0f, DRIVE_MAX, DRIVE_DEFAULT, "Drive", "");
-		configParam<AmountQuantity>(TAIL_PARAM, 0.0f, 1.0f, TAIL_DEFAULT, "Tail", " dB");
 		configParam(PEOPLE_PARAM, PEOPLE_MIN, PEOPLE_MAX, PEOPLE_DEFAULT, "People")->snapEnabled = true;
 
 		configInput(TRIG_INPUT, "Trigger");
@@ -108,7 +103,6 @@ struct Clap : Module {
 		configInput(BLEND_CV_INPUT, "Blend CV");
 		configInput(SPREAD_CV_INPUT, "Spread CV");
 		configInput(DRIVE_CV_INPUT, "Drive CV");
-		configInput(TAIL_CV_INPUT, "Tail CV");
 		configInput(PEOPLE_CV_INPUT, "People CV");
 		configOutput(AUDIO_OUTPUT, "Audio");
 
@@ -169,7 +163,6 @@ struct Clap : Module {
 		clap::Crowd crowd;
 		crowd.people = int(peopleFor(params[PEOPLE_PARAM].getValue(), finitePolyVoltage(PEOPLE_CV_INPUT, c)));
 		crowd.spread = 0.001f * knobAndCv(SPREAD_PARAM, SPREAD_CV_INPUT, c, 0.0f, SPREAD_MAX);
-		crowd.tail = AmountQuantity::gain(knobAndCv(TAIL_PARAM, TAIL_CV_INPUT, c, 0.0f, 1.0f));
 		v.setCrowd(crowd);
 	}
 
@@ -248,26 +241,24 @@ struct ClapWidget : ModuleWidget {
 		arcKnob<AutinnArcSmallKnob>(module, Vec(COLUMN_X[2], ROW_Y[0]), Clap::SPREAD_PARAM, Clap::SPREAD_CV_INPUT, 0.0f, Clap::SPREAD_MAX);
 		arcKnob<AutinnArcSmallKnob>(module, Vec(COLUMN_X[3], ROW_Y[0]), Clap::DRIVE_PARAM, Clap::DRIVE_CV_INPUT, 0.0f, Clap::DRIVE_MAX);
 
-		// Row 2: TRIG, ACCENT, and the knobs PEOPLE and TAIL
+		// Row 2: TRIG, ACCENT, and the knob PEOPLE
 		input(module, 0, 1, Clap::TRIG_INPUT);
 		input(module, 1, 1, Clap::ACCENT_INPUT);
-		auto* peopleKnob = createParamCentered<AutinnArcSmallKnob>(Vec(COLUMN_X[2], ROW_Y[1]), module, Clap::PEOPLE_PARAM);
+		auto* peopleKnob = createParamCentered<AutinnArcSmallKnob>(Vec(COLUMN_X[3], ROW_Y[1]), module, Clap::PEOPLE_PARAM);
 		peopleKnob->setModulation(Clap::PEOPLE_CV_INPUT, [](float cv, float val, float att) {
 			return Clap::peopleFor(val, cv);
 		});
 		addParam(peopleKnob);
-		arcKnob<AutinnArcSmallKnob>(module, Vec(COLUMN_X[3], ROW_Y[1]), Clap::TAIL_PARAM, Clap::TAIL_CV_INPUT, 0.0f, 1.0f);
 
-		// Row 3: CVs for TONE, BLEND, SPREAD and TAIL
+		// Row 3: CVs for TONE, BLEND, SPREAD and PEOPLE
 		input(module, 0, 2, Clap::TONE_CV_INPUT);
 		input(module, 1, 2, Clap::BLEND_CV_INPUT);
 		input(module, 2, 2, Clap::SPREAD_CV_INPUT);
-		input(module, 3, 2, Clap::TAIL_CV_INPUT);
+		input(module, 3, 2, Clap::PEOPLE_CV_INPUT);
 
-		// Row 4: V/OCT, and CVs for DECAY, PEOPLE and DRIVE
+		// Row 4: V/OCT, and CVs for DECAY and DRIVE
 		input(module, 0, 3, Clap::VOCT_INPUT);
 		input(module, 1, 3, Clap::DECAY_CV_INPUT);
-		input(module, 2, 3, Clap::PEOPLE_CV_INPUT);
 		input(module, 3, 3, Clap::DRIVE_CV_INPUT);
 
 		addOutput(createOutputCentered<OutPortAutinn>(Vec(COLUMN_X[3], OUT_Y), module, Clap::AUDIO_OUTPUT));

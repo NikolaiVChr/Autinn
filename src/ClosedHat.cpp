@@ -30,8 +30,10 @@ struct ShutTraits {
 	static constexpr bool ACCENT_AS_VELOCITY = true;
 	static constexpr bool ACCENT_AS_DRIVE = true;
 	static float plainVelocity() { return metal::SHUT_PLAIN_VELOCITY; }
-	static const char* characterName() { return "Ping"; }
-	static const char* washName() { return "Wash"; }
+	static const char* characterName() { return "Attack"; }
+	static const char* washName() { return "Loose"; }
+	static constexpr bool CHARACTER_IN_DB = false;
+	static constexpr bool WASH_IN_DB = false;
 	static const char* panel() { return "res/ClosedHatModule.svg"; }
 	static void init(Voice& v, float rate, uint32_t seedA, uint32_t seedB) { metal::initShut(v, rate, seedA, seedB); }
 	// bloom, wash, ping

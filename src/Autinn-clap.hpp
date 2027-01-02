@@ -61,11 +61,10 @@ inline float heldGain(float x, float down, float up) {
 	return dBToGain(x < 0.0f ? -x * down : x * up);
 }
 
-/// What the knobs People, Spread and Tail set, for both engines. Used from the next hit.
+/// What the knobs People and Spread set, for both engines. Used from the next hit.
 struct Crowd {
 	int people = 4;
 	float spread = 0.011f;   // s: between the machine's bursts, and about that between the hands
-	float tail = 1.0f;       // gain, 1 = as designed
 };
 
 // ------------------------------------------------------------------------------------------------- machine
@@ -134,7 +133,7 @@ struct Machine {
 		gap = std::max(1L, long(crowd.spread * closer * rate));
 		dip = (burstsLeft > 1) ? DIP : 0.0f;
 		nextBurst = 0;
-		const float lasts = std::max(float(BODY_T60), crowd.tail > 0.0f ? TAIL_T60 : 0.0f) * decay * 1.3f;
+		const float lasts = TAIL_T60 * decay * 1.3f;
 		silentAfter = gap * burstsLeft + long(lasts * rate);
 		sounding = true;
 	}
@@ -147,7 +146,7 @@ struct Machine {
 		if (burstsLeft > 0) burst = std::min(burst * g, v);
 		else {
 			body = std::min(body * g, v);
-			tail = std::max(tail, std::min(tail * g, v * TAIL_LEVEL * crowd.tail));
+			tail = std::max(tail, std::min(tail * g, v * TAIL_LEVEL));
 		}
 		velocity = v;
 	}
@@ -171,7 +170,7 @@ struct Machine {
 			else {
 				burst = 0.0f;
 				body = velocity;
-				tail = std::max(tail, velocity * TAIL_LEVEL * crowd.tail);
+				tail = std::max(tail, velocity * TAIL_LEVEL);
 			}
 		}
 		float envelope = std::max(body, tail);
@@ -299,7 +298,7 @@ struct Hands {
 			}
 		}
 		tailWait = long(mean);
-		const float lasts = std::max(float(BODY_T60), crowd.tail > 0.0f ? TAIL_T60 : 0.0f) * decay * 1.3f;
+		const float lasts = TAIL_T60 * decay * 1.3f;
 		silentAfter = long((LATEST * crowd.spread + lasts) * rate);
 		sounding = true;
 	}
@@ -384,7 +383,7 @@ struct Hands {
 			if (--p.ring == 0) p.s1 = p.s2 = float_4(0.0f);
 		}
 		if (tailWait >= 0 && tailWait-- == 0) {
-			const float t = velocity * TAIL_LEVEL * crowd.tail;
+			const float t = velocity * TAIL_LEVEL;
 			tail = std::max(tail, t * t);
 		}
 		bodyGain += (std::sqrt(body) - bodyGain) * bodyRise;

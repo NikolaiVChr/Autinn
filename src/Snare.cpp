@@ -394,7 +394,7 @@ struct SnareWidget : ModuleWidget {
         addParam(decayKnob);
         addChild(createLightCentered<SmallLight<GreenLight>>(Vec(LIGHT_X, BIG_KNOB_Y), module, Snare::ACT_LIGHT));
 
-        // Row 1: SWEEP, SNAP, P.DECAY, DRIVE (each with a CV, so each shows it)
+        // Row 1: SWEEP, SNAPPY, P.DECAY, DRIVE (each with a CV, so each shows it)
         auto* sweepKnob = createParamCentered<AutinnArcSmallKnob>(Vec(COLUMN_X[0], ROW_Y[0]), module, Snare::SWEEP_PARAM);
         sweepKnob->setModulation(Snare::SWEEP_CV_INPUT, [](float cv, float val, float att) {
                     return knobPlusCv(val, cv, 0.0f, Snare::SWEEP_MAX);
@@ -425,7 +425,7 @@ struct SnareWidget : ModuleWidget {
                 });
         addParam(blendKnob);
 
-        // Row 3: CVs for SWEEP, SNAP, P.DECAY and BLEND, under their knobs
+        // Row 3: CVs for SWEEP, SNAPPY, P.DECAY and BLEND, under their knobs
         addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[0], ROW_Y[2]), module, Snare::SWEEP_CV_INPUT));
         addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[1], ROW_Y[2]), module, Snare::SNAP_CV_INPUT));
         addInput(createInputCentered<InPortAutinn>(Vec(COLUMN_X[2], ROW_Y[2]), module, Snare::PITCH_DECAY_CV_INPUT));

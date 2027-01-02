@@ -7,15 +7,15 @@ Send a trigger into the trigger input. Polyphonic: each trigger channel plays it
 * Tone: Darker or brighter.
 * Blend: From the drum machine hi-hat (0 %) to the acoustic one (100 %).
 * Sizzle: The noise that keeps going after the hit.
-* Wash: From clean, ringing metal to a loose, noisy hi-hat.
+* Loose: From clean, ringing metal to a noisy, rattling hi-hat.
 * Drive: Saturation.
 
-Sizzle and Wash only change the acoustic hi-hat.
+Sizzle and Loose only change the acoustic hi-hat.
 
 CV inputs:
 
 * Accent: 0 to 10 V. Hits harder: louder, more drive, and on the acoustic hi-hat also brighter. Set for each hit, so send it with the trigger.
 * Choke: A trigger here stops the hi-hat, as closing it.
-* Decay, Tone, Blend, Sizzle, Wash and Drive: Added to their knobs. 10 V turns a knob through its whole range.
+* Decay, Tone, Blend, Sizzle, Loose and Drive: Added to their knobs. 10 V turns a knob through its whole range.
 
 Hint: Send the trigger for ![Autinn Shut](ClosedHat.md) to the choke input too, then the closed hi-hat cuts off the open one.

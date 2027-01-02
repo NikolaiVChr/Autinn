@@ -32,6 +32,8 @@ struct ClashTraits {
 	static float plainVelocity() { return 1.0f; }
 	static const char* characterName() { return "Bloom"; }
 	static const char* washName() { return "Wash"; }
+	static constexpr bool CHARACTER_IN_DB = true;
+	static constexpr bool WASH_IN_DB = true;
 	static const char* panel() { return "res/CrashModule.svg"; }
 	static void init(Voice& v, float rate, uint32_t seedA, uint32_t seedB) { metal::initClash(v, rate, seedA, seedB); }
 	// bloom, wash, ping
