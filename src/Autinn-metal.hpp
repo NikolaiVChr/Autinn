@@ -447,8 +447,11 @@ struct ModalVoice {
 	}
 
 	void applyTuneDecay(float t, float d) {
+		const float before = tailSeconds();
 		tune = t;
 		decay = d;
+		// A ringing hit lasts as much longer, or shorter, as its decay
+		if (sounding && before > 0.0f) silentAfter = long(double(silentAfter) * double(tailSeconds()) / double(before));
 		for (int k = 0; k < groups * 4; k++) {
 			if (k >= table->count) { coefRe[k] = coefIm[k] = 0.0f; nyquistFade[k] = 0.0f; continue; }
 			const float hz = table->hz[k] * tune;
@@ -493,6 +496,13 @@ struct ModalVoice {
 	/// The same for the noise layer, the wires
 	float residualDecay() const {
 		return spec->drumDecay ? std::max(1.0f, decay) : 1.0f;
+	}
+
+	/// How long the longest part rings: the longest resonator, the bloom feeding the resonators (its own decay, then
+	/// their ring), or the noise layer.
+	float tailSeconds() const {
+		const float bloomLasts = (spec->bloomLevel > 0.0f) ? spec->bloomT60 * decay + table->longestT60 * decay : 0.0f;
+		return std::max(std::max(table->longestT60 * decay, bloomLasts), spec->residualT60 * residualDecay());
 	}
 
 	/**
@@ -558,12 +568,7 @@ struct ModalVoice {
 		residualEnvelope = std::max(residualEnvelope, velocity);
 		tickEnvelope = velocity;
 		gate = 1.0f;
-		// Silent once the longest part has died: the longest resonator, the bloom feeding the resonators (its own decay,
-		// then their ring), or the noise layer. With the resonators alone, a crash with short resonators and a long
-		// bloom was cut while the bloom still sounded.
-		const float bloomLasts = (spec->bloomLevel > 0.0f) ? spec->bloomT60 * decay + table->longestT60 * decay : 0.0f;
-		const float lasts = std::max(std::max(table->longestT60 * decay, bloomLasts), spec->residualT60 * residualDecay());
-		silentAfter = long(lasts * 1.5f * sampleRate) + burstLength;
+		silentAfter = long(tailSeconds() * 1.5f * sampleRate) + burstLength;
 		sounding = true;
 	}
 
@@ -791,8 +796,11 @@ struct MetalNetwork {
 	}
 
 	void applyTuneDecay(float t, float d) {
+		const long before = tailSamples();
 		tune = t;
 		decay = d;
+		// A ringing hit lasts as much longer, or shorter, as its decay
+		if (sounding && before > 0) silentAfter = long(double(silentAfter) * double(tailSamples()) / double(before));
 		// Tuned down the lines keep their length: see MetalNetwork
 		const float ratio = std::max(1.0f, std::min(NETWORK_UP, t));
 		for (int i = 0; i < NETWORK_LINES; i++) {

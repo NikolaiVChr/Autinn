@@ -196,11 +196,14 @@ struct Snare : Module {
         const float pitchDecaySeconds = knobPlusCv(pitchDecayKnob, pitchDecayCv[c], PITCH_DECAY_MIN, PITCH_DECAY_MAX);// 5 ms to 100 ms (must not be lower than 1 ms)
         pitchDecayCoeff[c] = 1.0f - (1.0f/pitchDecaySeconds * sampleTime); // Very fast pitch drop
 
+        const bool wasMachine = !(morph[c].amount > 0.0f);
         morph[c].set(knobPlusCv(blendKnob, blendCv[c], 0.0f, 1.0f), drumhead::SnareHead::BODY_LEVEL);
         if (morph[c].amount > 0.0f) {
             sweepDepth[c] = drumhead::SnareHead::sweepHz(morph[c], sweepDepth[c], sweep, SWEEP_HZ);
             head[c].setSampleRate(1.0f / sampleTime);
             head[c].setTimes(morph[c], decayParam, decayParam / 10.0f);   // the machine's body: see bodyCoeff
+            // The head's own envelope only starts at a hit
+            if (wasMachine && (ampEnv[c] > 0.001f || pitchEnv[c] > 0.001f) && !head[c].sounding()) head[c].takeOver(ampEnv[c]);
         }
         else if (head[c].sounding()) head[c].clear();   // or its tail would come back when BLEND does
     }

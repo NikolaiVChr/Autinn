@@ -235,6 +235,14 @@ struct KickHead {
 		bendFall = std::exp(-1.0f / (BEND_SEC * pitchDecay / DEFAULT_PITCH_DECAY * sampleRate));
 	}
 
+	/// BLEND came up from 0 during a hit: the body goes on from the machine's envelope. The overtones and the beater
+	/// come with the next hit.
+	void takeOver(float machineEnvelope) {
+		bodyEnvelope = machineEnvelope;
+		bend = slap = slapStart = snap = snapStart = jump = 0.0f;
+		untilUpdate = 0;
+	}
+
 	void hit() {
 		const float place = 1.0f + noise.next();   // 0 to 2: along the three levels of each mode
 		const int i = (place < 1.0f) ? 0 : 1;
@@ -330,6 +338,12 @@ struct SnareHead {
 	static float sweepHz(const Morph& morph, float machineHz, float sweep, float machineHzAtFull) {
 		const float acousticHz = machineHzAtFull * DEFAULT_SWEEP * std::sqrt(sweep / DEFAULT_SWEEP);
 		return machineHz + (acousticHz - machineHz) * morph.amount;
+	}
+
+	/// As KickHead's. The crack, the stick and the wires come with the next hit.
+	void takeOver(float machineEnvelope) {
+		bodyEnvelope = machineEnvelope;
+		wires = wiresFast = wiresStart = stick = 0.0f;
 	}
 
 	/// The head tuned to hz: the crack follows it, an octave each way.

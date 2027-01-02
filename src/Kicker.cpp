@@ -193,8 +193,15 @@ struct Kicker : Module {
         pitchDecayCoeff[c] = std::exp(-1.0f / (decayValPitch * sampleRate));
     }
 
+    /// The machine's vca envelope, as in process()
+    float machineEnvelope(int c) const {
+        const float squared = ampEnv[c] * ampEnv[c];
+        return squared + (ampEnv[c] - squared) * envBlend[c];
+    }
+
     /// BLEND and what the acoustic side needs of the other knobs
     void blendSettings(int c) {
+        const bool wasMachine = !(morph[c].amount > 0.0f);
         morph[c].set(knobPlusCv(blendKnob, blendCv[c], 0.0f, 1.0f), drumhead::KickHead::BODY_LEVEL);
         if (morph[c].amount > 0.0f) {
             const float decay = knobPlusCv(decayKnob, decayCv[c], DECAY_MIN, DECAY_MAX);
@@ -203,6 +210,8 @@ struct Kicker : Module {
             // The machine's body falls with its vca envelope, or with that squared: twice as fast
             head[c].setTimes(morph[c], decay, decay * (0.5f + 0.5f * envBlend[c]),
                     knobPlusCv(pitchDecayKnob, pitchDecayCv[c], PITCH_DECAY_MIN, PITCH_DECAY_MAX));
+            // The head's own envelope only starts at a hit
+            if (wasMachine && activeState[c] && !head[c].sounding()) head[c].takeOver(machineEnvelope(c));
         }
         else if (head[c].sounding()) head[c].clear();   // or its tail would come back when BLEND does
     }
