@@ -45,7 +45,7 @@ inline float knobPlusCv(float knob, float cv, float minValue, float maxValue) {
 	return clamp(knob + cv * ((maxValue - minValue) / 10.0f), minValue, maxValue);
 }
 
-/// The 12 HP drum panels (Stomp, Punch, Clash, Cruise, Edgy, Shut, Unshut) share one grid. Centres in px; their SVGs are made
+/// The 12 HP drum panels (Stomp, Punch, Clash, Cruise, Edgy, Shut, Unshut, Hands) share one grid. Centres in px; their SVGs are made
 /// from the same numbers.
 namespace drumPanel {
 static constexpr float BIG_KNOB_X[2] = {45.0f, 135.0f};   // TUNE and DECAY: a quarter and three quarters of 180 px
@@ -578,6 +578,7 @@ extern Model *modelRide;
 extern Model *modelRim;
 extern Model *modelClosedHat;
 extern Model *modelOpenHat;
+extern Model *modelClap;
 #ifndef METAMODULE
 extern Model *modelNissen;
 #endif

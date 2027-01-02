@@ -38,6 +38,7 @@
     {"slug": "Rim", "name": "Edgy"},
     {"slug": "ClosedHat", "name": "Shut"},
     {"slug": "OpenHat", "name": "Unshut"},
+    {"slug": "Clap", "name": "Hands"},
     {"slug": "Coil", "name": "Coil"},
     {"slug": "Geiger", "name": "Rad"},
     {"slug": "Scope40", "name": "Scope"},

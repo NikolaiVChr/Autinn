@@ -81,6 +81,7 @@ void init(rack::Plugin *plugin) {
 	plugin->addModel(modelRim);
 	plugin->addModel(modelClosedHat);
 	plugin->addModel(modelOpenHat);
+	plugin->addModel(modelClap);
 #ifndef METAMODULE
 	plugin->addModel(modelNissen);
 #endif

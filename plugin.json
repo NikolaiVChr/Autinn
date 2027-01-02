@@ -489,6 +489,17 @@
         "Drum",
         "Polyphonic"
       ]
+    },
+    {
+      "slug": "Clap",
+      "name": "Hands",
+      "description": "Hand claps",
+      "manualUrl": "https://library.vcvrack.com/Autinn/Clap#manual",
+      "keywords": "clap claps handclap hands",
+      "tags": [
+        "Drum",
+        "Polyphonic"
+      ]
     }
   ]
 }
