@@ -1472,9 +1472,9 @@ inline const NetworkSpec& networkRideSpec() {
 	return s;
 }
 // Unshut (open hi-hat) and Shut (closed): one piece of metal. They share the acoustic side's stripes of
-// tones; the closed one falls ten times as fast.
+// tones; the closed one falls nine times as fast.
 // Unshut's accent is velocity, as on Cruise, with the same plain velocity. At drive 0.5 a plain hit is 0.39 V RMS over
-// its first 200 ms for Unshut, and 0.43 (acoustic) and 0.33 V (machine) over 50 ms for Shut.
+// its first 200 ms for Unshut, and 0.46 (acoustic) and 0.40 V (machine) over 50 ms for Shut.
 static constexpr float HAT_PLAIN_VELOCITY = 0.55f;
 // Shut's accent is velocity and drive together. Its plain hits peak near the limiter, so velocity alone was hardly
 // heard: 5.4 dB on the acoustic side and 2.6 on the machine, now 11 and 8.5.
@@ -1499,7 +1499,7 @@ inline const MachineSpec& machineUnshutSpec() {
 inline const MachineSpec& machineShutSpec() {
 	static const MachineSpec s = {
 		{732.5f, 1025.2f, 1315.2f, 1733.1f, 2152.7f, 2980.5f},
-		{{5600.0f, 1.3f, 0.10f, 0.8f}, {8400.0f, 1.3f, 0.09f, 1.0f}, {12000.0f, 0.9f, 0.01f, 0.0f}},   // the last is silent
+		{{5600.0f, 1.3f, 0.15f, 0.8f}, {8400.0f, 1.3f, 0.135f, 1.0f}, {12000.0f, 0.9f, 0.01f, 0.0f}},   // the last is silent
 		2.163f / SHUT_PLAIN_VELOCITY, 0.0f, 0.4125f, 0.02f,   // hit +3 dB
 		{1.2f, 0.35f, 0.0f, 1.0f, 1.0f, -4.5f, 3.5f}, {0.5f, 0.35f, 0.0f, 4.0f}};   // TONE and TUNE, level as heard
 	return s;
@@ -1529,10 +1529,10 @@ inline const NetworkSpec& networkShutSpec() {
 		// Short lines, 1.4 to 12.5 ms. With Unshut's the sound stood still for 40 ms, until the longest had played, and
 		// then dropped. Primes from a search of 400 sets, for the one without a tone that stands out.
 		{67.0f, 83.0f, 137.0f, 167.0f, 227.0f, 359.0f, 463.0f, 601.0f},
-		0.075f,                                        // T60
+		0.1125f,                                       // T60
 		6500.0f, 14000.0f,
 		1.0f, 0.008f,                                  // strike: level, T60
-		0.03f, 0.002f, 0.06f,                          // bloom: level, rise, T60
+		0.03f, 0.002f, 0.09f,                          // bloom: level, rise, T60
 		0.5f,                                          // direct
 		1.0f, 0.0f, 0.03f,                             // hit: wash +6 dB, T60
 		{{4730.0f, 213.1f, 3.0380f}, {5390.0f, 227.5f, 2.6880f}, {6010.0f, 240.2f, 2.8593f}, {6870.0f, 256.8f, 2.4077f},
@@ -1542,7 +1542,7 @@ inline const NetworkSpec& networkShutSpec() {
 		{1.0f, -1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f},
 		4.0f,                                          // ringPower, as Unshut
 		SHUT_PLAIN_VELOCITY, 0.9f,
-		5.369f / SHUT_PLAIN_VELOCITY, TONE_HAT, TUNE_HAT, {3000.0f, 9000.0f, 0.3f, 2.5f}, 0.6f, 0.015f};
+		5.369f / SHUT_PLAIN_VELOCITY, TONE_HAT, TUNE_HAT, {3000.0f, 9000.0f, 0.45f, 2.5f}, 0.6f, 0.015f};
 	return s;
 }
 
