@@ -147,6 +147,11 @@ struct Clap : Module {
 		return clap::PLAIN_VELOCITY + (1.0f - clap::PLAIN_VELOCITY) * accentAmount;
 	}
 
+	/// How many clap: the knob and its CV, in whole people. Also what the knob's arc shows.
+	static float peopleFor(float knob, float cv) {
+		return std::round(knobPlusCv(knob, cv, PEOPLE_MIN, PEOPLE_MAX));
+	}
+
 	float knobAndCv(int param, int input, int c, float min, float max) {
 		return knobPlusCv(params[param].getValue(), finitePolyVoltage(input, c), min, max);
 	}
@@ -162,7 +167,7 @@ struct Clap : Module {
 		const float drive = knobAndCv(DRIVE_PARAM, DRIVE_CV_INPUT, c, 0.0f, DRIVE_MAX);
 		v.setDrive(drive + accent[c] * (1.0f + drive));
 		clap::Crowd crowd;
-		crowd.people = int(std::round(knobAndCv(PEOPLE_PARAM, PEOPLE_CV_INPUT, c, PEOPLE_MIN, PEOPLE_MAX)));
+		crowd.people = int(peopleFor(params[PEOPLE_PARAM].getValue(), finitePolyVoltage(PEOPLE_CV_INPUT, c)));
 		crowd.spread = 0.001f * knobAndCv(SPREAD_PARAM, SPREAD_CV_INPUT, c, 0.0f, SPREAD_MAX);
 		crowd.tail = AmountQuantity::gain(knobAndCv(TAIL_PARAM, TAIL_CV_INPUT, c, 0.0f, 1.0f));
 		v.setCrowd(crowd);
@@ -246,7 +251,11 @@ struct ClapWidget : ModuleWidget {
 		// Row 2: TRIG, ACCENT, and the knobs PEOPLE and TAIL
 		input(module, 0, 1, Clap::TRIG_INPUT);
 		input(module, 1, 1, Clap::ACCENT_INPUT);
-		arcKnob<AutinnArcSmallKnob>(module, Vec(COLUMN_X[2], ROW_Y[1]), Clap::PEOPLE_PARAM, Clap::PEOPLE_CV_INPUT, Clap::PEOPLE_MIN, Clap::PEOPLE_MAX);
+		auto* peopleKnob = createParamCentered<AutinnArcSmallKnob>(Vec(COLUMN_X[2], ROW_Y[1]), module, Clap::PEOPLE_PARAM);
+		peopleKnob->setModulation(Clap::PEOPLE_CV_INPUT, [](float cv, float val, float att) {
+			return Clap::peopleFor(val, cv);
+		});
+		addParam(peopleKnob);
 		arcKnob<AutinnArcSmallKnob>(module, Vec(COLUMN_X[3], ROW_Y[1]), Clap::TAIL_PARAM, Clap::TAIL_CV_INPUT, 0.0f, 1.0f);
 
 		// Row 3: CVs for TONE, BLEND, SPREAD and TAIL
